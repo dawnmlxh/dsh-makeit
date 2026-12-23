@@ -1,0 +1,346 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { clarifyRequirement, parseClarifyOutput, buildClarifyPrompt, normalizeClarifyHistory, combineAnswersIntoRequirement } from '../lib/clarify.js';
+
+test('vague requirement asks clarification questions and parses fenced model JSON', async () => {
+  const result = await clarifyRequirement({
+    requirement: '做个计算器',
+    generate: async () => ({
+      text: '```json\n{"clear":false,"questions":[{"id":"q1","question":"给谁用、在哪个平台运行？"},{"id":"q2","question":"需要哪些运算和功能边界？"}],"refinedRequirement":"","summary":""}\n```',
+      route: 'test/model',
+    }),
+  });
+  assert.equal(result.status, 'needs_clarification');
+  assert.equal(result.round, 1);
+  assert.equal(result.questions.length, 2);
+  assert.match(result.questions[0], /平台/);
+  assert.equal(result.model, 'test/model');
+});
+
+test('clarification with answers yields a refined requirement and marks clarified', async () => {
+  const history = [{ questions: ['平台？', '功能？'], answer: '网页版，四则运算，不需要历史记录' }];
+  let seenPrompt;
+  const result = await clarifyRequirement({
+    requirement: '做个计算器',
+    title: '计算器',
+    history,
+    generate: async args => {
+      seenPrompt = args;
+      return {
+        text: JSON.stringify({
+          clear: true,
+          questions: [],
+          refinedRequirement: '做一个网页版计算器，只支持四则运算，不保存历史记录，验收时验证各运算结果正确。',
+          summary: '网页版四则运算计算器，无历史记录。',
+        }),
+      };
+    },
+  });
+  assert.equal(result.status, 'clear');
+  assert.equal(result.clarified, true);
+  assert.match(result.refinedRequirement, /网页版计算器/);
+  assert.match(result.refinedRequirement, /不保存历史记录/);
+  assert.match(result.summary, /无历史记录/);
+  assert.match(seenPrompt.user, /网页版，四则运算，不需要历史记录/);
+  assert.match(seenPrompt.system, /第 2\/3 轮/);
+});
+
+test('last allowed round forces convergence even if model still asks questions', async () => {
+  const history = [
+    { questions: ['平台？'], answer: '网页' },
+    { questions: ['功能？'], answer: '四则运算' },
+  ];
+  let mustFinalizeSeen = false;
+  const result = await clarifyRequirement({
+    requirement: '做个计算器',
+    history,
+    generate: async args => {
+      mustFinalizeSeen = /必须返回 clear=true/.test(args.system) && /最后一轮/.test(args.user);
+      return { text: JSON.stringify({ clear: false, questions: ['还要历史记录吗？'], refinedRequirement: '', summary: '' }) };
+    },
+  });
+  assert.equal(mustFinalizeSeen, true);
+  assert.equal(result.status, 'clear');
+  assert.equal(result.round, 3);
+  assert.equal(result.clarified, true);
+  assert.match(result.refinedRequirement, /做个计算器/);
+  assert.match(result.refinedRequirement, /用户回答：网页/);
+  assert.match(result.refinedRequirement, /用户回答：四则运算/);
+});
+
+test('already answered max rounds finalizes deterministically without calling model', async () => {
+  const history = [
+    { questions: ['a'], answer: '1' },
+    { questions: ['b'], answer: '2' },
+    { questions: ['c'], answer: '3' },
+  ];
+  let called = false;
+  const result = await clarifyRequirement({
+    requirement: '原始需求',
+    history,
+    generate: async () => { called = true; return '{}'; },
+  });
+  assert.equal(called, false);
+  assert.equal(result.status, 'clear');
+  assert.equal(result.clarified, true);
+  assert.match(result.refinedRequirement, /用户回答：3/);
+});
+
+test('model failure fails open with original requirement and skipped flag', async () => {
+  const result = await clarifyRequirement({
+    requirement: '做一个页面',
+    generate: async () => { throw new Error('model offline'); },
+  });
+  assert.equal(result.status, 'clear');
+  assert.equal(result.skipped, true);
+  assert.equal(result.refinedRequirement, '做一个页面');
+  assert.equal(result.clarified, false);
+  assert.match(result.reason, /model offline/);
+});
+
+test('clarification parser validates clear type and caps questions at 3', () => {
+  const parsed = parseClarifyOutput('前言 {"clear":false,"questions":["a","b","c","d",{"question":"e"}],"refinedRequirement":"","summary":""} 后记');
+  assert.equal(parsed.clear, false);
+  assert.deepEqual(parsed.questions, ['a', 'b', 'c']);
+  assert.throws(() => parseClarifyOutput('{"questions":[]}'), /clear/);
+  assert.throws(() => parseClarifyOutput('not json'), /JSON/);
+});
+
+test('history normalization keeps only answered rounds and prompt includes requirements', () => {
+  const normalized = normalizeClarifyHistory([
+    { questions: ['q1'], answer: 'a1' },
+    { questions: ['q2'], answer: '' },
+    { questions: [], answer: 'a3' },
+    'bad',
+  ]);
+  assert.deepEqual(normalized, [{ questions: ['q1'], answer: 'a1' }]);
+  const prompt = buildClarifyPrompt({ requirement: '需求', title: '标题', history: normalized, round: 2, mustFinalize: false });
+  assert.match(prompt.user, /标题/);
+  assert.match(prompt.user, /a1/);
+  assert.match(prompt.system, /最多 3 个问题/);
+});
+
+test('empty requirement is rejected before any model call', async () => {
+  let called = false;
+  await assert.rejects(
+    () => clarifyRequirement({ requirement: '   ', generate: async () => { called = true; return '{}'; } }),
+    /需求描述不能为空/,
+  );
+  assert.equal(called, false);
+});
+
+test('custom clarification round and question limits flow through prompt, parsing and history', async () => {
+  const history = [{ questions: ['平台？', '功能？', '保存记录吗？', '支持小数吗？'], answer: '网页版，四则运算，不保存历史，支持小数' }];
+  let seenPrompt;
+  let seenMaxTokens;
+  const result = await clarifyRequirement({
+    requirement: '做个计算器',
+    history,
+    maxRounds: 3,
+    maxQuestions: 4,
+    generate: async args => {
+      seenPrompt = args;
+      seenMaxTokens = args.maxTokens;
+      return {
+        text: JSON.stringify({
+          clear: false,
+          questions: ['q1', 'q2', 'q3', 'q4', 'q5'],
+          refinedRequirement: '',
+          summary: '',
+        }),
+      };
+    },
+  });
+  assert.equal(seenMaxTokens, 1400);
+  assert.match(seenPrompt.system, /一次最多 4 个问题/);
+  assert.match(seenPrompt.user, /第 2 轮 \/ 最多 3 轮/);
+  assert.match(seenPrompt.user, /支持小数吗/);
+  assert.equal(result.status, 'needs_clarification');
+  assert.equal(result.round, 2);
+  assert.equal(result.maxRounds, 3);
+  assert.deepEqual(result.questions, ['q1', 'q2', 'q3', 'q4']);
+});
+
+test('custom maxRounds forces convergence on the configured final round', async () => {
+  const history = [{ questions: ['平台？'], answer: '网页版' }];
+  let mustFinalizeSeen = false;
+  const result = await clarifyRequirement({
+    requirement: '做一个只读页面',
+    history,
+    maxRounds: 2,
+    maxQuestions: 2,
+    generate: async args => {
+      mustFinalizeSeen = /必须返回 clear=true/.test(args.system) && /第 2 轮 \/ 最多 2 轮/.test(args.user);
+      return { text: JSON.stringify({ clear: false, questions: ['还需确认吗？'], refinedRequirement: '', summary: '' }) };
+    },
+  });
+  assert.equal(mustFinalizeSeen, true);
+  assert.equal(result.status, 'clear');
+  assert.equal(result.round, 2);
+  assert.equal(result.clarified, true);
+  assert.match(result.refinedRequirement, /网页版/);
+});
+
+test('clarification parser keeps options, recommended, and why while dropping out-of-range recommendations', () => {
+  const parsed = parseClarifyOutput(JSON.stringify({
+    clear: false,
+    questions: [
+      {
+        id: 'style',
+        question: '成品更接近哪种风格？',
+        why: '资料没有约定视觉风格，会影响页面结构。',
+        options: [{ label: '极简工具' }, { label: '编辑杂志' }, { label: '卡片看板' }, { label: '其他' }, { label: '第五个丢弃' }],
+        recommended: 1,
+      },
+      {
+        id: 'scope',
+        question: '需要移动端吗？',
+        options: [{ label: '是' }, { label: '否' }],
+        recommended: 9,
+      },
+    ],
+    refinedRequirement: '',
+    summary: '',
+  }), 3);
+  assert.deepEqual(parsed.questions, ['成品更接近哪种风格？', '需要移动端吗？']);
+  assert.equal(parsed.questionItems[0].id, 'style');
+  assert.equal(parsed.questionItems[0].why, '资料没有约定视觉风格，会影响页面结构。');
+  assert.equal(parsed.questionItems[0].options.length, 4);
+  assert.equal(parsed.questionItems[0].recommended, 1);
+  assert.equal(parsed.questionItems[1].recommended, undefined);
+  assert.equal(parsed.questionItems[1].why, undefined);
+});
+
+test('clarification prompt uses research to ask only unresolved trade-offs and honors forceFinalize', async () => {
+  let seenPrompt;
+  const research = {
+    status: 'ok',
+    dossier: {
+      howItIsDone: ['通常做成单页工具'],
+      deliverable: '浏览器可打开的搜索页',
+      howToRun: '本地起服务打开页面',
+      acceptance: ['能搜索'],
+      openQuestions: ['品牌配色'],
+    },
+  };
+  const result = await clarifyRequirement({
+    requirement: '做一个搜索页',
+    research,
+    history: [{ questions: ['平台？'], answer: '网页' }],
+    generate: async args => {
+      seenPrompt = args;
+      return {
+        text: JSON.stringify({
+          clear: false,
+          questions: [{
+            id: 'color', question: '配色偏好？', why: '资料未给出品牌色',
+            options: [{ label: '深色' }, { label: '浅色' }], recommended: 0,
+          }],
+          refinedRequirement: '', summary: '',
+        }),
+      };
+    },
+  });
+  assert.match(seenPrompt.system, /只问功课资料里查不到的取舍/);
+  assert.match(seenPrompt.user, /前期功课摘要/);
+  assert.match(seenPrompt.user, /浏览器可打开的搜索页/);
+  assert.match(seenPrompt.user, /品牌配色/);
+  assert.equal(result.status, 'needs_clarification');
+  assert.equal(result.questionItems[0].why, '资料未给出品牌色');
+  assert.equal(result.questionItems[0].recommended, 0);
+
+  let finalizeSeen = false;
+  const forced = await clarifyRequirement({
+    requirement: '做一个搜索页',
+    research,
+    history: [{ questions: ['平台？'], answer: '网页' }],
+    forceFinalize: true,
+    generate: async args => {
+      finalizeSeen = /必须返回 clear=true/.test(args.system);
+      return { text: JSON.stringify({ clear: false, questions: ['还需要问吗？'], refinedRequirement: '', summary: '' }) };
+    },
+  });
+  assert.equal(finalizeSeen, true);
+  assert.equal(forced.status, 'clear');
+  assert.match(forced.refinedRequirement, /网页/);
+});
+
+test('clarify history preserves per-question answers, note-only rounds and truncates note', () => {
+  const history = normalizeClarifyHistory([{
+    questions: [{ id: 'color', question: '配色？' }, { id: 'scope', question: '范围？' }],
+    answers: [{ id: 'color', answer: '深色' }],
+    note: '还要支持导出，' + '补充'.repeat(2100),
+  }]);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].answers[0].answer, '深色');
+  assert.equal(history[0].answers[1].answer, '');
+  assert.equal(history[0].note.length, 4000);
+
+  const noteOnly = normalizeClarifyHistory([{
+    questions: [{ id: 'scope', question: '范围？' }],
+    answers: [],
+    note: '只补充范围',
+  }]);
+  assert.equal(noteOnly.length, 1);
+  assert.equal(noteOnly[0].note, '只补充范围');
+
+  const prompt = buildClarifyPrompt({
+    requirement: '做页面',
+    history: history.slice(0, 1).map(round => ({ ...round, note: '还要支持导出' })),
+    round: 2,
+    mustFinalize: false,
+  });
+  assert.match(prompt.user, /用户补充：还要支持导出/);
+  const merged = combineAnswersIntoRequirement('做页面', [{ ...history[0], note: '还要支持导出' }]);
+  assert.match(merged, /深色/);
+  assert.match(merged, /用户补充：还要支持导出/);
+});
+
+test('forceFinalize with no new answers converges without fabricating answers', async () => {
+  const emptyRound = normalizeClarifyHistory([{ questions: [{ id: 'q1', question: '范围？' }], answers: [] }]);
+  assert.deepEqual(emptyRound, []);
+
+  let calls = 0;
+  const forced = await clarifyRequirement({
+    requirement: '原始需求',
+    history: [],
+    forceFinalize: true,
+    maxRounds: 3,
+    generate: async () => {
+      calls += 1;
+      return JSON.stringify({
+        clear: false,
+        questions: [{ id: 'q1', question: '还问范围吗？', options: [{ label: '仅本地' }], recommended: 0 }],
+        refinedRequirement: '', summary: '',
+      });
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(forced.status, 'clear');
+  assert.equal(forced.refinedRequirement, '原始需求');
+
+  const failedModel = await clarifyRequirement({
+    requirement: '原始需求',
+    history: [],
+    forceFinalize: true,
+    generate: async () => { throw new Error('model down'); },
+  });
+  assert.equal(failedModel.status, 'clear');
+  assert.equal(failedModel.refinedRequirement, '原始需求');
+});
+
+test('existing selections and note are kept during forced convergence', async () => {
+  const forced = await clarifyRequirement({
+    requirement: '做页面',
+    history: [{
+      questions: [{ id: 'color', question: '配色？' }, { id: 'scope', question: '范围？' }],
+      answers: [{ id: 'color', answer: '深色' }],
+      note: '需要导出',
+    }],
+    forceFinalize: true,
+    generate: async () => JSON.stringify({ clear: false, questions: ['还需要问吗？'], refinedRequirement: '', summary: '' }),
+  });
+  assert.equal(forced.status, 'clear');
+  assert.match(forced.refinedRequirement, /深色/);
+  assert.match(forced.refinedRequirement, /需要导出/);
+});

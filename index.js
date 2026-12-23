@@ -1,0 +1,969 @@
+/**
+ * dsh-makeit（做出来 / MakeIt）Host half（深寻 Harness 插件）：
+ * - 注册 makeit 工具，让 Agent 读取/创建任务卡片，并在验收通过后自动勾选完成；
+ * - 监听宿主 session/event 与回合结束，由辅助模型按任务需求自动判断现有/关联会话的完成状态；
+ * - 提供 /makeit/api 给卡片 UI：现有会话列表/纳入感知、需求澄清、新建/返工；
+ * - 「不满意 / 检查不通过」时取消勾选、按原始需求反馈生成新提示词，创建新会话并发送。
+ */
+import { defineTool } from '@deepseek-ai/dsh-tools';
+import z from '@deepseek-ai/schemastery';
+import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText } from './lib/store.js';
+import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
+import { createTaskCardsHandler } from './lib/http.js';
+import { createModelRunner, resolveDefaultRoute } from './lib/llm.js';
+import { configureAndPromptCreatedSession } from './lib/session-start.js';
+import { clarifyRequirement, combineAnswersIntoRequirement, normalizeClarifyHistory } from './lib/clarify.js';
+import { researchRequirement, normalizeResearch } from './lib/research.js';
+import { generateReworkBrief } from './lib/rework.js';
+import { analyzeSessionEvents, judgeCompletion } from './lib/judge.js';
+import { SessionPerceptor } from './lib/perception.js';
+import {
+  ENTRY_LOCATIONS,
+  SETTING_DEFAULTS,
+  SETTING_RULES,
+  readSettings,
+  validateSettingsPatch,
+  resolveDataFilePath,
+} from './lib/settings.js';
+import { listModelCatalog, checkModelSelection, selectedModelRoute, createModelCatalogCache } from './lib/model-catalog.js';
+
+export const name = 'dsh-makeit';
+export const inject = ['tools', 'webServer'];
+
+/**
+ * 插件设置 schema：DSH 用它校验 profile 配置并生成设置项目。
+ * 每个字段都是 volatile，保存后通过活引用就地生效，不重启插件。
+ */
+export const Config = z.object({
+  clarifyEnabled: z.boolean().default(SETTING_DEFAULTS.clarifyEnabled).volatile(),
+  clarifyMaxRounds: z.number().step(1)
+    .min(SETTING_RULES.clarifyMaxRounds.min)
+    .max(SETTING_RULES.clarifyMaxRounds.max)
+    .default(SETTING_DEFAULTS.clarifyMaxRounds)
+    .volatile(),
+  clarifyMaxQuestions: z.number().step(1)
+    .min(SETTING_RULES.clarifyMaxQuestions.min)
+    .max(SETTING_RULES.clarifyMaxQuestions.max)
+    .default(SETTING_DEFAULTS.clarifyMaxQuestions)
+    .volatile(),
+  autoJudgeEnabled: z.boolean().default(SETTING_DEFAULTS.autoJudgeEnabled).volatile(),
+  existingPageSize: z.number().step(1)
+    .min(SETTING_RULES.existingPageSize.min)
+    .max(SETTING_RULES.existingPageSize.max)
+    .default(SETTING_DEFAULTS.existingPageSize)
+    .volatile(),
+  pollIntervalMs: z.number().step(1)
+    .min(SETTING_RULES.pollIntervalMs.min)
+    .max(SETTING_RULES.pollIntervalMs.max)
+    .default(SETTING_DEFAULTS.pollIntervalMs)
+    .volatile(),
+  modelTimeoutMs: z.number().step(1)
+    .min(SETTING_RULES.modelTimeoutMs.min)
+    .max(SETTING_RULES.modelTimeoutMs.max)
+    .default(SETTING_DEFAULTS.modelTimeoutMs)
+    .volatile(),
+  defaultStartNewSession: z.boolean().default(SETTING_DEFAULTS.defaultStartNewSession).volatile(),
+  dataFile: z.string().default(SETTING_DEFAULTS.dataFile).volatile(),
+  modelProvider: z.string().default(SETTING_DEFAULTS.modelProvider).volatile(),
+  modelName: z.string().default(SETTING_DEFAULTS.modelName).volatile(),
+  judgeModelProvider: z.string().default(SETTING_DEFAULTS.judgeModelProvider).volatile(),
+  judgeModelName: z.string().default(SETTING_DEFAULTS.judgeModelName).volatile(),
+  researchEnabled: z.boolean().default(SETTING_DEFAULTS.researchEnabled).volatile(),
+  researchMaxQueries: z.number().step(1)
+    .min(SETTING_RULES.researchMaxQueries.min)
+    .max(SETTING_RULES.researchMaxQueries.max)
+    .default(SETTING_DEFAULTS.researchMaxQueries)
+    .volatile(),
+  researchMaxSources: z.number().step(1)
+    .min(SETTING_RULES.researchMaxSources.min)
+    .max(SETTING_RULES.researchMaxSources.max)
+    .default(SETTING_DEFAULTS.researchMaxSources)
+    .volatile(),
+  entryLocation: z.union(ENTRY_LOCATIONS).default(SETTING_DEFAULTS.entryLocation).volatile(),
+  defaultAgentPreset: z.string().default(SETTING_DEFAULTS.defaultAgentPreset).volatile(),
+  defaultPermissionPreset: z.string().default(SETTING_DEFAULTS.defaultPermissionPreset).volatile(),
+  defaultWorkspaceId: z.string().default(SETTING_DEFAULTS.defaultWorkspaceId).volatile(),
+});
+
+const PUBLIC_CARD_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    requirement: { type: 'string', required: true },
+    completed: { type: 'boolean', required: true },
+    machineVerified: { type: 'boolean' },
+    humanApproved: { type: 'boolean' },
+    overridden: { type: 'boolean' },
+    rejectedCount: { type: 'number', required: true },
+    priority: { type: 'string' },
+    dueDate: { type: 'string' },
+    archived: { type: 'boolean' },
+    launchTarget: { type: 'string' },
+    workspaceId: { type: 'string' },
+    agentPreset: { type: 'string' },
+    permissionPreset: { type: 'string' },
+    parentSessionId: { type: 'string' },
+    sessions: { type: 'array', required: true, items: { type: 'string' } },
+    research: { type: 'object', additionalProperties: true },
+    reworkBrief: { type: 'object', additionalProperties: true },
+    createdAt: { type: 'number', required: true },
+    updatedAt: { type: 'number', required: true },
+    completionSummary: { type: 'string' },
+    lastFeedback: { type: 'string' },
+  },
+};
+
+const TOOL_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ok: { type: 'boolean', required: true },
+    message: { type: 'string', required: true },
+    card: PUBLIC_CARD_SCHEMA,
+    cards: { type: 'array', items: PUBLIC_CARD_SCHEMA },
+    sessionId: { type: 'string' },
+    prompt: { type: 'string' },
+    startError: { type: 'string' },
+  },
+};
+
+function statusLabel(card) {
+  if (card.completed) return card.machineVerified ? '已完成' : '已完成（人工覆写）';
+  if (card.machineVerified) return '待人工确认';
+  return card.rejectedCount > 0 ? '待返工' : '进行中';
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function workspaceMissing(error) {
+  if (error?.code === 'workspace/not-found') return true;
+  const message = String(error?.message ?? '');
+  return /workspace/i.test(message) && /not found/i.test(message);
+}
+
+function getOptionalService(ctx, serviceName) {
+  try {
+    return typeof ctx.get === 'function' ? ctx.get(serviceName) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 读取宿主当前健康的 Agent 预设目录（用于“模式”下拉）。 */
+async function loadAgentPresets(ctx) {
+  const service = getOptionalService(ctx, 'agentPresets');
+  if (!service) return { presets: [], error: '当前 DSH 环境缺少 agentPresets 服务' };
+  try {
+    const roster = typeof service.remoteExportList === 'function'
+      ? await service.remoteExportList()
+      : (typeof service.list === 'function' ? { presets: await service.list() } : null);
+    if (!roster || !Array.isArray(roster.presets)) throw new Error('预设目录返回格式无效');
+    const presets = roster.presets
+      .filter(preset => preset && typeof preset.id === 'string' && preset.id.length > 0 && !preset.broken)
+      .map(preset => ({
+        id: preset.id,
+        name: typeof preset.name === 'string' && preset.name.trim() ? preset.name.trim() : preset.id,
+        ...(typeof preset.description === 'string' && preset.description.trim() ? { description: preset.description.trim() } : {}),
+        isDefault: preset.isDefault === true,
+      }));
+    return { presets, error: '' };
+  } catch (error) {
+    return { presets: [], error: errorMessage(error) };
+  }
+}
+
+/** 读取宿主权限预设目录（只读；保存/启动时校验所选键是否存在）。 */
+function loadPermissionCatalog(ctx) {
+  const service = getOptionalService(ctx, 'permissionPresets');
+  if (!service || typeof service.catalog !== 'function') {
+    return { options: [], defaultPreset: '', error: '当前 DSH 环境缺少 permissionPresets 服务' };
+  }
+  try {
+    const catalog = service.catalog();
+    const options = (Array.isArray(catalog?.options) ? catalog.options : [])
+      .filter(option => option && typeof option.value === 'string' && option.value.length > 0)
+      .map(option => ({
+        value: option.value,
+        name: typeof option.name === 'string' && option.name.trim() ? option.name.trim() : option.value,
+        ...(typeof option.description === 'string' && option.description.trim() ? { description: option.description.trim() } : {}),
+      }));
+    return {
+      options,
+      defaultPreset: typeof catalog?.defaultPreset === 'string' ? catalog.defaultPreset : '',
+      error: '',
+    };
+  } catch (error) {
+    return { options: [], defaultPreset: '', error: errorMessage(error) };
+  }
+}
+
+/** 读取宿主已登记的具名工作区目录。 */
+function loadWorkspaceCatalog(ctx) {
+  const registry = getOptionalService(ctx, 'workspaceRegistry');
+  if (!registry || typeof registry.list !== 'function') {
+    return { options: [], error: '当前 DSH 环境缺少 workspaceRegistry 服务' };
+  }
+  try {
+    const options = registry.list()
+      .filter(workspace => workspace && typeof workspace.id === 'string')
+      .map(workspace => ({
+        id: workspace.id,
+        title: typeof workspace.title === 'string' && workspace.title.trim() ? workspace.title.trim() : workspace.id,
+        path: typeof workspace.path === 'string' ? workspace.path : '',
+      }));
+    return { options, error: '' };
+  } catch (error) {
+    return { options: [], error: errorMessage(error) };
+  }
+}
+
+function workspaceIdOfSession(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return '';
+  const registry = getOptionalService(ctx, 'workspaceRegistry');
+  if (!registry || typeof registry.list !== 'function') return '';
+  try {
+    const match = registry.list().find(workspace => Array.isArray(workspace.sessionIds) && workspace.sessionIds.includes(sessionId));
+    return match && typeof match.id === 'string' ? match.id : '';
+  } catch {
+    return '';
+  }
+}
+
+function currentSessionLaunchInfo(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return null;
+  const live = getOptionalService(ctx, 'sessions')?.get?.(sessionId);
+  let permissionPreset = '';
+  if (live) {
+    try {
+      permissionPreset = getOptionalService(ctx, 'permissionPresets')?.current?.(live) ?? '';
+    } catch {
+      permissionPreset = '';
+    }
+  }
+  return {
+    sessionId,
+    workspaceId: workspaceIdOfSession(ctx, sessionId),
+    permissionPreset: typeof permissionPreset === 'string' ? permissionPreset : '',
+  };
+}
+
+async function listParentSessionOptions(ctx) {
+  const sessionService = getOptionalService(ctx, 'sessions');
+  const projections = getOptionalService(ctx, 'sessionProjections');
+  const agents = getOptionalService(ctx, 'agents');
+  const registry = getOptionalService(ctx, 'workspaceRegistry');
+  const permissions = getOptionalService(ctx, 'permissionPresets');
+  const archived = new Set(Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds : []);
+  const liveSessions = typeof sessionService?.list === 'function' ? sessionService.list() : [];
+  const keys = typeof projections?.summaryKeys === 'function'
+    ? projections.summaryKeys()
+    : ['title', 'permissions'];
+  const items = [];
+  for (const session of Array.isArray(liveSessions) ? liveSessions : []) {
+    const header = session?.header ?? session;
+    if (!header || typeof header.id !== 'string' || archived.has(header.id)) continue;
+    if (header.origin === 'subagent' || header.origin === 'side') continue;
+    let title = '';
+    let permissionPreset = '';
+    if (projections && typeof projections.getProjections === 'function') {
+      try {
+        const block = projections.getProjections(session, keys);
+        const value = block?.values ?? block;
+        if (typeof value?.title === 'string') title = value.title.trim();
+        if (value?.permissions && typeof value.permissions.currentValue === 'string') permissionPreset = value.permissions.currentValue;
+      } catch {
+        // 投影不可用时只保留会话 ID 兜底。
+      }
+    }
+    if (!title) title = `会话 ${header.id.slice(-8)}`;
+    const agent = typeof agents?.get === 'function' ? agents.get(header.id) : undefined;
+    if (!permissionPreset && agent && typeof permissions?.current === 'function') {
+      try {
+        permissionPreset = permissions.current(agent.session) || '';
+      } catch {
+        permissionPreset = '';
+      }
+    }
+    const running = agent?.status === 'running';
+    items.push({
+      sessionId: header.id,
+      title: title.slice(0, 120),
+      cwd: typeof header.cwd === 'string' ? header.cwd : '',
+      running,
+      permissionPreset,
+      updatedAt: typeof header.createdAt === 'number' ? header.createdAt : 0,
+    });
+  }
+  items.sort((left, right) => Number(right.running) - Number(left.running) || right.updatedAt - left.updatedAt);
+  return items.slice(0, 16);
+}
+
+async function launchOptionsFor(ctx, active, sessionId) {
+  const agents = await loadAgentPresets(ctx);
+  const permissions = loadPermissionCatalog(ctx);
+  const workspaces = loadWorkspaceCatalog(ctx);
+  const parentSessions = await listParentSessionOptions(ctx);
+  const subagents = getOptionalService(ctx, 'subagents');
+  return {
+    agentPresets: agents.presets,
+    permissionPresets: {
+      options: permissions.options,
+      defaultPreset: permissions.defaultPreset,
+      ...(permissions.error ? { error: permissions.error } : {}),
+    },
+    workspaces: workspaces.options,
+    defaults: {
+      agentPreset: active.defaultAgentPreset,
+      permissionPreset: active.defaultPermissionPreset,
+      workspaceId: active.defaultWorkspaceId,
+    },
+    current: currentSessionLaunchInfo(ctx, sessionId),
+    parentSessions,
+    subagentsAvailable: Boolean(
+      subagents
+      && typeof subagents.startActivation === 'function'
+      && typeof subagents.getProvider === 'function'
+      && subagents.getProvider('spawn'),
+    ),
+    ...((agents.error || workspaces.error) ? { warnings: [agents.error, workspaces.error].filter(Boolean) } : {}),
+  };
+}
+
+async function validateLaunchSelections(ctx, { agentPreset, permissionPreset, workspaceId }) {
+  const preset = typeof agentPreset === 'string' ? agentPreset.trim() : '';
+  if (preset) {
+    const agents = await loadAgentPresets(ctx);
+    if (agents.error) throw new Error(`无法读取会话模式目录：${agents.error}`);
+    if (!agents.presets.some(item => item.id === preset)) throw new Error(`所选会话模式不存在或不可用：${preset}`);
+  }
+  const permission = typeof permissionPreset === 'string' ? permissionPreset.trim() : '';
+  if (permission) {
+    const catalog = loadPermissionCatalog(ctx);
+    if (catalog.error) throw new Error(`无法读取会话权限目录：${catalog.error}`);
+    if (!catalog.options.some(item => item.value === permission)) throw new Error(`所选会话权限不存在或不可用：${permission}`);
+  }
+  const workspace = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : 'auto';
+  if (workspace !== 'auto' && workspace !== 'none') {
+    const workspaces = loadWorkspaceCatalog(ctx);
+    if (workspaces.error) throw new Error(`无法读取工作区目录：${workspaces.error}`);
+    if (!workspaces.options.some(item => item.id === workspace)) throw new Error(`所选工作区不存在或已移除：${workspace}`);
+  }
+}
+
+/** 保存设置前校验默认新会话配置仍指向宿主当前可用的模式/权限/工作区。 */
+async function validateLaunchDefaults(ctx, settings) {
+  const preset = typeof settings.defaultAgentPreset === 'string' ? settings.defaultAgentPreset.trim() : '';
+  if (preset) {
+    const agents = await loadAgentPresets(ctx);
+    if (agents.error) throw new Error(`无法校验默认会话模式：${agents.error}`);
+    if (!agents.presets.some(item => item.id === preset)) throw new Error(`默认会话模式不存在或不可用：${preset}`);
+  }
+  const permission = typeof settings.defaultPermissionPreset === 'string' ? settings.defaultPermissionPreset.trim() : '';
+  if (permission) {
+    const catalog = loadPermissionCatalog(ctx);
+    if (catalog.error) throw new Error(`无法校验默认会话权限：${catalog.error}`);
+    if (!catalog.options.some(item => item.value === permission)) throw new Error(`默认会话权限不存在或不可用：${permission}`);
+  }
+  const workspace = typeof settings.defaultWorkspaceId === 'string' && settings.defaultWorkspaceId.trim()
+    ? settings.defaultWorkspaceId.trim()
+    : 'auto';
+  if (workspace !== 'auto' && workspace !== 'none') {
+    const workspaces = loadWorkspaceCatalog(ctx);
+    if (workspaces.error) throw new Error(`无法校验默认工作区：${workspaces.error}`);
+    if (!workspaces.options.some(item => item.id === workspace)) throw new Error(`默认工作区不存在或已移除：${workspace}`);
+  }
+}
+
+function resolveLaunchWorkspace(ctx, workspaceId, sessionId, cwd) {
+  const requested = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : 'auto';
+  const dir = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : undefined;
+  if (requested === 'none') return { workspaceId: undefined, cwd: dir };
+  if (requested === 'auto') {
+    const inherited = workspaceIdOfSession(ctx, sessionId);
+    return { workspaceId: inherited || undefined, cwd: inherited ? undefined : dir };
+  }
+  return { workspaceId: requested, cwd: undefined };
+}
+
+/**
+ * 启动任务的新执行载体：普通新会话（可选择工作区、模式、权限），
+ * 或在当前会话之下派发子智能体（模式可选，权限由宿主按父会话继承）。
+ */
+async function startSession(ctx, { prompt, target = 'session', sessionId: contextSessionId, workspaceId, cwd, agentPreset, permissionPreset, title }) {
+  if (target === 'subagent') {
+    return startSubagent(ctx, {
+      prompt,
+      parentSessionId: contextSessionId,
+      agentPreset,
+      title,
+    });
+  }
+  const controller = ctx.get('sessionController');
+  if (!controller || typeof controller.create !== 'function' || typeof controller.prompt !== 'function') {
+    throw new Error('当前 DSH 环境缺少会话控制服务，无法新建会话');
+  }
+  await validateLaunchSelections(ctx, { agentPreset, permissionPreset, workspaceId });
+  const selection = resolveLaunchWorkspace(ctx, workspaceId, contextSessionId, cwd);
+  const request = {};
+  if (selection.workspaceId) request.workspaceId = selection.workspaceId;
+  if (selection.cwd && !selection.workspaceId) request.cwd = selection.cwd;
+  const preset = typeof agentPreset === 'string' ? agentPreset.trim() : '';
+  if (preset) request.agentPreset = preset;
+  let created;
+  try {
+    created = await controller.create(request);
+  } catch (error) {
+    if (request.workspaceId && workspaceMissing(error)) throw new Error(`所选工作区已不可用：${request.workspaceId}`);
+    throw error;
+  }
+  const newSessionId = created?.sessionId;
+  if (typeof newSessionId !== 'string' || newSessionId.length === 0) {
+    throw new Error('创建新会话失败：未返回会话 ID');
+  }
+  return configureAndPromptCreatedSession({
+    sessionId: newSessionId,
+    prompt,
+    controller,
+    permissionPreset: typeof permissionPreset === 'string' ? permissionPreset : '',
+    permissionPresets: getOptionalService(ctx, 'permissionPresets'),
+  });
+}
+
+/** 在当前会话的 Agent 之下启动本地子智能体；权限由宿主从父会话继承（子无法自行提权）。 */
+async function startSubagent(ctx, { prompt, parentSessionId, agentPreset, title }) {
+  if (typeof parentSessionId !== 'string' || parentSessionId.length === 0) {
+    throw new Error('启动子智能体需要绑定一个当前会话；请先在会话中打开本面板并重试');
+  }
+  const preset = typeof agentPreset === 'string' ? agentPreset.trim() : '';
+  if (preset) {
+    const agents = await loadAgentPresets(ctx);
+    if (agents.error) throw new Error(`无法读取会话模式目录：${agents.error}`);
+    if (!agents.presets.some(item => item.id === preset)) throw new Error(`所选会话模式不存在或不可用：${preset}`);
+  }
+  const controller = getOptionalService(ctx, 'sessionController');
+  if (!controller || typeof controller.resolveAgent !== 'function') {
+    throw new Error('当前 DSH 环境缺少会话控制服务，无法定位父会话');
+  }
+  let resolved;
+  try {
+    resolved = await controller.resolveAgent(parentSessionId);
+  } catch (error) {
+    throw new Error(`无法定位当前会话：${errorMessage(error)}`);
+  }
+  if (!resolved || !resolved.agent) {
+    throw new Error(`无法在当前会话下启动子智能体：${resolved?.error?.message || '当前会话不可用'}`);
+  }
+  const subagents = getOptionalService(ctx, 'subagents');
+  if (!subagents || typeof subagents.startActivation !== 'function' || typeof subagents.getProvider !== 'function') {
+    throw new Error('当前 DSH 环境缺少子智能体服务，无法派发');
+  }
+  if (!subagents.getProvider('spawn')) {
+    throw new Error('当前 DSH 环境未提供可用的子智能体 spawn 提供方');
+  }
+  let started;
+  try {
+    started = await subagents.startActivation({
+      provider: 'spawn',
+      label: (typeof title === 'string' && title.trim()) ? title.trim().slice(0, 120) : '任务卡片任务',
+      ...(preset ? { agentPreset: preset } : {}),
+      prompt: [{ type: 'text', text: prompt }],
+      parent: resolved.agent,
+      signal: new AbortController().signal,
+      delivery: 'parent',
+    });
+  } catch (error) {
+    throw new Error(`启动子智能体失败：${errorMessage(error)}`);
+  }
+  const childId = started?.childId;
+  if (typeof childId !== 'string' || childId.length === 0) {
+    throw new Error('启动子智能体失败：未返回子会话 ID');
+  }
+  return { sessionId: childId };
+}
+
+/**
+ * 在同一张卡片开启下一轮前停止上一轮仍运行的会话（保留其历史；仅中断正在运行的回合）。
+ * 本进程会话直接取消并等待空闲；不在本进程时读取共享会话日志，
+ * 若仍有未结束回合（会话在另一 DSH 进程中运行）则拒绝继续，避免跨实例接管正在运行的任务。
+ */
+async function stopSession(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return { stopped: false };
+  const agents = getOptionalService(ctx, 'agents');
+  const agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined;
+  if (agent) {
+    if (agent.status !== 'running') return { stopped: false };
+    agent.cancel({ kind: 'user' });
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve(typeof agent.whenIdle === 'function' ? agent.whenIdle() : undefined),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('上一轮会话未能在 5 秒内停止；已取消本次启动，请稍后重试')), 5000);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    return { stopped: true };
+  }
+  const subagents = getOptionalService(ctx, 'subagents');
+  if (subagents && typeof subagents.interruptByUser === 'function') {
+    try {
+      subagents.interruptByUser(sessionId);
+      return { stopped: true };
+    } catch {
+      // 不是本进程里的可中断子智能体：按未运行处理。
+    }
+  }
+  const sessionQuery = getOptionalService(ctx, 'sessionQuery');
+  if (sessionQuery && typeof sessionQuery.readSession === 'function') {
+    try {
+      const snapshot = await sessionQuery.readSession(sessionId);
+      const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
+      if (analyzeSessionEvents(events).inProgress) {
+        throw new Error('上一轮会话仍在另一个 DSH 进程中运行，当前进程无法停止它；请等待该会话结束或先在原窗口停止后再试');
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('另一个 DSH 进程')) throw error;
+      // 会话日志不可读（已删除/旧会话等）时保持原有降级：无法确认运行中则按未运行处理。
+    }
+  }
+  return { stopped: false };
+}
+
+/**
+ * 停止并归档一个已创建但无法关联到卡片的会话。
+ * 宿主没有公开的会话删除接口；归档会将其从普通会话列表隐藏并停止在途工作，防止继续作为孤儿运行。
+ */
+async function discardSession(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return { discarded: false };
+  const registry = getOptionalService(ctx, 'workspaceRegistry');
+  if (!registry || typeof registry.archiveSession !== 'function') {
+    throw new Error('当前 DSH 环境不支持归档会话，无法清理未关联的新会话');
+  }
+  await registry.archiveSession(sessionId, { stopActivity: true });
+  return { discarded: true };
+}
+
+function summarizeList(cards) {
+  if (cards.length === 0) return '当前没有任务卡片。';
+  const lines = cards.map(card => `- [${card.id}] ${card.title} — ${statusLabel(card)}，关联会话 ${card.sessions.length} 个`);
+  return `找到 ${cards.length} 张任务卡片：\n${lines.join('\n')}`;
+}
+
+function summarizeCard(card) {
+  const parts = [`任务卡片 ${card.id}：${card.title}（${statusLabel(card)}）`, `原始需求：${card.requirement}`];
+  if (card.completed && card.completionSummary) parts.push(`完成说明：${card.completionSummary}`);
+  if (card.lastFeedback) parts.push(`最近反馈：${card.lastFeedback}`);
+  if (card.sessions.length > 0) parts.push(`关联会话：${card.sessions.join(', ')}`);
+  return parts.join('\n');
+}
+
+/** 构建 makeit 工具：Agent 通过它读取状态并在验收后勾选完成 / 记录检查不通过。 */
+export function createTaskCardsTool(operations) {
+  return defineTool({
+    name: 'makeit',
+    description:
+      '管理跨会话任务卡片（显示在 DSH 左侧栏「任务卡片」面板，跨会话持久保存）。'
+      + 'action: list 列出全部卡片；get 查看一张卡片；create 新建卡片（可传 start=true 立即开启新会话）；'
+      + 'start 按卡片原始需求生成提示词并开启新会话；'
+      + 'complete 只有在你已按原始需求逐项完成并验证通过后才调用，会记录机器验收（必须提供 summary：完成了什么、如何验证），卡片进入待人工确认；'
+      + '用户可在面板勾选完成人工终审；若模型尚未验收（如自动判断关闭或未触发），用户也可直接勾选为人工覆写完成并留痕；'
+      + 'reject 在检查不通过时调用，取消勾选并记录 feedback。'
+      + '插件也会监听关联会话的回合结束并自动判断完成状态（即使没有调用本工具）；用户不满意由面板负责取消勾选、重新生成提示词并开启返工会话。',
+    parameters: {
+      action: {
+        type: 'string',
+        required: true,
+        description: '操作：list | get | create | start | complete | reject。',
+      },
+      id: {
+        type: 'string',
+        description: `任务卡片 ID（get / start / complete / reject 必填）。`,
+      },
+      title: {
+        type: 'string',
+        description: `卡片标题（create 可选；省略时取需求首行；最多 ${MAX_TITLE_CHARS} 字符）。`,
+      },
+      requirement: {
+        type: 'string',
+        description: `原始需求/任务描述（create 必填；最多 ${MAX_REQUIREMENT_CHARS} 字符）。`,
+      },
+      summary: {
+        type: 'string',
+        description: `complete 必填：完成了什么、如何验证的简要说明（最多 ${MAX_SUMMARY_CHARS} 字符）。`,
+      },
+      feedback: {
+        type: 'string',
+        description: `reject 必填：检查未通过的具体原因（最多 ${MAX_FEEDBACK_CHARS} 字符）。`,
+      },
+      start: {
+        type: 'boolean',
+        description: 'create 是否立即创建新会话执行任务，默认 false。',
+      },
+      workspaceId: {
+        type: 'string',
+        description: 'create(start=true) 或 start 可选：新会话挂载的工作区 ID；省略则使用默认工作目录。',
+      },
+      cwd: {
+        type: 'string',
+        description: 'create(start=true) 或 start 可选：新会话的工作目录（workspaceId 缺失时使用）。',
+      },
+    },
+    output: {
+      schema: TOOL_OUTPUT_SCHEMA,
+      render: (_args, value) => [{ type: 'text', text: String(value?.message ?? '') }],
+    },
+    async execute(args, exec) {
+      const sessionId = exec?.agent?.session?.id ?? exec?.agent?.id;
+      const execSessionId = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined;
+      const action = args.action;
+
+      if (action === 'list') {
+        const cards = await operations.list();
+        return { ok: true, cards: cards.map(listCard), message: summarizeList(cards) };
+      }
+
+      if (action === 'get') {
+        const card = await operations.requireCard(args.id);
+        return { ok: true, card: publicCard(card), message: summarizeCard(card) };
+      }
+
+      if (action === 'create') {
+        const result = await operations.create({
+          title: args.title,
+          requirement: args.requirement,
+          start: args.start === true,
+          workspaceId: args.workspaceId,
+          cwd: args.cwd,
+        });
+        const card = result.card;
+        const lines = [`已创建任务卡片 ${card.id}：${card.title}`];
+        if (typeof result.sessionId === 'string') lines.push(`已启动新会话并发送提示词：${result.sessionId}`);
+        if (result.startError) lines.push(`但新会话启动失败：${result.startError}`);
+        return {
+          ok: true,
+          card: publicCard(card),
+          message: lines.join('。'),
+          ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
+          ...(result.startError ? { startError: result.startError } : {}),
+        };
+      }
+
+      if (action === 'start') {
+        const result = await operations.start(args.id, { workspaceId: args.workspaceId, cwd: args.cwd });
+        const lines = [];
+        if (typeof result.sessionId === 'string') {
+          lines.push(`已为任务卡片 ${result.card.id} 启动新会话 ${result.sessionId} 并发送提示词。`);
+        } else {
+          lines.push(`任务卡片 ${result.card.id} 的提示词已生成，但启动新会话失败：${result.startError ?? '未知错误'}`);
+        }
+        return {
+          ok: true,
+          card: publicCard(result.card),
+          message: lines.join(''),
+          ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
+          ...(typeof result.prompt === 'string' ? { prompt: result.prompt } : {}),
+          ...(result.startError ? { startError: result.startError } : {}),
+        };
+      }
+
+      if (action === 'complete') {
+        const result = await operations.complete({ id: args.id, summary: args.summary, sessionId: execSessionId });
+        return { ok: true, card: publicCard(result.card), message: result.message };
+      }
+
+      if (action === 'reject') {
+        const result = await operations.reject({ id: args.id, feedback: args.feedback, sessionId: execSessionId });
+        return { ok: true, card: publicCard(result.card), message: result.message };
+      }
+
+      throw new Error(`未知操作：${String(action)}（可用：list、get、create、start、complete、reject）`);
+    },
+  });
+}
+
+export function apply(ctx, config = {}) {
+  const logWarn = message => {
+    try {
+      ctx.logger?.('dsh-makeit')?.warn?.(String(message));
+    } catch {
+      // 日志不可用时忽略。
+    }
+  };
+  /** 每次读取活引用，设置保存后所有消费方立即使用新值。 */
+  const currentSettings = () => readSettings(config);
+  const store = new TaskCardStore({ file: () => resolveDataFilePath(currentSettings().dataFile) });
+  const operations = new TaskCardOperations({
+    store,
+    startSession: request => startSession(ctx, request),
+    stopSession: sessionId => stopSession(ctx, sessionId),
+    discardSession: sessionId => discardSession(ctx, sessionId),
+    generateReworkBrief: async ({ card, feedback }) => {
+      const active = currentSettings();
+      const sessionQuery = getOptionalService(ctx, 'sessionQuery');
+      if (!sessionQuery || typeof sessionQuery.readSession !== 'function') return null;
+      return generateReworkBrief({
+        card,
+        feedback,
+        readSession: sessionId => sessionQuery.readSession(sessionId),
+        generate: judgeGenerate,
+        timeoutMs: active.modelTimeoutMs,
+        now: Date.now,
+      });
+    },
+  });
+
+  // 需求澄清与自动完成判断分别使用独立模型通道（都基于 agentDefaultModel + llm.stream）。
+  const getLlm = () => {
+    try {
+      return ctx.get?.('llm') ?? ctx.llm;
+    } catch {
+      return undefined;
+    }
+  };
+  const modelCatalogCache = createModelCatalogCache(async () => {
+    const catalog = await listModelCatalog(getLlm());
+    return { ...catalog, defaultRoute: resolveDefaultRoute(ctx) };
+  });
+  const loadModelCatalog = ({ refresh = false } = {}) => modelCatalogCache.get({ refresh });
+  const clarifyModel = createModelRunner(ctx, {
+    getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'clarify'),
+  });
+  const judgeModel = createModelRunner(ctx, {
+    getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'judge'),
+  });
+  const clarifyGenerate = args => clarifyModel.generate(args);
+  const judgeGenerate = args => judgeModel.generate(args);
+  const resolveResearch = async input => {
+    if (input && input.research !== undefined && input.research !== null) {
+      const provided = normalizeResearch(input.research);
+      if (provided) return provided;
+    }
+    const active = currentSettings();
+    if (!active.researchEnabled) {
+      return normalizeResearch({
+        status: 'skipped',
+        queries: [],
+        sources: [],
+        dossier: {
+          howItIsDone: [], referenceDesigns: [], deliverable: '', howToRun: '', acceptance: [], openQuestions: [],
+        },
+        reason: '建卡前自动联网做功课已在设置中关闭',
+        at: Date.now(),
+      });
+    }
+    const requirement = cleanText(input?.requirement, {
+      field: '需求描述',
+      max: MAX_REQUIREMENT_CHARS,
+      required: true,
+    });
+    const runtimeRoute = resolveDefaultRoute(ctx);
+    const llmProvider = active.modelProvider || runtimeRoute?.provider;
+    const result = await researchRequirement({
+      requirement,
+      title: typeof input?.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_CHARS) : '',
+      web: getOptionalService(ctx, 'web'),
+      generate: clarifyGenerate,
+      timeoutMs: active.modelTimeoutMs,
+      maxQueries: active.researchMaxQueries,
+      maxSources: active.researchMaxSources,
+      llmProvider,
+      sessionId: typeof input?.sessionId === 'string' && input.sessionId ? input.sessionId : undefined,
+      now: Date.now,
+    });
+    return normalizeResearch(result) ?? result;
+  };
+  const clarifier = async input => {
+    const active = currentSettings();
+    const research = await resolveResearch(input);
+    if (!active.clarifyEnabled) {
+      const requirement = cleanText(input?.requirement, {
+        field: '需求描述',
+        max: MAX_REQUIREMENT_CHARS,
+        required: true,
+      });
+      const history = normalizeClarifyHistory(input?.history, {
+        maxRounds: active.clarifyMaxRounds,
+        maxQuestions: active.clarifyMaxQuestions,
+      });
+      return {
+        status: 'clear',
+        refinedRequirement: history.length > 0 ? combineAnswersIntoRequirement(requirement, history) : requirement,
+        summary: history.length > 0
+          ? '自动需求澄清已在设置中关闭；已保留原始需求并合并已填写的回答。'
+          : '自动需求澄清已在设置中关闭，已保留原始需求。',
+        round: history.length + 1,
+        clarified: history.length > 0,
+        disabled: true,
+        research,
+      };
+    }
+    const result = await clarifyRequirement({
+      ...input,
+      research,
+      ...(input?.forceFinalize === true ? { forceFinalize: true } : {}),
+      maxRounds: active.clarifyMaxRounds,
+      maxQuestions: active.clarifyMaxQuestions,
+      timeoutMs: active.modelTimeoutMs,
+      generate: clarifyGenerate,
+    });
+    return { ...result, research };
+  };
+  const judge = ({ card, analysis, events, sessionId }) => {
+    const active = currentSettings();
+    if (!active.autoJudgeEnabled) {
+      return {
+        status: 'skipped',
+        reason: '自动判断已在设置中关闭；可由 Agent 调用 makeit 勾选，或重新开启后等待下一回合判断。',
+        summary: '',
+      };
+    }
+    return judgeCompletion({
+      card,
+      analysis,
+      events,
+      sessionId,
+      timeoutMs: active.modelTimeoutMs,
+      generate: judgeGenerate,
+    });
+  };
+
+  const perceptor = new SessionPerceptor({
+    store,
+    readSession: sessionId => {
+      const sessionQuery = getOptionalService(ctx, 'sessionQuery');
+      if (!sessionQuery || typeof sessionQuery.readSession !== 'function') {
+        throw new Error('当前 DSH 环境缺少会话查询服务（sessionQuery）');
+      }
+      return sessionQuery.readSession(sessionId);
+    },
+    readTitle: sessionId => {
+      const sessionQuery = getOptionalService(ctx, 'sessionQuery');
+      return sessionQuery && typeof sessionQuery.readTitle === 'function'
+        ? sessionQuery.readTitle(sessionId)
+        : undefined;
+    },
+    readTitles: sessionIds => {
+      const sessionQuery = getOptionalService(ctx, 'sessionQuery');
+      return sessionQuery && typeof sessionQuery.readTitleSnapshots === 'function'
+        ? sessionQuery.readTitleSnapshots(sessionIds)
+        : undefined;
+    },
+    pageSize: () => currentSettings().existingPageSize,
+    // 优先读宿主投影缓存里的标题（零 I/O），只对最终候选会话生效；未命中再退到 readTitleSnapshots。
+    readCachedProjection: header => {
+      const sessionProjections = getOptionalService(ctx, 'sessionProjections');
+      if (!sessionProjections || typeof sessionProjections.getProjectionsFromCache !== 'function') return undefined;
+      const keys = typeof sessionProjections.summaryKeys === 'function'
+        ? sessionProjections.summaryKeys()
+        : ['title'];
+      let block = sessionProjections.getProjectionsFromCache(header, keys);
+      if (block === undefined) {
+        block = sessionProjections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true });
+      }
+      if (block === undefined) return undefined;
+      const title = block?.values?.title;
+      return typeof title === 'string' && title.trim().length > 0 ? title : null;
+    },
+    listSessions: () => {
+      const sessionQuery = getOptionalService(ctx, 'sessionQuery');
+      return sessionQuery && typeof sessionQuery.listSessions === 'function'
+        ? sessionQuery.listSessions()
+        : [];
+    },
+    isArchived: sessionId => {
+      try {
+        const registry = ctx.get('workspaceRegistry');
+        return Array.isArray(registry?.archivedSessionIds) && registry.archivedSessionIds.includes(sessionId);
+      } catch {
+        return false;
+      }
+    },
+    judge,
+    warn: logWarn,
+  });
+
+  const settingsService = {
+    async get({ refresh = false } = {}) {
+      const entry = ctx.fiber?.entry;
+      const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined;
+      const writable = Boolean(entry && editor && typeof editor.edit === 'function');
+      const modelCatalog = await loadModelCatalog({ refresh: refresh === true });
+      return {
+        settings: currentSettings(),
+        defaults: { ...SETTING_DEFAULTS },
+        writable,
+        modelCatalog,
+        ...(writable ? {} : { reason: '当前 DSH 环境缺少配置编辑器或插件条目，无法在面板内保存设置。' }),
+      };
+    },
+    async save(patch) {
+      const entry = ctx.fiber?.entry;
+      const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined;
+      if (!entry || !editor || typeof editor.edit !== 'function') {
+        throw new Error('当前 DSH 环境不支持在面板内保存设置（缺少配置编辑器或插件条目）');
+      }
+      // editor.edit 的 change 回调是同步的：先按当前配置生成候选并校验模型目录，再进入串行写入。
+      const candidate = validateSettingsPatch(patch, currentSettings());
+      for (const [label, provider, model] of [
+        ['需求澄清模型', candidate.modelProvider, candidate.modelName],
+        ['完成判定模型', candidate.judgeModelProvider, candidate.judgeModelName],
+      ]) {
+        const selection = await checkModelSelection(getLlm(), provider, model);
+        if (!selection.ok) throw new Error(`${label}：${selection.error}`);
+      }
+      await validateLaunchDefaults(ctx, candidate);
+      await editor.edit(entry, raw => {
+        const base = raw && typeof raw === 'object' ? raw : {};
+        const next = validateSettingsPatch(patch, readSettings(base));
+        return { ...base, ...next };
+      });
+      modelCatalogCache.invalidate();
+      const modelCatalog = await loadModelCatalog();
+      return { settings: currentSettings(), defaults: { ...SETTING_DEFAULTS }, writable: true, modelCatalog };
+    },
+  };
+  const handler = createTaskCardsHandler(operations, {
+    warn: logWarn,
+    clarifier,
+    perceptor,
+    settings: settingsService,
+    launchOptions: ({ sessionId }) => launchOptionsFor(ctx, currentSettings(), sessionId),
+  });
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/makeit/api', handler }), 'dsh-makeit: HTTP API');
+  ctx.effect(() => ctx.tools.register(createTaskCardsTool(operations)), 'dsh-makeit: makeit tool');
+
+  // 会话感知：监听所有会话回合事件；卸载时解除监听并丢弃迟到的判断结果。
+  ctx.effect(() => {
+    const offSessionEvents = ctx.on('session/event', (session, event) => {
+      Promise.resolve(perceptor.onSessionEvent(session, event)).catch(error => {
+        logWarn(`session event handling failed: ${errorMessage(error)}`);
+      });
+    });
+    const reconcileTimer = setTimeout(() => {
+      perceptor.reconcile().catch(error => logWarn(`session reconcile failed: ${errorMessage(error)}`));
+    }, 1000);
+    return () => {
+      try {
+        offSessionEvents?.();
+      } catch {
+        // 忽略解除监听失败。
+      }
+      clearTimeout(reconcileTimer);
+      perceptor.dispose();
+    };
+  }, 'dsh-makeit: session perception');
+}
+
+// 导出给测试与复用方（模块内部仍保留对 DSH 运行时的扩展入口）。
+export { buildInitialPrompt, buildRevisionPrompt, TaskCardStore } from './lib/store.js';
+export { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
+export { createTaskCardsHandler } from './lib/http.js';
+export { clarifyRequirement, buildClarifyPrompt, parseClarifyOutput } from './lib/clarify.js';
+export { judgeCompletion, analyzeSessionEvents, buildJudgePrompt, parseJudgeOutput, extractHumanPrompts, lastExplicitTaskAction } from './lib/judge.js';
+export { SessionPerceptor } from './lib/perception.js';

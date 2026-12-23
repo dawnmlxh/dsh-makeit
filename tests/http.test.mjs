@@ -1,0 +1,731 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { TaskCardStore } from '../lib/store.js';
+import { TaskCardOperations } from '../lib/operations.js';
+import { listCard } from '../lib/operations.js';
+import { createTaskCardsHandler } from '../lib/http.js';
+
+async function setup(t, startSession) {
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-http-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let tick = 0;
+  let id = 0;
+  const store = new TaskCardStore({
+    file: join(dir, 'cards.json'),
+    now: () => 1_700_000_000_000 + (++tick) * 1000,
+    idFactory: () => `tc-http-${++id}`,
+  });
+  const ops = new TaskCardOperations({ store, startSession });
+  const handler = createTaskCardsHandler(ops);
+  return { ops, store, handler };
+}
+
+function request(handler, { method = 'GET', body, headers = {}, url } = {}) {
+  const chunks = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8')];
+  const req = Readable.from(chunks);
+  req.method = method;
+  req.url = url || '/makeit/api';
+  req.headers = {
+    host: '127.0.0.1:51711',
+    ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+    ...headers,
+  };
+  return new Promise((resolve, reject) => {
+    let status = 0;
+    let payload = '';
+    const res = {
+      writeHead(code) {
+        status = code;
+      },
+      setHeader() {},
+      end(chunk) {
+        if (chunk !== undefined) payload += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        let json = null;
+        try {
+          json = payload ? JSON.parse(payload) : null;
+        } catch {
+          json = null;
+        }
+        resolve({ status, json, text: payload });
+      },
+    };
+    Promise.resolve(handler(req, res)).catch(reject);
+  });
+}
+
+test('GET returns persisted cards and rejects cross-origin reads', async t => {
+  const { ops, handler } = await setup(t, async () => ({ sessionId: 'sess-x' }));
+  const empty = await request(handler);
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.json, { ok: true, cards: [] });
+
+  await ops.create({ title: '任务一', requirement: '需求一' });
+  const listed = await request(handler);
+  assert.equal(listed.json.cards.length, 1);
+  assert.equal(listed.json.cards[0].title, '任务一');
+
+  const evil = await request(handler, { headers: { origin: 'http://evil.example' } });
+  assert.equal(evil.status, 403);
+  assert.equal(evil.json.ok, false);
+});
+
+test('list projection hides heavy fields and detail returns full cards including trash', async t => {
+  const { ops, store } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const handler = createTaskCardsHandler(ops, {
+    perceptor: { decorateCards: cards => cards.map(card => ({ ...card, observation: { phase: 'running' } })) },
+  });
+  const created = await store.create({
+    title: '投影卡片',
+    requirement: '完整需求',
+    sessionId: 'sess-projection',
+    research: {
+      status: 'ok', at: 123, queries: ['q'],
+      sources: [{ url: 'https://example.com/a', title: 'A', snippet: 'snippet' }],
+      dossier: { deliverable: '成品', acceptance: ['验收'], referenceDesigns: [] },
+    },
+  });
+  await store.attachSession(created.id, { sessionId: 'sess-projection', prompt: '最近提示词' });
+  await store.setReworkBrief(created.id, {
+    scope: '返工范围',
+    issues: [{ severity: 'blocker', title: '问题', detail: '详情' }],
+    acceptance: ['验收点'],
+  });
+  await store.applyAutoCheck(created.id, { sessionId: 'sess-projection', seq: 1, status: 'evaluating' });
+  await store.applyAutoCheck(created.id, {
+    sessionId: 'sess-projection', seq: 1, status: 'complete', reason: '判定依据', summary: '自动摘要', model: 'judge/model-a',
+  });
+  await store.complete(created.id, { summary: '完成说明', sessionId: 'sess-projection' });
+
+  const listed = await request(handler);
+  assert.equal(listed.status, 200);
+  const item = listed.json.cards[0];
+  assert.equal(item.title, '投影卡片');
+  assert.equal(item.observation.phase, 'running');
+  assert.deepEqual(item.research, { status: 'ok', at: 123, sourceCount: 1 });
+  assert.deepEqual(item.reworkBrief, { issueCount: 1 });
+  assert.equal(item.autoCheck.status, 'complete');
+  assert.equal(item.autoCheck.sessionId, 'sess-projection');
+  assert.equal(item.autoCheck.seq, 1);
+  assert.equal(item.autoCheck.reason, '判定依据');
+  assert.equal(item.autoCheck.summary, '自动摘要');
+  assert.equal(item.autoCheck.model, 'judge/model-a');
+  assert.equal(typeof item.autoCheck.at, 'number');
+  for (const key of ['lastPrompt', 'history']) assert.equal(Object.hasOwn(item, key), false, key);
+  for (const key of ['queries', 'sources', 'dossier']) assert.equal(Object.hasOwn(item.research, key), false, key);
+  for (const key of ['issues', 'acceptance', 'scope']) assert.equal(Object.hasOwn(item.reworkBrief, key), false, key);
+
+  const detail = await request(handler, { method: 'POST', body: { action: 'detail', id: created.id } });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.card.lastPrompt, '最近提示词');
+  assert.ok(Array.isArray(detail.json.card.history) && detail.json.card.history.length > 0);
+  assert.ok(detail.json.card.autoCheck);
+  assert.equal(detail.json.card.research.dossier.deliverable, '成品');
+  assert.equal(detail.json.card.reworkBrief.issues[0].title, '问题');
+  assert.equal(detail.json.card.observation.phase, 'running');
+
+  await ops.delete({ id: created.id });
+  const trashDetail = await request(handler, { method: 'POST', body: { action: 'detail', id: created.id } });
+  assert.equal(trashDetail.status, 200);
+  assert.ok(trashDetail.json.card.deletedAt > 0);
+  assert.equal(trashDetail.json.card.id, created.id);
+
+  const missing = await request(handler, { method: 'POST', body: { action: 'detail', id: 'missing' } });
+  assert.equal(missing.status, 400);
+  assert.match(missing.json.error, /任务卡片不存在/);
+
+  const legacy = listCard({ id: 'legacy-1', title: '旧卡', requirement: '旧需求' });
+  assert.equal(legacy.research, null);
+  assert.equal(legacy.reworkBrief, null);
+  assert.equal(legacy.deletedAt, null);
+  assert.equal(legacy.revision, 1);
+  assert.equal(legacy.autoCheck, null);
+  const projected = listCard({
+    id: 'legacy-2',
+    title: '旧卡 2',
+    requirement: '旧需求 2',
+    autoCheck: {
+      status: 'complete', at: 42, sessionId: 'sess-1', seq: 3,
+      reason: '理由', summary: '摘要', model: 'judge/m', extra: 'drop-me',
+    },
+  });
+  assert.deepEqual(projected.autoCheck, {
+    status: 'complete', at: 42, sessionId: 'sess-1', seq: 3, reason: '理由', summary: '摘要', model: 'judge/m',
+  });
+  assert.equal(Object.hasOwn(projected.autoCheck, 'extra'), false);
+});
+
+test('detail reads a single card without listing all cards and still resolves trash', async t => {
+  const { ops, store } = await setup(t, async () => ({ sessionId: 'unused' }));
+  let listCalls = 0;
+  const originalList = ops.list.bind(ops);
+  ops.list = async (...args) => {
+    listCalls += 1;
+    return originalList(...args);
+  };
+  const handler = createTaskCardsHandler(ops, {
+    perceptor: { decorateCards: cards => cards.map(card => ({ ...card, observation: { phase: 'running' } })) },
+  });
+  const created = await store.create({ title: '单卡详情', requirement: '只按 id 读取' });
+  const active = await request(handler, { method: 'POST', body: { action: 'detail', id: created.id } });
+  assert.equal(active.status, 200);
+  assert.equal(active.json.card.id, created.id);
+  assert.equal(active.json.card.observation.phase, 'running');
+  assert.equal(listCalls, 0);
+
+  await ops.delete({ id: created.id });
+  const trashed = await request(handler, { method: 'POST', body: { action: 'detail', id: created.id } });
+  assert.equal(trashed.status, 200);
+  assert.ok(trashed.json.card.deletedAt > 0);
+  assert.equal(listCalls, 0);
+
+  const blank = await request(handler, { method: 'POST', body: { action: 'detail', id: '   ' } });
+  assert.equal(blank.status, 400);
+  assert.match(blank.json.error, /任务卡片 ID 不能为空/);
+  const missing = await request(handler, { method: 'POST', body: { action: 'detail', id: 'missing-id' } });
+  assert.equal(missing.status, 400);
+  assert.match(missing.json.error, /任务卡片不存在：missing-id/);
+});
+
+test('POST create validates same-origin and JSON content type', async t => {
+  const { handler } = await setup(t, async () => ({ sessionId: 'sess-x' }));
+
+  const crossOrigin = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: 'x', requirement: 'y' },
+    headers: { origin: 'http://evil.example' },
+  });
+  assert.equal(crossOrigin.status, 403);
+
+  const wrongType = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: 'x', requirement: 'y' },
+    headers: { 'content-type': 'text/plain' },
+  });
+  assert.equal(wrongType.status, 415);
+
+  const created = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: '任务', requirement: '原始需求' },
+    headers: { origin: 'http://127.0.0.1:51711' },
+  });
+  assert.equal(created.status, 200);
+  assert.equal(created.json.ok, true);
+  assert.equal(created.json.card.title, '任务');
+  assert.equal(created.json.card.completed, false);
+  assert.equal(created.json.sessionId, null);
+
+  const bad = await request(handler, { method: 'POST', body: { action: 'create', requirement: '  ' } });
+  assert.equal(bad.status, 400);
+  assert.match(bad.json.error, /需求描述不能为空/);
+
+  const unknown = await request(handler, { method: 'POST', body: { action: 'tick' } });
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.json.error, '未知操作');
+});
+
+test('POST create persists only whitelisted research fields', async t => {
+  const { ops, handler } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const created = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'create',
+      title: '带功课的任务',
+      requirement: '做一个搜索页',
+      research: {
+        status: 'ok',
+        queries: ['q1', 'q2'],
+        sources: [{ url: 'https://example.com/a', title: 'A', snippet: 'S', unknown: 'drop' }],
+        dossier: {
+          deliverable: '可打开的搜索页',
+          howToRun: '打开本地地址',
+          acceptance: ['能搜索'],
+          referenceDesigns: [{ what: '参考', sourceUrl: 'https://example.com/a' }],
+          unknown: 'drop',
+        },
+        at: 123,
+        unknownField: 'drop',
+      },
+    },
+  });
+  assert.equal(created.status, 200);
+  const card = (await ops.requireCard(created.json.card.id));
+  assert.equal(card.research.status, 'ok');
+  assert.equal(card.research.sources[0].url, 'https://example.com/a');
+  assert.equal(card.research.sources[0].unknown, undefined);
+  assert.equal(card.research.unknownField, undefined);
+  assert.equal(card.research.dossier.deliverable, '可打开的搜索页');
+  assert.deepEqual(card.research.dossier.referenceDesigns, [{ what: '参考', sourceUrl: 'https://example.com/a' }]);
+  assert.equal(created.json.card.research.status, 'ok');
+});
+
+test('POST create with start sends prompt via starter; revise unchecks and starts a session', async t => {
+  const calls = [];
+  const { ops, handler } = await setup(t, async args => {
+    calls.push(args);
+    return { sessionId: `sess-${calls.length}` };
+  });
+
+  const created = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: '新任务', requirement: '做一个界面', start: true, workspaceId: 'ws-9' },
+  });
+  assert.equal(created.status, 200);
+  assert.equal(created.json.sessionId, 'sess-1');
+  assert.deepEqual(created.json.card.sessions, ['sess-1']);
+  assert.equal(calls[0].workspaceId, 'ws-9');
+  assert.match(calls[0].prompt, /做一个界面/);
+  const id = created.json.card.id;
+
+  await ops.complete({ id, summary: '已完成初版', sessionId: 'sess-1' });
+  const revised = await request(handler, {
+    method: 'POST',
+    body: { action: 'revise', id, feedback: '颜色太浅', workspaceId: 'ws-9' },
+  });
+  assert.equal(revised.status, 200);
+  assert.equal(revised.json.ok, true);
+  assert.equal(revised.json.sessionId, 'sess-2');
+  assert.equal(revised.json.card.completed, false);
+  assert.equal(revised.json.card.rejectedCount, 1);
+  assert.deepEqual(revised.json.card.sessions, ['sess-1', 'sess-2']);
+  assert.match(revised.json.prompt, /做一个界面/);
+  assert.match(revised.json.prompt, /颜色太浅/);
+  assert.equal(revised.json.card.lastPrompt, revised.json.prompt);
+
+  // UI 没有“勾选完成”的 HTTP 入口。
+  const forbiddenTick = await request(handler, { method: 'POST', body: { action: 'complete', id, summary: '手工勾选' } });
+  assert.equal(forbiddenTick.status, 400);
+  assert.equal((await ops.list())[0].completed, false);
+});
+
+test('POST start and error paths handle malformed input', async t => {
+  const { handler } = await setup(t, async () => { throw new Error('no controller'); });
+  const created = await request(handler, { method: 'POST', body: { action: 'create', title: 'T', requirement: 'R' } });
+  const started = await request(handler, { method: 'POST', body: { action: 'start', id: created.json.card.id } });
+  assert.equal(started.status, 200);
+  assert.equal(started.json.sessionId, null);
+  assert.equal(started.json.startError, 'no controller');
+  assert.equal(started.json.card.completed, false);
+
+  const invalidJson = await request(handler, { method: 'POST', body: '{"action":' });
+  assert.equal(invalidJson.status, 400);
+  assert.match(invalidJson.json.error, /JSON/);
+
+  const tooLarge = await request(handler, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'create', requirement: 'x'.repeat(300 * 1024) }),
+  });
+  assert.equal(tooLarge.status, 413);
+
+  const notObject = await request(handler, { method: 'POST', body: [1, 2, 3] });
+  assert.equal(notObject.status, 400);
+});
+
+test('POST clarify / existingSessions / importSession route through injected services', async t => {
+  const { ops, store } = await setup(t, async () => ({ sessionId: 'unused' }));
+  let seenClarify = null;
+  let seenExisting = null;
+  const fakePerceptor = {
+    decorateCards: cards => cards.map(card => ({ ...card, observation: { phase: 'idle', updatedAt: 1, seq: 0 } })),
+    listExistingSessions: async args => {
+      seenExisting = args;
+      const page = Number.isFinite(Number(args?.page)) && Number(args.page) > 0 ? Math.floor(Number(args.page)) : 1;
+      const query = typeof args?.query === 'string' ? args.query : '';
+      return {
+        sessions: [{ sessionId: 'sess-existing', title: '已有会话', cwd: 'D:/work', live: false }],
+        total: 11,
+        page,
+        pageSize: 10,
+        totalPages: 2,
+        query,
+      };
+    },
+    importSession: async sessionId => {
+      if (sessionId !== 'sess-existing') throw new Error(`会话不存在：${sessionId}`);
+      const card = await store.create({
+        title: '从现有会话导入',
+        requirement: '把现有会话里的任务记录下来',
+        originalRequirement: '把现有会话里的任务记录下来',
+      });
+      await store.attachSession(card.id, { sessionId });
+      return store.get(card.id);
+    },
+  };
+  const handler = createTaskCardsHandler(ops, {
+    clarifier: async args => {
+      seenClarify = args;
+      return { status: 'needs_clarification', questions: ['需要哪个平台？'], round: 1, model: 'test/model' };
+    },
+    perceptor: fakePerceptor,
+  });
+
+  const clarified = await request(handler, {
+    method: 'POST',
+    body: { action: 'clarify', requirement: '做个东西', title: '小工具', history: [], sessionId: 'sess-current' },
+  });
+  assert.equal(clarified.status, 200);
+  assert.equal(clarified.json.status, 'needs_clarification');
+  assert.deepEqual(clarified.json.questions, ['需要哪个平台？']);
+  assert.equal(seenClarify.requirement, '做个东西');
+  assert.equal(seenClarify.title, '小工具');
+  assert.equal(seenClarify.sessionId, 'sess-current');
+
+  const listed = await request(handler, {
+    method: 'POST',
+    body: { action: 'existingSessions', page: 2, query: '已有' },
+  });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(seenExisting, { page: 2, query: '已有' });
+  assert.equal(listed.json.sessions.length, 1);
+  assert.equal(listed.json.sessions[0].sessionId, 'sess-existing');
+  assert.equal(listed.json.page, 2);
+  assert.equal(listed.json.pageSize, 10);
+  assert.equal(listed.json.total, 11);
+  assert.equal(listed.json.totalPages, 2);
+  assert.equal(listed.json.query, '已有');
+
+  const imported = await request(handler, { method: 'POST', body: { action: 'importSession', sessionId: 'sess-existing' } });
+  assert.equal(imported.status, 200);
+  assert.equal(imported.json.ok, true);
+  assert.deepEqual(imported.json.card.sessions, ['sess-existing']);
+  assert.equal(imported.json.card.observation.phase, 'idle');
+
+  const badImport = await request(handler, { method: 'POST', body: { action: 'importSession', sessionId: 'nope' } });
+  assert.equal(badImport.status, 400);
+  assert.match(badImport.json.error, /会话不存在/);
+
+  const cards = await request(handler);
+  assert.equal(cards.json.cards.length, 1);
+  assert.equal(cards.json.cards[0].observation.phase, 'idle');
+
+  const created = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: '澄清后的任务', requirement: '完整清晰的需求', originalRequirement: '原始模糊需求', clarified: true },
+  });
+  assert.equal(created.status, 200);
+  assert.equal(created.json.card.originalRequirement, '原始模糊需求');
+  assert.equal(created.json.card.clarified, true);
+});
+
+test('POST clarify reports a disabled service cleanly', async t => {
+  const { handler } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const res = await request(handler, { method: 'POST', body: { action: 'clarify', requirement: '做个东西' } });
+  assert.equal(res.status, 400);
+  assert.match(res.json.error, /未启用需求澄清/);
+  const sessions = await request(handler, { method: 'POST', body: { action: 'existingSessions' } });
+  assert.equal(sessions.status, 200);
+  assert.deepEqual(sessions.json.sessions, []);
+  assert.equal(sessions.json.page, 1);
+  assert.equal(sessions.json.pageSize, 10);
+  assert.equal(sessions.json.totalPages, 1);
+});
+
+test('POST settings / saveSettings route through the injected settings service', async t => {
+  const { ops, handler: baseHandler } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const current = { pollIntervalMs: 3500, autoJudgeEnabled: true };
+  const seen = [];
+  const getCalls = [];
+  const handler = createTaskCardsHandler(ops, {
+    settings: {
+      get: options => {
+        getCalls.push(options);
+        return { settings: current, defaults: { pollIntervalMs: 3500 }, writable: true };
+      },
+      save: async patch => {
+        seen.push(patch);
+        current.pollIntervalMs = patch.pollIntervalMs;
+        current.autoJudgeEnabled = patch.autoJudgeEnabled;
+        return { settings: { ...current }, defaults: { pollIntervalMs: 3500 }, writable: true };
+      },
+    },
+  });
+
+  const read = await request(handler, { method: 'POST', body: { action: 'settings' } });
+  assert.equal(read.status, 200);
+  assert.equal(read.json.writable, true);
+  assert.equal(read.json.settings.pollIntervalMs, 3500);
+  assert.deepEqual(getCalls.at(-1), { refresh: false });
+  const refreshed = await request(handler, { method: 'POST', body: { action: 'settings', refresh: true } });
+  assert.equal(refreshed.status, 200);
+  assert.deepEqual(getCalls.at(-1), { refresh: true });
+
+  const saved = await request(handler, {
+    method: 'POST',
+    body: { action: 'saveSettings', settings: { pollIntervalMs: 8000, autoJudgeEnabled: false } },
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(seen, [{ pollIntervalMs: 8000, autoJudgeEnabled: false }]);
+  assert.equal(saved.json.settings.pollIntervalMs, 8000);
+  assert.equal(saved.json.settings.autoJudgeEnabled, false);
+
+  const disabled = await request(baseHandler, { method: 'POST', body: { action: 'settings' } });
+  assert.equal(disabled.status, 400);
+  assert.match(disabled.json.error, /未启用任务卡片设置/);
+});
+
+test('POST update, archive and delete manage card lifecycle through HTTP', async t => {
+  const { ops, handler } = await setup(t, async () => ({ sessionId: 'sess-http' }));
+  const created = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: '旧任务', requirement: '旧需求' },
+  });
+  assert.equal(created.status, 200);
+  const id = created.json.card.id;
+
+  const updated = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'update',
+      id,
+      title: '新任务',
+      requirement: '新需求',
+      priority: 'high',
+      dueDate: '2026-12-31',
+    },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.json.card.title, '新任务');
+  assert.equal(updated.json.card.requirement, '新需求');
+  assert.equal(updated.json.card.priority, 'high');
+  assert.equal(updated.json.card.dueDate, '2026-12-31');
+  assert.equal(updated.json.card.archived, false);
+  assert.equal(updated.json.card.history.at(-1).kind, 'updated');
+
+  const partial = await request(handler, {
+    method: 'POST',
+    body: { action: 'update', id, priority: 'low' },
+  });
+  assert.equal(partial.status, 200);
+  assert.equal(partial.json.card.title, '新任务');
+  assert.equal(partial.json.card.requirement, '新需求');
+  assert.equal(partial.json.card.priority, 'low');
+  assert.equal(partial.json.card.dueDate, '2026-12-31');
+
+  const badDate = await request(handler, {
+    method: 'POST',
+    body: { action: 'update', id, dueDate: '2026-02-30' },
+  });
+  assert.equal(badDate.status, 400);
+  assert.match(badDate.json.error, /截止日期格式无效/);
+
+  const badPriority = await request(handler, {
+    method: 'POST',
+    body: { action: 'update', id, priority: 'now' },
+  });
+  assert.equal(badPriority.status, 400);
+  assert.match(badPriority.json.error, /优先级必须是/);
+
+  const missingBoolean = await request(handler, {
+    method: 'POST',
+    body: { action: 'archive', id },
+  });
+  assert.equal(missingBoolean.status, 400);
+  assert.match(missingBoolean.json.error, /archived 必须是布尔值/);
+
+  const archived = await request(handler, {
+    method: 'POST',
+    body: { action: 'archive', id, archived: true },
+  });
+  assert.equal(archived.status, 200);
+  assert.equal(archived.json.card.archived, true);
+  assert.equal(typeof archived.json.card.archivedAt, 'number');
+  assert.equal(archived.json.card.completed, false);
+  const listedArchived = await request(handler);
+  assert.equal(listedArchived.json.cards[0].archived, true);
+
+  const restored = await request(handler, {
+    method: 'POST',
+    body: { action: 'archive', id, archived: false },
+  });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.json.card.archived, false);
+  assert.equal(restored.json.card.archivedAt, null);
+
+  await ops.complete({ id, summary: 'HTTP 验收通过', sessionId: 'sess-http' });
+  await ops.approve({ id });
+  const blockedRequirement = await request(handler, {
+    method: 'POST',
+    body: { action: 'update', id, requirement: '完成后不能直接改需求' },
+  });
+  assert.equal(blockedRequirement.status, 400);
+  assert.match(blockedRequirement.json.error, /已完成的任务卡片不能直接修改需求/);
+  const afterBlocked = await ops.requireCard(id);
+  assert.equal(afterBlocked.requirement, '新需求');
+  assert.equal(afterBlocked.completed, true);
+
+  const completedTitle = await request(handler, {
+    method: 'POST',
+    body: { action: 'update', id, title: '完成后改名', dueDate: '2027-01-01' },
+  });
+  assert.equal(completedTitle.status, 200);
+  assert.equal(completedTitle.json.card.title, '完成后改名');
+  assert.equal(completedTitle.json.card.completed, true);
+  assert.equal(completedTitle.json.card.dueDate, '2027-01-01');
+
+  const deleted = await request(handler, {
+    method: 'POST',
+    body: { action: 'delete', id },
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.json.deleted, true);
+  assert.equal(deleted.json.id, id);
+  const gone = await request(handler);
+  assert.deepEqual(gone.json, { ok: true, cards: [] });
+
+  const missingDelete = await request(handler, {
+    method: 'POST',
+    body: { action: 'delete', id },
+  });
+  assert.equal(missingDelete.status, 400);
+  assert.match(missingDelete.json.error, /任务卡片不存在/);
+});
+
+test('launchOptions action and launch fields flow through HTTP actions', async t => {
+  const started = [];
+  const { store, ops } = await setup(t, async args => { started.push(args); return { sessionId: `sess-http-${started.length}` }; });
+  const handler = createTaskCardsHandler(ops, {
+    launchOptions: async ({ sessionId }) => ({
+      agentPresets: [{ id: 'standard', isDefault: true }, { id: 'chat' }],
+      permissionPresets: { options: [{ value: 'read-only' }, { value: 'danger-full-access' }], defaultPreset: 'workspace-write' },
+      workspaces: [{ id: 'ws-1', title: '项目', path: 'D:/p' }],
+      defaults: { agentPreset: 'standard', permissionPreset: 'read-only', workspaceId: 'ws-1' },
+      current: { sessionId, workspaceId: 'ws-1', permissionPreset: 'danger-full-access' },
+      subagentsAvailable: true,
+    }),
+  });
+  const options = await request(handler, { method: 'POST', body: { action: 'launchOptions', sessionId: 'sess-ctx' } });
+  assert.equal(options.status, 200);
+  assert.equal(options.json.current.permissionPreset, 'danger-full-access');
+  assert.equal(options.json.defaults.workspaceId, 'ws-1');
+
+  const created = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'create', title: '带配置', requirement: '做一件事', start: true,
+      launchTarget: 'session', workspaceId: 'ws-1', agentPreset: 'chat', permissionPreset: 'read-only', sessionId: 'sess-ctx',
+    },
+  });
+  assert.equal(created.status, 200);
+  assert.equal(created.json.card.workspaceId, 'ws-1');
+  assert.equal(created.json.card.agentPreset, 'chat');
+  assert.equal(created.json.card.permissionPreset, 'read-only');
+  assert.equal(started[0].workspaceId, 'ws-1');
+  assert.equal(started[0].agentPreset, 'chat');
+  assert.equal(started[0].permissionPreset, 'read-only');
+  assert.equal(started[0].sessionId, 'sess-ctx');
+
+  const cleared = await request(handler, {
+    method: 'POST',
+    body: { action: 'update', id: created.json.card.id, agentPreset: '', permissionPreset: '' },
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.card.agentPreset, '');
+  assert.equal(cleared.json.card.permissionPreset, '');
+});
+
+test('soft delete, restore and purge manage the recycle bin through HTTP', async t => {
+  const { ops } = await setup(t);
+  const handler = createTaskCardsHandler(ops);
+  const created = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: '回收站卡片', requirement: '删除后仍保留历史' },
+  });
+  const id = created.json.card.id;
+  await ops.complete({ id, summary: '完成过', sessionId: 'sess-trash' });
+
+  const deleted = await request(handler, {
+    method: 'POST',
+    body: { action: 'delete', id },
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(typeof deleted.json.card.deletedAt, 'number');
+  assert.equal(deleted.json.card.machineVerified, true);
+  assert.match(deleted.json.message, /移入回收站/);
+  const activeOnly = await request(handler);
+  assert.deepEqual(activeOnly.json.cards, []);
+  const withTrash = await request(handler, { url: '/makeit/api?includeDeleted=1' });
+  assert.equal(withTrash.status, 200);
+  assert.equal(withTrash.json.cards.length, 1);
+  assert.equal(typeof withTrash.json.cards[0].deletedAt, 'number');
+  const trashDetail = await request(handler, { method: 'POST', body: { action: 'detail', id } });
+  assert.equal(trashDetail.status, 200);
+  assert.equal(trashDetail.json.card.deletedAt, withTrash.json.cards[0].deletedAt);
+  assert.ok(trashDetail.json.card.history.some(entry => entry.kind === 'machine_verified'));
+
+  const restored = await request(handler, {
+    method: 'POST',
+    body: { action: 'restoreDeleted', id },
+  });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.json.card.deletedAt, null);
+  assert.equal(restored.json.card.machineVerified, true);
+  assert.match(restored.json.message, /从回收站恢复/);
+  const afterRestore = await request(handler);
+  assert.equal(afterRestore.json.cards.length, 1);
+
+  await request(handler, { method: 'POST', body: { action: 'delete', id } });
+  const purged = await request(handler, {
+    method: 'POST',
+    body: { action: 'purge', id },
+  });
+  assert.equal(purged.status, 200);
+  assert.equal(purged.json.deleted, true);
+  assert.equal(purged.json.purged, true);
+  const afterPurge = await request(handler, { url: '/makeit/api?includeDeleted=1' });
+  assert.deepEqual(afterPurge.json.cards, []);
+
+  const missingPurge = await request(handler, { method: 'POST', body: { action: 'purge', id } });
+  assert.equal(missingPurge.status, 400);
+  assert.match(missingPurge.json.error, /回收站中没有任务卡片/);
+});
+
+test('POST approve without machine verification completes as a recorded human override', async t => {
+  const { ops } = await setup(t);
+  const handler = createTaskCardsHandler(ops);
+  const created = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: '模型没判', requirement: '用户可以直接确认完成' },
+  });
+  assert.equal(created.status, 200);
+  const id = created.json.card.id;
+
+  const approved = await request(handler, {
+    method: 'POST',
+    body: { action: 'approve', id },
+  });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.json.card.completed, true);
+  assert.equal(approved.json.card.humanApproved, true);
+  assert.equal(approved.json.card.machineVerified, false);
+  assert.equal(approved.json.card.overridden, true);
+  assert.match(approved.json.message, /人工覆写完成/);
+
+  const unapproved = await request(handler, {
+    method: 'POST',
+    body: { action: 'unapprove', id },
+  });
+  assert.equal(unapproved.status, 200);
+  assert.equal(unapproved.json.card.completed, false);
+  assert.equal(unapproved.json.card.overridden, false);
+  assert.equal(unapproved.json.card.machineVerified, false);
+
+  const archived = await request(handler, {
+    method: 'POST',
+    body: { action: 'archive', id, archived: true },
+  });
+  assert.equal(archived.status, 200);
+  assert.equal(archived.json.card.archived, true);
+  const blocked = await request(handler, {
+    method: 'POST',
+    body: { action: 'approve', id },
+  });
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.json.error, /已归档的任务卡片不能人工确认完成；请先恢复归档/);
+  const still = await ops.requireCard(id);
+  assert.equal(still.completed, false);
+  assert.equal(still.humanApproved, false);
+  assert.equal(still.overridden, false);
+});

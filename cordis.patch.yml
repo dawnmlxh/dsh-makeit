@@ -1,0 +1,4 @@
+# dsh-makeit bundle patch: mount the makeit Host instance (profile instance id task-cards) and its Web client.
+- insert:
+    - id: task-cards
+      name: 'dsh-makeit'

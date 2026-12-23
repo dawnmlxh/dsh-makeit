@@ -1,0 +1,4547 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-makeit',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const wrappedSelect = (props, ...children) => h('span', { className: 'tc-select-wrap' }, h('select', props, ...children));
+    const { useState, useEffect, useCallback, useRef } = React;
+
+    const NS = 'makeit';
+    const API_URL = '/makeit/api';
+    const MAX_DETAIL_CACHE = 100;
+    const PREFETCH_CONCURRENCY = 3;
+    const PREFETCH_VISIBLE_LIMIT = 24;
+    const DEFAULT_SETTINGS = {
+      clarifyEnabled: true,
+      clarifyMaxRounds: 3,
+      clarifyMaxQuestions: 3,
+      autoJudgeEnabled: true,
+      existingPageSize: 10,
+      pollIntervalMs: 3500,
+      modelTimeoutMs: 30000,
+      defaultStartNewSession: true,
+      dataFile: '',
+      modelProvider: '',
+      modelName: '',
+      judgeModelProvider: '',
+      judgeModelName: '',
+      researchEnabled: true,
+      researchMaxQueries: 3,
+      researchMaxSources: 5,
+      entryLocation: 'both',
+      defaultAgentPreset: '',
+      defaultPermissionPreset: '',
+      defaultWorkspaceId: 'auto',
+    };
+    const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled'];
+    const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources'];
+    const ENTRY_LOCATION_VALUES = ['both', 'sidebar', 'settings'];
+    const LAUNCH_TARGETS = ['session', 'subagent'];
+    const LAUNCH_TARGET_SUBAGENT = 'subagent';
+    const LAUNCH_DEFAULTS = { launchTarget: 'session', workspaceId: 'auto', agentPreset: '', permissionPreset: '', parentSessionId: '' };
+    const STATUS_FILTERS = ['all', 'doing', 'pending', 'rework', 'done', 'archived', 'trash'];
+    const PRIORITY_VALUES = ['high', 'normal', 'low'];
+    const HISTORY_KIND_KEYS = {
+      created: 'historyCreated',
+      completed: 'historyCompleted',
+      rejected: 'historyRejected',
+      session: 'historySession',
+      auto_unchecked: 'historyAutoUnchecked',
+      updated: 'historyUpdated',
+      archived: 'historyArchived',
+      unarchived: 'historyUnarchived',
+      machine_verified: 'historyMachineVerified',
+      human_approved: 'historyHumanApproved',
+      human_unapproved: 'historyHumanUnapproved',
+      human_overridden: 'historyHumanOverridden',
+      auto_dissent: 'historyAutoDissent',
+      deleted: 'historyDeleted',
+      restored: 'historyRestored',
+    };
+    const HISTORY_ACTOR_KEYS = {
+      system: 'historyBySystem',
+      user: 'historyByUser',
+      agent: 'historyByAgent',
+      auto_judge: 'historyByAuto',
+    };
+    const EMPTY_MODEL_CATALOG = { providers: [], errors: [], defaultRoute: null };
+    const EMPTY_LAUNCH_OPTIONS = {
+      agentPresets: [],
+      permissionPresets: [],
+      permissionDefaultPreset: '',
+      workspaces: [],
+      defaults: { agentPreset: '', permissionPreset: '', workspaceId: 'auto' },
+      current: null,
+      parentSessions: [],
+      subagentsAvailable: false,
+      warnings: [],
+    };
+    const BUILTIN_PRESET_NAMES = {
+      standard: { zh: '标准模式', en: 'Standard' },
+      chat: { zh: '聊天模式', en: 'Chat' },
+      ptc: { zh: 'PTC 模式', en: 'PTC' },
+      minimal: { zh: '极简模式', en: 'Minimal' },
+      cordis: { zh: '创造模式', en: 'Creator' },
+    };
+    const BUILTIN_PERMISSION_NAMES = {
+      'read-only': { zh: '只读', en: 'Read only' },
+      'workspace-write': { zh: '工作区可写', en: 'Workspace write' },
+      'danger-full-access': { zh: '完全访问', en: 'Full access' },
+      auto: { zh: '自动审批（Flash）', en: 'Auto-approve (Flash)' },
+      'auto-approve': { zh: '自动审批（Flash）', en: 'Auto-approve (Flash)' },
+    };
+
+    /**
+     * 客户端摘要投影：与服务端 listCard 保持一致，写操作返回完整卡片时也只把摘要放进列表，
+     * 完整详情统一留在 detailCache。列表头部、筛选与搜索只依赖这些字段。
+     */
+    function summarizeCard(card) {
+      if (!card || typeof card !== 'object') return null;
+      const research = card.research && typeof card.research === 'object' ? card.research : null;
+      const brief = card.reworkBrief && typeof card.reworkBrief === 'object' ? card.reworkBrief : null;
+      const auto = card.autoCheck && typeof card.autoCheck === 'object' ? card.autoCheck : null;
+      return {
+        id: card.id,
+        title: card.title,
+        requirement: card.requirement,
+        completed: card.completed === true,
+        machineVerified: card.machineVerified === true,
+        humanApproved: card.humanApproved === true,
+        overridden: card.completed === true && card.machineVerified !== true,
+        rejectedCount: Number.isInteger(card.rejectedCount) ? card.rejectedCount : 0,
+        priority: card.priority ?? 'normal',
+        dueDate: card.dueDate ?? '',
+        archived: card.archived === true,
+        launchTarget: card.launchTarget === 'subagent' ? 'subagent' : 'session',
+        workspaceId: typeof card.workspaceId === 'string' && card.workspaceId ? card.workspaceId : 'auto',
+        agentPreset: typeof card.agentPreset === 'string' ? card.agentPreset : '',
+        permissionPreset: typeof card.permissionPreset === 'string' ? card.permissionPreset : '',
+        parentSessionId: typeof card.parentSessionId === 'string' ? card.parentSessionId : '',
+        sessions: Array.isArray(card.sessions) ? card.sessions : [],
+        completionSummary: typeof card.completionSummary === 'string' ? card.completionSummary : '',
+        lastFeedback: typeof card.lastFeedback === 'string' ? card.lastFeedback : '',
+        createdAt: card.createdAt,
+        updatedAt: card.updatedAt,
+        revision: Number.isInteger(card.revision) && card.revision >= 1 ? card.revision : 1,
+        deletedAt: typeof card.deletedAt === 'number' ? card.deletedAt : null,
+        observation: card.observation && typeof card.observation === 'object' ? card.observation : null,
+        autoCheck: auto ? {
+          status: typeof auto.status === 'string' ? auto.status : '',
+          at: Number.isFinite(auto.at) ? auto.at : 0,
+          ...(typeof auto.sessionId === 'string' && auto.sessionId ? { sessionId: auto.sessionId } : {}),
+          ...(Number.isInteger(auto.seq) ? { seq: auto.seq } : {}),
+          ...(typeof auto.reason === 'string' && auto.reason ? { reason: auto.reason } : {}),
+          ...(typeof auto.summary === 'string' && auto.summary ? { summary: auto.summary } : {}),
+          ...(typeof auto.model === 'string' && auto.model ? { model: auto.model } : {}),
+        } : null,
+        research: research ? {
+          status: research.status,
+          at: Number.isFinite(research.at) ? research.at : 0,
+          ...(typeof research.reason === 'string' && research.reason ? { reason: research.reason } : {}),
+          sourceCount: Array.isArray(research.sources) ? research.sources.length : 0,
+        } : null,
+        reworkBrief: brief ? {
+          issueCount: Array.isArray(brief.issues) ? brief.issues.length : 0,
+        } : null,
+      };
+    }
+
+    /** 把服务端返回的设置补全为已知字段，忽略非法类型以免表单渲染出 NaN。 */
+    function normalizeSettings(value) {
+      const source = value && typeof value === 'object' ? value : {};
+      const result = { ...DEFAULT_SETTINGS };
+      for (const key of SETTING_BOOLEAN_KEYS) {
+        if (typeof source[key] === 'boolean') result[key] = source[key];
+      }
+      for (const key of SETTING_INTEGER_KEYS) {
+        if (Number.isInteger(source[key]) && source[key] > 0) result[key] = source[key];
+      }
+      if (typeof source.dataFile === 'string') result.dataFile = source.dataFile;
+      for (const [providerKey, modelKey] of [['modelProvider', 'modelName'], ['judgeModelProvider', 'judgeModelName']]) {
+        const provider = typeof source[providerKey] === 'string' ? source[providerKey].trim() : '';
+        const model = typeof source[modelKey] === 'string' ? source[modelKey].trim() : '';
+        if (provider && model) {
+          result[providerKey] = provider;
+          result[modelKey] = model;
+        }
+      }
+      if (ENTRY_LOCATION_VALUES.includes(source.entryLocation)) result.entryLocation = source.entryLocation;
+      if (typeof source.defaultAgentPreset === 'string') result.defaultAgentPreset = source.defaultAgentPreset.trim();
+      if (typeof source.defaultPermissionPreset === 'string') result.defaultPermissionPreset = source.defaultPermissionPreset.trim();
+      if (typeof source.defaultWorkspaceId === 'string' && source.defaultWorkspaceId.trim()) {
+        result.defaultWorkspaceId = source.defaultWorkspaceId.trim();
+      }
+      return result;
+    }
+
+    /** 设置对象 → 受控表单状态（数字统一转字符串，允许用户清空后重新输入）。 */
+    function settingsToForm(settings) {
+      const value = normalizeSettings(settings);
+      const form = {
+        clarifyEnabled: value.clarifyEnabled === true,
+        autoJudgeEnabled: value.autoJudgeEnabled === true,
+        defaultStartNewSession: value.defaultStartNewSession === true,
+        researchEnabled: value.researchEnabled === true,
+        dataFile: value.dataFile,
+        modelProvider: value.modelProvider,
+        modelName: value.modelName,
+        judgeModelProvider: value.judgeModelProvider,
+        judgeModelName: value.judgeModelName,
+        entryLocation: value.entryLocation,
+        defaultAgentPreset: value.defaultAgentPreset,
+        defaultPermissionPreset: value.defaultPermissionPreset,
+        defaultWorkspaceId: value.defaultWorkspaceId,
+      };
+      for (const key of SETTING_INTEGER_KEYS) form[key] = String(value[key]);
+      return form;
+    }
+
+    /** 受控表单状态 → 保存请求体；数字边界交给服务端统一校验并返回中文原因。 */
+    function formToSettings(form) {
+      const payload = {
+        clarifyEnabled: form.clarifyEnabled === true,
+        autoJudgeEnabled: form.autoJudgeEnabled === true,
+        defaultStartNewSession: form.defaultStartNewSession === true,
+        researchEnabled: form.researchEnabled === true,
+        dataFile: typeof form.dataFile === 'string' ? form.dataFile.trim() : '',
+        modelProvider: typeof form.modelProvider === 'string' ? form.modelProvider.trim() : '',
+        modelName: typeof form.modelName === 'string' ? form.modelName.trim() : '',
+        judgeModelProvider: typeof form.judgeModelProvider === 'string' ? form.judgeModelProvider.trim() : '',
+        judgeModelName: typeof form.judgeModelName === 'string' ? form.judgeModelName.trim() : '',
+        entryLocation: ENTRY_LOCATION_VALUES.includes(form.entryLocation) ? form.entryLocation : 'both',
+        defaultAgentPreset: typeof form.defaultAgentPreset === 'string' ? form.defaultAgentPreset.trim() : '',
+        defaultPermissionPreset: typeof form.defaultPermissionPreset === 'string' ? form.defaultPermissionPreset.trim() : '',
+        defaultWorkspaceId: typeof form.defaultWorkspaceId === 'string' && form.defaultWorkspaceId.trim()
+          ? form.defaultWorkspaceId.trim()
+          : 'auto',
+      };
+      for (const key of SETTING_INTEGER_KEYS) payload[key] = Number(form[key]);
+      return payload;
+    }
+
+    /** 清洗服务端返回的模型目录，只保留页面渲染需要的字段。 */
+    function normalizeModelCatalog(value) {
+      const source = value && typeof value === 'object' ? value : {};
+      const providers = (Array.isArray(source.providers) ? source.providers : []).map(provider => {
+        if (!provider || typeof provider.id !== 'string' || !provider.id) return null;
+        const models = (Array.isArray(provider.models) ? provider.models : [])
+          .filter(model => model && typeof model.id === 'string' && model.id.length > 0)
+          .map(model => ({
+            id: model.id,
+            name: typeof model.name === 'string' && model.name.trim() ? model.name.trim() : model.id,
+          }));
+        return {
+          id: provider.id,
+          name: typeof provider.name === 'string' && provider.name.trim() ? provider.name.trim() : provider.id,
+          models,
+          ...(typeof provider.error === 'string' && provider.error ? { error: provider.error } : {}),
+        };
+      }).filter(Boolean);
+      const errors = (Array.isArray(source.errors) ? source.errors : [])
+        .filter(item => item && typeof item.provider === 'string' && typeof item.message === 'string')
+        .map(item => ({ provider: item.provider, message: item.message }));
+      const route = source.defaultRoute;
+      const defaultRoute = route && typeof route.provider === 'string' && route.provider && typeof route.model === 'string' && route.model
+        ? { provider: route.provider, model: route.model }
+        : null;
+      return { providers, errors, defaultRoute };
+    }
+
+    /** 模型选择的 option value 用 JSON 数组编码，避免 provider/model 含分隔符时冲突。 */
+    function encodeModelRoute(provider, model) {
+      return `route:${JSON.stringify([provider, model])}`;
+    }
+
+    function decodeModelRoute(value) {
+      if (typeof value !== 'string' || !value.startsWith('route:')) return null;
+      try {
+        const parsed = JSON.parse(value.slice(6));
+        if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== 'string' || typeof parsed[1] !== 'string') return null;
+        return { provider: parsed[0], model: parsed[1] };
+      } catch {
+        return null;
+      }
+    }
+
+    /** 清洗宿主返回的启动选项目录，保留下拉框渲染需要的字段。 */
+    function normalizeLaunchOptions(value) {
+      const source = value && typeof value === 'object' ? value : {};
+      const agentPresets = (Array.isArray(source.agentPresets) ? source.agentPresets : [])
+        .filter(preset => preset && typeof preset.id === 'string' && preset.id.length > 0)
+        .map(preset => ({
+          id: preset.id,
+          name: typeof preset.name === 'string' && preset.name.trim() ? preset.name.trim() : preset.id,
+          description: typeof preset.description === 'string' ? preset.description.trim() : '',
+          isDefault: preset.isDefault === true,
+        }));
+      const permissionSource = source.permissionPresets && typeof source.permissionPresets === 'object'
+        ? source.permissionPresets
+        : {};
+      const permissionPresets = (Array.isArray(permissionSource.options) ? permissionSource.options : [])
+        .filter(option => option && typeof option.value === 'string' && option.value.length > 0)
+        .map(option => ({
+          value: option.value,
+          name: typeof option.name === 'string' && option.name.trim() ? option.name.trim() : option.value,
+          description: typeof option.description === 'string' ? option.description.trim() : '',
+        }));
+      const workspaces = (Array.isArray(source.workspaces) ? source.workspaces : [])
+        .filter(workspace => workspace && typeof workspace.id === 'string' && workspace.id.length > 0)
+        .map(workspace => ({
+          id: workspace.id,
+          title: typeof workspace.title === 'string' && workspace.title.trim() ? workspace.title.trim() : workspace.id,
+          path: typeof workspace.path === 'string' ? workspace.path : '',
+        }));
+      const defaults = source.defaults && typeof source.defaults === 'object' ? source.defaults : {};
+      const currentSource = source.current && typeof source.current === 'object' && typeof source.current.sessionId === 'string'
+        ? source.current
+        : null;
+      return {
+        agentPresets,
+        permissionPresets,
+        permissionDefaultPreset: typeof permissionSource.defaultPreset === 'string' ? permissionSource.defaultPreset : '',
+        workspaces,
+        defaults: {
+          agentPreset: typeof defaults.agentPreset === 'string' ? defaults.agentPreset : '',
+          permissionPreset: typeof defaults.permissionPreset === 'string' ? defaults.permissionPreset : '',
+          workspaceId: typeof defaults.workspaceId === 'string' && defaults.workspaceId ? defaults.workspaceId : 'auto',
+        },
+        current: currentSource ? {
+          sessionId: currentSource.sessionId,
+          workspaceId: typeof currentSource.workspaceId === 'string' ? currentSource.workspaceId : '',
+          permissionPreset: typeof currentSource.permissionPreset === 'string' ? currentSource.permissionPreset : '',
+        } : null,
+        parentSessions: (Array.isArray(source.parentSessions) ? source.parentSessions : [])
+          .filter(item => item && typeof item.sessionId === 'string' && item.sessionId.length > 0)
+          .map(item => ({
+            sessionId: item.sessionId,
+            title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : item.sessionId,
+            cwd: typeof item.cwd === 'string' ? item.cwd : '',
+            running: item.running === true,
+            permissionPreset: typeof item.permissionPreset === 'string' ? item.permissionPreset : '',
+            updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
+          })),
+        subagentsAvailable: source.subagentsAvailable === true,
+        warnings: (Array.isArray(source.warnings) ? source.warnings : []).filter(item => typeof item === 'string' && item),
+      };
+    }
+
+    function builtinLabel(map, id, lang) {
+      return map[id] ? map[id][lang] || map[id].zh : '';
+    }
+
+    function agentPresetLabel(catalog, id, lang) {
+      if (!id) return '';
+      const found = catalog.agentPresets.find(item => item.id === id);
+      if (found && found.name && found.name !== id) return found.name;
+      return builtinLabel(BUILTIN_PRESET_NAMES, id, lang) || found?.name || id;
+    }
+
+    function permissionPresetLabel(catalog, id, lang) {
+      if (!id) return '';
+      const found = catalog.permissionPresets.find(item => item.value === id);
+      if (found && found.name && found.name !== id) return found.name;
+      return builtinLabel(BUILTIN_PERMISSION_NAMES, id, lang) || found?.name || id;
+    }
+
+    function workspaceLabel(catalog, id, lang) {
+      if (!id || id === 'auto') return '';
+      if (id === 'none') return '';
+      const found = catalog.workspaces.find(item => item.id === id);
+      return found ? found.title : '';
+    }
+
+    function cleanLaunchForm(value) {
+      const source = value && typeof value === 'object' ? value : {};
+      return {
+        launchTarget: source.launchTarget === 'subagent' ? 'subagent' : 'session',
+        workspaceId: typeof source.workspaceId === 'string' && source.workspaceId ? source.workspaceId : 'auto',
+        agentPreset: typeof source.agentPreset === 'string' ? source.agentPreset : '',
+        permissionPreset: typeof source.permissionPreset === 'string' ? source.permissionPreset : '',
+        parentSessionId: typeof source.parentSessionId === 'string' ? source.parentSessionId : '',
+      };
+    }
+
+    function preferredParentSessionId(catalog) {
+      if (catalog.current?.sessionId) return catalog.current.sessionId;
+      return catalog.parentSessions[0]?.sessionId || '';
+    }
+
+    const DICTS = {
+      zh: {
+        title: '做出来',
+        eyebrow: 'MAKEIT · 从想法到成品',
+        subtitle: '记录跨会话任务。插件感知会话回合并判断完成度；模型/Agent 验收通过后由你勾选人工终审，模型未验收时也可直接勾选并留痕。不满意时写清原因，就会取消勾选、重新生成提示词并开启返工新会话。',
+        refresh: '刷新',
+        refreshing: '刷新中…',
+        retry: '重试',
+        listLabel: '任务卡片列表',
+        loading: '正在加载任务卡片…',
+        loadFailed: '加载任务卡片失败',
+        detailMoreLoading: '正在加载更多详情…',
+        detailLoadFailed: '详情加载失败',
+        actionFailed: '操作失败',
+        closeNotice: '关闭',
+        composeTitle: '记录一个新任务',
+        composeHint: '模型会先检查需求是否清晰，模糊时在面板内追问边界；确认后才创建卡片',
+        composeShow: '展开',
+        composeHide: '收起',
+        composeShowAria: '展开新建任务表单',
+        composeHideAria: '收起新建任务表单',
+        titleLabel: '标题（可选）',
+        titlePlaceholder: '例如：修复移动端导航栏遮挡',
+        requirementLabel: '原始需求',
+        requirementPlaceholder: '写清要完成什么、验收标准是什么。越具体，Agent 和后续返工提示词越准确。',
+        startNowLabel: '创建后立即开新会话开始任务',
+        startNowHint: '勾选后会新建会话并发送首轮任务提示词',
+        create: '创建任务卡片',
+        creating: '创建中…',
+        errRequirementRequired: '请先填写原始需求。',
+        errTitleTooLong: '标题不能超过 120 个字符。',
+        statusDone: '已完成',
+        statusRework: '待返工',
+        statusDoing: '进行中',
+        statusDeleted: '已删除',
+        statusPendingConfirm: '待确认',
+        approveHint: '模型/Agent 已验收通过，点击勾选完成人工终审',
+        awaitMachineHint: '模型/Agent 尚未验收；点击勾选需确认人工覆写完成',
+        archivedCheckboxHint: '请先恢复归档，再勾选完成',
+        deletedCheckboxHint: '卡片在回收站，请先恢复后再操作',
+        unapproveHint: '取消人工完成确认（不启动返工会话）',
+        dualSignHint: '常规流程：模型/Agent 验收 + 你的人工终审；模型未验收时可直接勾选，记为人工覆写并留痕',
+        machineVerifiedPending: '模型/Agent 已确认完成；请核对完成说明与判定依据，再勾选完成人工终审。',
+        machineVerifiedLabel: '模型/Agent 验收',
+        judgeReasonLabel: '判定依据',
+        judgeModelLabel: '判定模型',
+        overriddenBadge: '人工覆写',
+        overriddenLabel: '人工覆写完成',
+        overriddenHint: '模型/Agent 尚未验收；此卡由你人工确认完成并留痕。如需返工，请先取消勾选并填写反馈。',
+        overrideConfirmLabel: '确认人工覆写完成？',
+        overrideConfirmPrompt: '模型/Agent 尚未验收。确认后这张卡会标记为已完成，并记录为人工覆写（可再次点击复选框取消确认）。',
+        confirmOverride: '确认人工覆写完成',
+        confirmingOverride: '正在记录…',
+        dissentLabel: '模型后续异议（仅供参考）',
+        dissentFrozenNote: '你的人工确认已冻结完成状态，不会被自动撤销；如需返工，请先取消勾选并填写反馈。',
+        noticeApproved: '已通过人工终审，任务已完成。',
+        noticeOverridden: '模型/Agent 未验收，已记录人工覆写完成（留痕）。',
+        noticeUnapproved: '已取消完成确认，未启动返工。',
+        historyMachineVerified: '模型/Agent 验收通过',
+        historyHumanApproved: '人工终审通过',
+        historyHumanOverridden: '人工覆写完成（模型未验收）',
+        historyHumanUnapproved: '人工取消完成',
+        historyAutoDissent: '模型后续异议（未撤销人工确认）',
+        historyDeleted: '移入回收站',
+        historyRestored: '从回收站恢复',
+        checkboxHint: '完成状态（人工终审勾选；模型未验收时为人工覆写）',
+        requirementHeading: '原始需求',
+        lastFeedbackLabel: '最近反馈',
+        agentSummaryLabel: 'Agent 完成说明',
+        createdAtLabel: '创建于',
+        reworkCountLabel: '返工次数',
+        sessionsLabel: '关联会话',
+        noSessions: '尚无会话',
+        sessionLabel: '会话',
+        openSessionHint: '点击打开对应会话',
+        rejectCompleted: '不满意 / 检查不通过',
+        rejectIncomplete: '补充反馈并返工',
+        startTask: '开始任务（新会话）',
+        starting: '正在开启…',
+        feedbackPromptCompleted: '哪里不满意？',
+        feedbackPromptIncomplete: '哪里没做好或需要调整？',
+        feedbackPlaceholder: '写出具体问题和期望，例如：手机宽度下按钮被遮挡；没有运行测试就勾选了完成……',
+        submitFeedback: '提交反馈并开启返工新会话',
+        submitting: '正在提交…',
+        cancel: '取消',
+        errFeedbackRequired: '请先填写哪里不满意。',
+        lastPrompt: '最近一次发送给新会话的提示词',
+        emptyTitle: '还没有任务卡片',
+        emptyBody: '把跨会话任务记在这里：模型/Agent 验收后由你勾选确认，模型没判时也可直接勾选并留痕；返工时会带着你的反馈开启新会话。',
+        emptyStep1: '1. 在上方写下原始需求和验收标准，选择是否立即开始。',
+        emptyStep2: '2. 插件会感知关联会话的回合；模型/Agent 验收通过后卡片进入「待确认」，等你勾选完成人工终审。',
+        emptyStep3: '3. 你不满意时写下原因，卡片取消勾选，新提示词会开启一个新会话继续。',
+        noticeCreatedStarted: '已创建任务卡片并开启新会话。',
+        noticeCreatedNoStart: '已创建任务卡片。之后可以点击「开始任务（新会话）」。',
+        noticeStarted: '已开启新会话并发送任务提示词。',
+        noticeStartFailed: '新会话启动失败：',
+        noticeReviseStarted: '已取消勾选，并根据反馈重新生成提示词、开启返工新会话。',
+        noticeReviseFailed: '已取消勾选并保留新提示词，但新会话启动失败：',
+        noticeOpenUnavailable: '未能自动跳转到新会话，请在左侧会话列表手动打开：',
+        analyzing: '分析需求中…',
+        clarifyHeading: '需求澄清',
+        clarifyIntro: '这个需求还有会影响实现与验收的边界没确定。回答下面的问题后，我会补全需求；如仍有关键歧义，会再问一轮。',
+        clarifyAnswerLabel: '你的回答',
+        clarifyAnswerPlaceholder: '请逐条回答上面的问题；不确定的地方也可以直接说。',
+        clarifySubmit: '提交回答，继续澄清',
+        clarifySubmitting: '正在分析需求…',
+        clarifyCancel: '取消澄清',
+        clarifyErrAnswer: '请先回答上面的问题。',
+        clarifyErrRefined: '澄清后的需求不能为空。',
+        clarifyContinueHint: '请先完成上方需求澄清',
+        clarifyReviewHeading: '确认需求边界',
+        clarifyReviewIntro: '请确认下面的完整需求；确认后才会创建任务卡片。你可以直接修改文字。',
+        clarifyReviewLabel: '确认后的需求（可继续修改）',
+        clarifyConfirm: '确认并创建任务卡片',
+        clarifySkipped: '澄清模型暂不可用，已保留当前需求；你可以直接修改并确认创建。',
+        clarifyWhy: '为什么问',
+        clarifyRecommended: '推荐',
+        clarifyUseRecommended: '按推荐继续',
+        clarifySkipRecommended: '跳过提问，直接按推荐生成',
+        researchHeading: '功课单',
+        researchStatusOk: '已完成联网功课',
+        researchStatusSkipped: '未执行联网功课',
+        researchStatusError: '联网功课失败，已降级继续',
+        researchingBadge: '做功课中…',
+        researchHow: '通常怎么做',
+        researchRefs: '参考设计与来源',
+        researchDeliverable: '成品面',
+        researchHowToRun: '怎么跑起来看 / 怎么验',
+        researchAcceptance: '验收点',
+        researchOpenQuestions: '资料留下的问题',
+        researchSources: '来源',
+        statusNotStarted: '待开工',
+        reworkHeading: '一次性返工单',
+        reworkScope: '本轮范围',
+        reworkAcceptance: '验收点',
+        severityBlocker: '阻断',
+        severityMajor: '主要',
+        severityMinor: '次要',
+        settingResearchEnabled: '建卡前自动联网做功课',
+        settingResearchEnabledHint: '先用检索整理通常做法、成品面与验收点；搜索或模型失败只降级提示，不阻塞创建',
+        settingResearchMaxQueries: '最多检索式数量',
+        settingResearchMaxSources: '最多来源数量',
+        cardDetailsShow: '展开详情',
+        cardDetailsHide: '收起详情',
+        moreActions: '更多操作',
+        newTaskAction: '新建任务',
+        observeAction: '感知会话',
+        existingHeading: '感知现有会话',
+        existingShow: '展开',
+        existingHide: '收起',
+        existingShowAria: '展开感知现有会话列表',
+        existingHideAria: '收起感知现有会话列表',
+        existingHint: '选择一个尚未归档的现有会话纳入卡片：插件会读取会话内容和回合状态自动判断完成度；运行中的会话在回合结束后判断。支持搜索与翻页，每页 {pageSize} 个；已归档会话不会被读取。',
+        existingLoading: '正在读取现有会话…',
+        existingEmpty: '没有发现尚未关联的未归档现有会话。',
+        existingSearchLabel: '搜索现有会话',
+        existingSearchPlaceholder: '搜索标题、工作目录或会话 ID',
+        existingSearchClear: '清空',
+        existingSearchEmpty: '没有匹配搜索条件的现有会话。',
+        existingPagerLabel: '现有会话分页',
+        existingPageInfo: '第 {page} / {totalPages} 页 · 共 {total} 个会话',
+        existingPagePrev: '上一页',
+        existingPageNext: '下一页',
+        existingFailed: '读取现有会话失败',
+        existingImport: '纳入感知',
+        existingImporting: '正在感知…',
+        existingRunning: '运行中',
+        existingLive: '活跃',
+        existingNoTitle: '未命名会话',
+        existingCreatedAt: '创建于',
+        noticeImportedCompleted: '已把现有会话纳入任务卡片，并判断任务已完成。',
+        noticeImportedWaiting: '已把现有会话纳入任务卡片；会话仍在运行，回合结束后会自动判断。',
+        noticeImportedObserving: '已把现有会话纳入任务卡片，正在监听后续回合自动判断。',
+        autoJudgeSummaryLabel: '自动感知 · 完成说明',
+        perceiveLabel: '自动感知判断',
+        perceiveResultLabel: '自动感知评估',
+        perceiveEvaluating: '正在判断这个会话是否完成了任务…',
+        perceiveWaiting: '会话仍在运行，等这一回合结束后会自动判断完成情况。',
+        perceiveSkipped: '当前没有可判断的新结果。',
+        perceiveError: '自动判断失败：',
+        perceiveIncomplete: '会话还没有完成任务：',
+        perceiveUncertain: '还无法确定任务是否完成：',
+        perceiveRunning: '关联会话运行中，回合结束后自动判断完成情况',
+        clarifyDisabled: '自动需求澄清已在设置中关闭，已直接使用你填写的原始需求；可以修改后确认创建。',
+        settings: '设置',
+        settingsTitle: '做出来设置',
+        settingsIntro: '调整需求澄清、自动感知和界面行为。保存后立即生效并持久化到当前 DSH profile。',
+        settingsLoading: '正在读取设置…',
+        settingsRefreshing: '正在刷新设置与模型目录…',
+        settingsLoadFailed: '读取设置失败',
+        settingsUnavailable: '当前环境无法在面板内保存设置，下面显示的是当前生效值。',
+        settingsSave: '保存设置',
+        settingsSaving: '保存中…',
+        settingsCancel: '取消',
+        settingsReset: '恢复默认值',
+        settingsResetNote: '已填入默认值，点击「保存设置」后生效。',
+        settingsSaved: '设置已保存并立即生效。',
+        settingsSectionClarify: '需求澄清',
+        settingsSectionPerceive: '自动感知与刷新',
+        settingsSectionGeneral: '任务与数据',
+        settingsSectionModel: '辅助模型',
+        settingsSectionUi: '界面与入口',
+        settingClarifyEnabled: '创建前自动澄清需求',
+        settingClarifyEnabledHint: '关闭后点击创建会直接进入需求确认，不调用模型追问。',
+        settingClarifyRounds: '最多澄清轮数（1–10）',
+        settingClarifyQuestions: '每轮最多问题数（1–10）',
+        settingAutoJudge: '回合结束后自动判断完成度',
+        settingAutoJudgeHint: '关闭后不调用模型自动判断；Agent 仍可调用 makeit complete 验收，用户也可直接勾选为人工覆写完成并留痕。',
+        settingPageSize: '现有会话每页数量（1–50）',
+        settingPollMs: '任务列表刷新间隔（毫秒，1000–60000）',
+        settingTimeoutMs: '辅助模型调用超时（毫秒，5000–300000）',
+        settingDefaultStart: '新建时默认勾选「立即开新会话」',
+        settingDefaultStartHint: '只决定填写新任务时复选框的初始状态。',
+        settingModelLabel: '需求澄清使用的模型',
+        settingModelHint: '创建任务前的澄清追问调用该模型（需支持文本生成）；选择「跟随 DSH 默认模型」则使用宿主当前默认模型。',
+        settingJudgeModelLabel: '完成判定使用的模型',
+        settingJudgeModelHint: '会话回合结束后的完成度判定调用该模型，可独立于澄清模型选择；留空跟随 DSH 默认模型。',
+        settingModelDefaultCurrent: '跟随 DSH 默认模型（当前：{route}）',
+        settingModelDefaultUnavailable: '跟随 DSH 默认模型（当前不可用）',
+        settingModelUnavailableOption: '{route}（当前目录中不可用）',
+        settingModelCatalogLoading: '正在加载模型目录…',
+        settingModelCatalogLoadingHint: '模型目录加载完成后才能选择模型或保存设置。',
+        settingModelCatalogError: '部分提供方的模型目录读取失败：',
+        settingModelNoOptions: '当前没有可选的模型目录；仍可跟随 DSH 默认模型。',
+        settingEntryLocation: '做出来入口显示位置',
+        settingEntryLocationHint: '选择入口出现在侧边栏、DSH 设置页，或两边同时显示；保存后立即迁移并持久化。',
+        settingEntryBoth: '侧边栏与设置页（both）',
+        settingEntrySidebar: '仅侧边栏（sidebar）',
+        settingEntrySettings: '仅设置页（settings）',
+        settingDataFile: '数据文件路径',
+        settingDataFileHint: '留空使用默认位置（$DSH_HOME/makeit/cards.json；旧版默认数据在首次读取时自动复制到新默认位置）；非空必须是绝对路径。更改后新读写使用新文件，不迁移原数据。',
+        settingDataFilePlaceholder: '留空使用默认数据文件',
+        settingsSectionLaunch: '新会话默认值',
+        launchPresetUnavailable: '不可用',
+        settingDefaultAgentPreset: '默认模式',
+        settingDefaultPermissionPreset: '默认会话权限',
+        settingDefaultWorkspaceId: '默认工作区',
+        settingLaunchHint: '只用于预填新建任务卡片；每张卡片仍可在创建或编辑时单独修改。',
+        settingFollowDefault: '跟随 DSH 默认',
+        launchSectionTitle: '会话选项',
+        launchSectionHint: '创建、开始或返工都按此配置执行',
+        launchLoading: '正在读取会话选项…',
+        launchTargetLabel: '执行方式',
+        launchTargetSession: '新会话',
+        launchTargetSubagent: '当前会话的子智能体',
+        launchParentLabel: '父会话',
+        launchParentEmpty: '选择要挂载的父会话',
+        launchWorkspaceLabel: '工作区',
+        launchWorkspaceAuto: '跟随当前会话',
+        launchWorkspaceNone: '未指定（宿主默认）',
+        launchModeLabel: '模式',
+        launchModeDefault: '跟随 DSH 默认',
+        launchPermissionLabel: '会话权限',
+        launchPermissionDefault: '跟随 DSH 默认',
+        launchConfigSummaryPrefix: '启动配置',
+        launchTargetSubagentBadge: '子智能体',
+        launchInheritWorkspace: '继承父会话工作区',
+        launchInheritPermission: '继承父会话权限',
+        launchSubagentNeedsSession: '需先打开一个会话，才能在它下面派发子智能体。',
+        launchSubagentUnavailable: '当前 DSH 环境不支持子智能体。',
+        launchSubagentPermissionFull: '权限继承自当前会话：完全访问。子智能体继承完全权限，审批策略固定为 never。',
+        launchSubagentPermissionLimited: '权限继承自当前会话：{permission}。仅当父会话为完全访问时，子智能体才能继承完全权限。',
+        launchSubagentNoSession: '权限继承自当前会话；仅当父会话为完全访问时，子智能体才能继承完全权限。',
+        launchSubagentModeNote: '子智能体运行在父会话下，共用父会话工作区；可为它单独选择模式。',
+        launchWorkspaceUnknown: '工作区 {id}',
+        launchModeUnknown: '模式 {id}',
+        launchPermissionUnknown: '权限 {id}',
+        launchCatalogHint: '未列出的模式或权限会随宿主变化隐藏；设置会保存并持续校验。',
+        errLaunchSubagent: '当前无法在会话下派发子智能体，请先打开一个会话。',
+        progressTitle: '任务进度',
+        progressAria: '任务卡片完成进度',
+        progressValue: '已完成 {done} / {total} · {percent}%',
+        progressMeta: '进行中 {doing} · 待确认 {pending} · 待返工 {rework} · 已完成 {done}',
+        filterAria: '按状态筛选任务卡片',
+        filterAll: '全部',
+        filterDoing: '进行中',
+        filterPending: '待确认',
+        filterRework: '待返工',
+        filterDone: '已完成',
+        filterArchived: '已归档',
+        filterTrash: '回收站',
+        searchLabel: '搜索任务卡片',
+        searchPlaceholder: '搜索标题、需求或反馈',
+        sortLabel: '排序方式',
+        sortUpdated: '最近更新',
+        sortCreated: '最新创建',
+        sortDue: '截止日期',
+        sortTitle: '标题',
+        filterEmpty: '没有符合条件的任务卡片。',
+        filterReset: '清除筛选',
+        priorityLabel: '优先级',
+        priorityHigh: '高优先级',
+        priorityNormal: '普通优先级',
+        priorityLow: '低优先级',
+        dueDateEditLabel: '截止日期（可选）',
+        dueDateMeta: '截止 {date}',
+        overdueLabel: '已逾期',
+        archivedBadge: '已归档',
+        editCard: '编辑',
+        saveEdit: '保存修改',
+        savingEdit: '保存中…',
+        editRequirementLabel: '需求（Agent 执行与自动判断的依据）',
+        editRequirementCompletedHint: '已完成卡片不能修改需求；可先取消完成确认（无需返工）后再修改。',
+        errEditRequirementRequired: '需求描述不能为空。',
+        errEditTitleTooLong: '标题不能超过 120 个字符。',
+        errEditCompletedRequirement: '已完成的任务卡片不能直接修改需求；请先取消完成确认。',
+        archiveCard: '归档',
+        unarchiveCard: '恢复',
+        deleteCard: '删除',
+        deleteConfirmPrompt: '删除后移入回收站，可在回收站恢复。确认删除这张卡片？',
+        deleteConfirm: '移入回收站',
+        deleting: '删除中…',
+        restoreCard: '从回收站恢复',
+        purgeCard: '永久删除',
+        purgeConfirmPrompt: '永久删除后无法恢复，确认删除这张卡片？',
+        purgeConfirm: '确认永久删除',
+        purging: '永久删除中…',
+        noticeUpdated: '任务卡片已更新。',
+        noticeArchived: '已归档任务卡片，可在「已归档」中查看或恢复。',
+        noticeUnarchived: '已恢复任务卡片。',
+        noticeDeleted: '已移入回收站。',
+        noticeRestoredDeleted: '已从回收站恢复任务卡片。',
+        noticePurged: '已永久删除任务卡片。',
+        cardHistory: '任务历史（{count}）',
+        historyCreated: '创建',
+        historyCompleted: '完成',
+        historyRejected: '未通过 / 返工',
+        historySession: '关联会话',
+        historyAutoUnchecked: '自动取消勾选',
+        historyUpdated: '编辑',
+        historyArchived: '归档',
+        historyUnarchived: '恢复',
+        historyBySystem: '系统',
+        historyByUser: '用户',
+        historyByAgent: 'Agent',
+        historyByAuto: '自动判断',
+      },
+      en: {
+        title: 'MakeIt',
+        eyebrow: 'MAKEIT · IDEA TO DONE',
+        subtitle: 'Track tasks across sessions. The plugin watches session turns and judges completion; after model/agent verification you tick human sign-off, or tick directly to record a human override. When unsatisfied, describe why and the card is unchecked, its prompt regenerated, and a rework session started.',
+        refresh: 'Refresh',
+        refreshing: 'Refreshing…',
+        retry: 'Retry',
+        listLabel: 'Task cards',
+        loading: 'Loading task cards…',
+        loadFailed: 'Failed to load task cards',
+        detailMoreLoading: 'Loading more details…',
+        detailLoadFailed: 'Failed to load details',
+        actionFailed: 'Action failed',
+        closeNotice: 'Dismiss',
+        composeTitle: 'Record a new task',
+        composeHint: 'A model checks whether the request is clear and asks about open boundaries before the card is created',
+        composeShow: 'Expand',
+        composeHide: 'Collapse',
+        composeShowAria: 'Expand new task form',
+        composeHideAria: 'Collapse new task form',
+        titleLabel: 'Title (optional)',
+        titlePlaceholder: 'e.g. Fix the mobile navigation overlap',
+        requirementLabel: 'Original requirement',
+        requirementPlaceholder: 'Describe what to deliver and how to verify it. The more specific, the better the agent and rework prompt can follow it.',
+        startNowLabel: 'Start a new session right after creating',
+        startNowHint: 'Creates a new session and sends the first task prompt',
+        create: 'Create task card',
+        creating: 'Creating…',
+        errRequirementRequired: 'Enter the original requirement first.',
+        errTitleTooLong: 'The title must be at most 120 characters.',
+        statusDone: 'Done',
+        statusRework: 'Rework',
+        statusDoing: 'In progress',
+        statusDeleted: 'Deleted',
+        statusPendingConfirm: 'Awaiting your confirmation',
+        approveHint: 'Model/agent verified completion — click to complete human sign-off',
+        awaitMachineHint: 'No model/agent verification yet; ticking requires confirming a human override',
+        archivedCheckboxHint: 'Restore from archive before ticking completion',
+        deletedCheckboxHint: 'This card is in the trash; restore it before acting on it',
+        unapproveHint: 'Revoke human completion sign-off (no rework session)',
+        dualSignHint: 'Normal flow: model/agent verification + your human sign-off. Without verification you can still tick to record a human override.',
+        machineVerifiedPending: 'The model/agent confirmed completion. Review the completion note and judgment reason, then tick to finish human sign-off.',
+        machineVerifiedLabel: 'Model/agent verification',
+        judgeReasonLabel: 'Judgment reason',
+        judgeModelLabel: 'Judged by',
+        overriddenBadge: 'Human override',
+        overriddenLabel: 'Human override completion',
+        overriddenHint: 'No model/agent verification; you confirmed completion manually and this is recorded. To request rework, first untick and add feedback.',
+        overrideConfirmLabel: 'Confirm human override completion?',
+        overrideConfirmPrompt: 'The model/agent has not verified this card. Confirming marks it completed and records a human override (click the checkbox again to revoke it).',
+        confirmOverride: 'Confirm human override',
+        confirmingOverride: 'Recording…',
+        dissentLabel: 'Later model dissent (for reference only)',
+        dissentFrozenNote: 'Your human sign-off is frozen and will not be revoked automatically. To request rework, untick first and add feedback.',
+        noticeApproved: 'Human sign-off recorded; task completed.',
+        noticeOverridden: 'No model/agent verification; human override completion recorded.',
+        noticeUnapproved: 'Human sign-off revoked without starting rework.',
+        historyMachineVerified: 'Model/agent verified',
+        historyHumanApproved: 'Human approved',
+        historyHumanOverridden: 'Human override approved (not machine-verified)',
+        historyHumanUnapproved: 'Human revoked',
+        historyAutoDissent: 'Later model dissent (human sign-off kept)',
+        historyDeleted: 'Moved to Trash',
+        historyRestored: 'Restored from Trash',
+        checkboxHint: 'Completion state (human sign-off; a tick without model verification records a human override)',
+        requirementHeading: 'Original requirement',
+        lastFeedbackLabel: 'Latest feedback',
+        agentSummaryLabel: 'Agent completion note',
+        createdAtLabel: 'Created',
+        reworkCountLabel: 'Rework rounds',
+        sessionsLabel: 'Sessions',
+        noSessions: 'No session yet',
+        sessionLabel: 'Session',
+        openSessionHint: 'Open this session',
+        rejectCompleted: 'Not satisfied / Check failed',
+        rejectIncomplete: 'Add feedback and rework',
+        startTask: 'Start task (new session)',
+        starting: 'Starting…',
+        feedbackPromptCompleted: 'What is wrong with it?',
+        feedbackPromptIncomplete: 'What is missing or needs to change?',
+        feedbackPlaceholder: 'Describe the problem and expectation, e.g. buttons overlap on mobile; completion was ticked without running tests…',
+        submitFeedback: 'Submit feedback and start rework session',
+        submitting: 'Submitting…',
+        cancel: 'Cancel',
+        errFeedbackRequired: 'Describe what you are unsatisfied with first.',
+        lastPrompt: 'Prompt sent to the latest new session',
+        emptyTitle: 'No task cards yet',
+        emptyBody: 'Keep cross-session tasks here: model/agent verification is followed by your sign-off, or tick directly to record a human override; rework opens a fresh session with your feedback.',
+        emptyStep1: '1. Write the original requirement and acceptance criteria above, then choose whether to start now.',
+        emptyStep2: '2. The plugin watches linked session turns; after model/agent verification the card shows “Awaiting your confirmation” until you tick human sign-off.',
+        emptyStep3: '3. If you are unsatisfied, describe why: the card is unchecked and a regenerated prompt starts a new session.',
+        noticeCreatedStarted: 'Task card created and a new session started.',
+        noticeCreatedNoStart: 'Task card created. Use “Start task (new session)” when you are ready.',
+        noticeStarted: 'New session started with the task prompt.',
+        noticeStartFailed: 'Could not start the new session: ',
+        noticeReviseStarted: 'Card unchecked; the prompt was regenerated from your feedback and a rework session started.',
+        noticeReviseFailed: 'Card unchecked and the new prompt was kept, but starting a new session failed: ',
+        noticeOpenUnavailable: 'Could not switch to the new session automatically; open it from the session list: ',
+        analyzing: 'Analyzing request…',
+        clarifyHeading: 'Requirement clarification',
+        clarifyIntro: 'Some boundaries that affect implementation and acceptance are still open. Answer the questions below and I will complete the requirement; if key ambiguity remains, I will ask one more round.',
+        clarifyAnswerLabel: 'Your answers',
+        clarifyAnswerPlaceholder: 'Answer the questions above; if you are unsure about something, just say so.',
+        clarifySubmit: 'Submit answers and continue',
+        clarifySubmitting: 'Analyzing request…',
+        clarifyCancel: 'Cancel clarification',
+        clarifyErrAnswer: 'Answer the questions above first.',
+        clarifyErrRefined: 'The clarified requirement cannot be empty.',
+        clarifyContinueHint: 'Finish the clarification above first',
+        clarifyReviewHeading: 'Confirm the requirement boundary',
+        clarifyReviewIntro: 'Review the complete requirement below. The task card is created only after you confirm; you can edit the text directly.',
+        clarifyReviewLabel: 'Confirmed requirement (editable)',
+        clarifyConfirm: 'Confirm and create task card',
+        clarifySkipped: 'The clarification model is unavailable, so the current requirement was kept. You can edit it and confirm creation.',
+        clarifyWhy: 'Why ask',
+        clarifyRecommended: 'Recommended',
+        clarifyUseRecommended: 'Continue with recommendations',
+        clarifySkipRecommended: 'Skip questions and use recommendations',
+        researchHeading: 'Research brief',
+        researchStatusOk: 'Web research complete',
+        researchStatusSkipped: 'Web research skipped',
+        researchStatusError: 'Web research failed; continued with fallback',
+        researchingBadge: 'Researching…',
+        researchHow: 'Common approach',
+        researchRefs: 'Reference designs and sources',
+        researchDeliverable: 'Deliverable',
+        researchHowToRun: 'How to run and verify',
+        researchAcceptance: 'Acceptance points',
+        researchOpenQuestions: 'Open questions from sources',
+        researchSources: 'Sources',
+        statusNotStarted: 'Not started',
+        reworkHeading: 'One-shot rework brief',
+        reworkScope: 'Scope',
+        reworkAcceptance: 'Acceptance points',
+        severityBlocker: 'Blocker',
+        severityMajor: 'Major',
+        severityMinor: 'Minor',
+        settingResearchEnabled: 'Run web research before creating a card',
+        settingResearchEnabledHint: 'Collect common approach, deliverable and acceptance points first; failures degrade with a notice and never block creation',
+        settingResearchMaxQueries: 'Maximum search queries',
+        settingResearchMaxSources: 'Maximum sources',
+        cardDetailsShow: 'Show details',
+        cardDetailsHide: 'Hide details',
+        moreActions: 'More actions',
+        newTaskAction: 'New task',
+        observeAction: 'Observe sessions',
+        existingHeading: 'Observe existing sessions',
+        existingShow: 'Expand',
+        existingHide: 'Collapse',
+        existingShowAria: 'Expand existing sessions list',
+        existingHideAria: 'Collapse existing sessions list',
+        existingHint: 'Bring an existing, non-archived session under a card: the plugin reads its transcript and turn state to judge completion automatically; running sessions are judged when the turn ends. Search or page through all remaining sessions ({pageSize} per page); archived sessions are never read.',
+        existingLoading: 'Reading existing sessions…',
+        existingEmpty: 'No unlinked, non-archived existing sessions found.',
+        existingSearchLabel: 'Search existing sessions',
+        existingSearchPlaceholder: 'Search title, working directory, or session ID',
+        existingSearchClear: 'Clear',
+        existingSearchEmpty: 'No existing sessions match the search.',
+        existingPagerLabel: 'Existing session pages',
+        existingPageInfo: 'Page {page} / {totalPages} · {total} sessions',
+        existingPagePrev: 'Previous',
+        existingPageNext: 'Next',
+        existingFailed: 'Failed to read existing sessions',
+        existingImport: 'Observe',
+        existingImporting: 'Observing…',
+        existingRunning: 'Running',
+        existingLive: 'Active',
+        existingNoTitle: 'Untitled session',
+        existingCreatedAt: 'Created',
+        noticeImportedCompleted: 'Existing session linked to a new task card and judged complete.',
+        noticeImportedWaiting: 'Existing session linked to a task card; it is still running and will be judged when the turn ends.',
+        noticeImportedObserving: 'Existing session linked to a task card; watching subsequent turns for automatic judgment.',
+        autoJudgeSummaryLabel: 'Auto-perception · completion note',
+        perceiveLabel: 'Auto-perception',
+        perceiveResultLabel: 'Auto-perception check',
+        perceiveEvaluating: 'Judging whether this session completed the task…',
+        perceiveWaiting: 'The session is still running; completion will be judged when this turn ends.',
+        perceiveSkipped: 'No new result to judge yet.',
+        perceiveError: 'Automatic judgment failed: ',
+        perceiveIncomplete: 'The session has not completed the task: ',
+        perceiveUncertain: 'Could not yet confirm completion: ',
+        perceiveRunning: 'Linked session is running; completion will be judged after this turn ends',
+        clarifyDisabled: 'Automatic clarification is off in Settings; the original requirement is used directly. Edit it if needed, then confirm creation.',
+        settings: 'Settings',
+        settingsTitle: 'MakeIt settings',
+        settingsIntro: 'Tune clarification, automatic perception, and UI behavior. Saved changes apply immediately and persist in the active DSH profile.',
+        settingsLoading: 'Loading settings…',
+        settingsRefreshing: 'Refreshing settings and model catalog…',
+        settingsLoadFailed: 'Could not load settings',
+        settingsUnavailable: 'This environment cannot save settings here; the active values are shown below.',
+        settingsSave: 'Save settings',
+        settingsSaving: 'Saving…',
+        settingsCancel: 'Cancel',
+        settingsReset: 'Restore defaults',
+        settingsResetNote: 'Defaults filled in; click “Save settings” to apply them.',
+        settingsSaved: 'Settings saved and applied.',
+        settingsSectionClarify: 'Requirement clarification',
+        settingsSectionPerceive: 'Automatic perception and refresh',
+        settingsSectionGeneral: 'Tasks and data',
+        settingsSectionModel: 'Assistant model',
+        settingsSectionUi: 'Interface and entry point',
+        settingClarifyEnabled: 'Clarify requirements before creating',
+        settingClarifyEnabledHint: 'When off, Create goes straight to requirement confirmation without model questions.',
+        settingClarifyRounds: 'Maximum clarification rounds (1–10)',
+        settingClarifyQuestions: 'Maximum questions per round (1–10)',
+        settingAutoJudge: 'Judge completion when a turn ends',
+        settingAutoJudgeHint: 'When off, no model judgment runs; agents can still accept via makeit complete, and you can tick a card directly to record a human override.',
+        settingPageSize: 'Existing sessions per page (1–50)',
+        settingPollMs: 'Task list refresh interval (ms, 1000–60000)',
+        settingTimeoutMs: 'Assistant model timeout (ms, 5000–300000)',
+        settingDefaultStart: 'Pre-check “start a new session” for new tasks',
+        settingDefaultStartHint: 'Only controls the initial state of the checkbox when composing a task.',
+        settingModelLabel: 'Model for requirement clarification',
+        settingModelHint: 'Clarification questions before creating a task call this model (choose a text-generation model). Choose the DSH default to follow the host selection.',
+        settingJudgeModelLabel: 'Model for completion judgment',
+        settingJudgeModelHint: 'Turn-end completion checks call this model, independently of the clarification model. Leave empty to follow the DSH default model.',
+        settingModelDefaultCurrent: 'Follow DSH default model (current: {route})',
+        settingModelDefaultUnavailable: 'Follow DSH default model (currently unavailable)',
+        settingModelUnavailableOption: '{route} (not in the current catalog)',
+        settingModelCatalogLoading: 'Loading model catalog…',
+        settingModelCatalogLoadingHint: 'Wait for the model catalog to load before choosing models or saving.',
+        settingModelCatalogError: 'Some provider catalogs failed to load: ',
+        settingModelNoOptions: 'No selectable model catalog is available right now; you can still follow the DSH default model.',
+        settingEntryLocation: 'MakeIt entry location',
+        settingEntryLocationHint: 'Show the entry in the sidebar, the DSH Settings page, or both. The change applies immediately and persists.',
+        settingEntryBoth: 'Sidebar and Settings page (both)',
+        settingEntrySidebar: 'Sidebar only (sidebar)',
+        settingEntrySettings: 'Settings page only (settings)',
+        settingDataFile: 'Data file path',
+        settingDataFileHint: 'Leave empty for the default ($DSH_HOME/makeit/cards.json; legacy default data is copied to the new default location on first read); otherwise use an absolute path. New reads and writes switch immediately without migrating existing data.',
+        settingDataFilePlaceholder: 'Leave empty for the default data file',
+        settingsSectionLaunch: 'New session defaults',
+        launchPresetUnavailable: 'Unavailable',
+        settingDefaultAgentPreset: 'Default mode',
+        settingDefaultPermissionPreset: 'Default session permission',
+        settingDefaultWorkspaceId: 'Default workspace',
+        settingLaunchHint: 'These only prefill new task cards; each card can override them while creating or editing.',
+        settingFollowDefault: 'Follow DSH default',
+        launchSectionTitle: 'Session options',
+        launchSectionHint: 'Applied when creating, starting, or reworking this task',
+        launchLoading: 'Loading session options…',
+        launchTargetLabel: 'Runs as',
+        launchTargetSession: 'New session',
+        launchTargetSubagent: 'Subagent under current session',
+        launchParentLabel: 'Parent session',
+        launchParentEmpty: 'Choose a parent session',
+        launchWorkspaceLabel: 'Workspace',
+        launchWorkspaceAuto: 'Follow current session',
+        launchWorkspaceNone: 'Unspecified (host default)',
+        launchModeLabel: 'Mode',
+        launchModeDefault: 'Follow DSH default',
+        launchPermissionLabel: 'Session permission',
+        launchPermissionDefault: 'Follow DSH default',
+        launchConfigSummaryPrefix: 'Launch config',
+        launchTargetSubagentBadge: 'Subagent',
+        launchInheritWorkspace: 'Inherits parent workspace',
+        launchInheritPermission: 'Inherits parent permission',
+        launchSubagentNeedsSession: 'Open a session first to spawn a subagent under it.',
+        launchSubagentUnavailable: 'Subagents are not available in this DSH environment.',
+        launchSubagentPermissionFull: 'Inherited from this session: Full access. The subagent inherits full access, with approval policy pinned to never.',
+        launchSubagentPermissionLimited: 'Inherited from this session: {permission}. A subagent can inherit full access only when its parent is Full access.',
+        launchSubagentNoSession: 'Inherited from the current session; a subagent can inherit full access only when its parent is Full access.',
+        launchSubagentModeNote: 'The subagent runs under the parent session and shares its workspace; its mode can still be chosen separately.',
+        launchWorkspaceUnknown: 'Workspace {id}',
+        launchModeUnknown: 'Mode {id}',
+        launchPermissionUnknown: 'Permission {id}',
+        launchCatalogHint: 'Modes or permissions missing from the host catalog are hidden; saved values stay validated.',
+        errLaunchSubagent: 'A subagent needs an open current session first.',
+        progressTitle: 'Task progress',
+        progressAria: 'Task card completion progress',
+        progressValue: '{done} of {total} done · {percent}%',
+        progressMeta: 'In progress {doing} · Pending {pending} · Rework {rework} · Done {done}',
+        filterAria: 'Filter task cards by status',
+        filterAll: 'All',
+        filterDoing: 'In progress',
+        filterPending: 'Pending sign-off',
+        filterRework: 'Rework',
+        filterDone: 'Done',
+        filterArchived: 'Archived',
+        filterTrash: 'Trash',
+        searchLabel: 'Search task cards',
+        searchPlaceholder: 'Search titles, requirements, or feedback',
+        sortLabel: 'Sort by',
+        sortUpdated: 'Recently updated',
+        sortCreated: 'Newest created',
+        sortDue: 'Due date',
+        sortTitle: 'Title',
+        filterEmpty: 'No task cards match the current filters.',
+        filterReset: 'Clear filters',
+        priorityLabel: 'Priority',
+        priorityHigh: 'High priority',
+        priorityNormal: 'Normal priority',
+        priorityLow: 'Low priority',
+        dueDateEditLabel: 'Due date (optional)',
+        dueDateMeta: 'Due {date}',
+        overdueLabel: 'Overdue',
+        archivedBadge: 'Archived',
+        editCard: 'Edit',
+        saveEdit: 'Save changes',
+        savingEdit: 'Saving…',
+        editRequirementLabel: 'Requirement (basis for agent execution and automatic judgment)',
+        editRequirementCompletedHint: 'Completed cards cannot change the requirement; revoke the completion sign-off first (no rework needed).',
+        errEditRequirementRequired: 'The requirement cannot be empty.',
+        errEditTitleTooLong: 'The title must be at most 120 characters.',
+        errEditCompletedRequirement: 'A completed card cannot change its requirement directly; revoke the completion sign-off first.',
+        archiveCard: 'Archive',
+        unarchiveCard: 'Restore',
+        deleteCard: 'Delete',
+        deleteConfirmPrompt: 'The card will be moved to Trash and can be restored from there. Delete this card?',
+        deleteConfirm: 'Move to Trash',
+        deleting: 'Deleting…',
+        restoreCard: 'Restore from Trash',
+        purgeCard: 'Delete permanently',
+        purgeConfirmPrompt: 'This cannot be undone. Permanently delete this card?',
+        purgeConfirm: 'Delete permanently',
+        purging: 'Deleting permanently…',
+        noticeUpdated: 'Task card updated.',
+        noticeArchived: 'Task card archived. View or restore it under Archived.',
+        noticeUnarchived: 'Task card restored.',
+        noticeDeleted: 'Task card moved to Trash.',
+        noticeRestoredDeleted: 'Task card restored from Trash.',
+        noticePurged: 'Task card permanently deleted.',
+        cardHistory: 'History ({count})',
+        historyCreated: 'Created',
+        historyCompleted: 'Completed',
+        historyRejected: 'Rejected / rework',
+        historySession: 'Session linked',
+        historyAutoUnchecked: 'Auto-unchecked',
+        historyUpdated: 'Edited',
+        historyArchived: 'Archived',
+        historyUnarchived: 'Restored',
+        historyBySystem: 'System',
+        historyByUser: 'User',
+        historyByAgent: 'Agent',
+        historyByAuto: 'Auto-judge',
+      },
+    };
+
+    const CSS = [
+      ".tc-root{--tc-line:var(--dsw-alias-border-l1);--tc-line-strong:var(--dsw-alias-border-l2);--tc-text:var(--dsw-alias-label-primary);--tc-sub:var(--dsw-alias-label-secondary);--tc-surface:var(--dsw-alias-bg-layer-1);--tc-brand:var(--dsw-alias-brand-primary);--tc-radius-panel:16px;height:100%;min-height:0;overflow-y:auto;overflow-x:hidden;box-sizing:border-box;background:var(--dsw-alias-bg-base);color:var(--tc-text);font-size:14px;line-height:1.5;letter-spacing:normal;-webkit-font-smoothing:antialiased;}",
+      ".tc-root *{box-sizing:border-box;}",
+      ".tc-root h1,.tc-root h2,.tc-root p{margin:0;letter-spacing:normal;}",
+      ".tc-root button:focus-visible,.tc-root input:focus-visible,.tc-root textarea:focus-visible,.tc-root select:focus-visible,.tc-root summary:focus-visible,.tc-root a:focus-visible{outline:2px solid var(--tc-brand);outline-offset:2px;}",
+      ".tc-spacer{flex:1 1 auto;}",
+      ".tc-muted{font-size:12px;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-field{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-label{display:block;font-size:12px;font-weight:500;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-input,.tc-textarea{display:block;width:100%;min-width:0;border:1px solid var(--tc-line-strong);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);padding:8px 12px;font:inherit;font-size:14px;line-height:1.5;transition:border-color 160ms ease,background-color 160ms ease;}",
+      ".tc-input{height:40px;}",
+      ".tc-textarea{min-height:88px;resize:vertical;}",
+      ".tc-input::placeholder,.tc-textarea::placeholder{color:var(--tc-sub);opacity:1;}",
+      ".tc-input:hover:not(:disabled),.tc-textarea:hover:not(:disabled){border-color:color-mix(in srgb,var(--tc-brand) 35%,var(--tc-line-strong));}",
+      ".tc-input:focus,.tc-textarea:focus{border-color:var(--tc-brand);}",
+      ".tc-input:focus-visible,.tc-textarea:focus-visible{border-color:var(--tc-brand);outline:2px solid var(--tc-brand);outline-offset:2px;}",
+      ".tc-input:disabled,.tc-textarea:disabled{background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line);color:var(--tc-sub);cursor:not-allowed;opacity:1;}",
+      ".tc-input[aria-invalid=\"true\"],.tc-textarea[aria-invalid=\"true\"]{border-color:var(--dsw-alias-state-error-primary);}",
+      ".tc-card-search::-webkit-search-cancel-button,.tc-existing-search::-webkit-search-cancel-button{-webkit-appearance:none;display:none;}",
+      ".tc-select-wrap{position:relative;display:block;width:100%;min-width:0;}",
+      ".tc-select-wrap::after{content:\"\";position:absolute;right:16px;top:50%;width:8px;height:8px;border-right:1.5px solid var(--tc-sub);border-bottom:1.5px solid var(--tc-sub);transform:translateY(-70%) rotate(45deg);pointer-events:none;}",
+      ".tc-select-wrap:has(.tc-settings-select:disabled)::after{opacity:.6;}",
+      ".tc-settings-select{width:100%;height:40px;padding:0 32px 0 12px;appearance:none;-webkit-appearance:none;cursor:pointer;}",
+      ".tc-settings-select option,.tc-settings-select optgroup{background:var(--dsw-alias-bg-layer-1);color:var(--tc-text);}",
+      ".tc-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:36px;padding:0 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);color:var(--tc-text);font:inherit;font-size:13px;font-weight:500;line-height:1.2;white-space:nowrap;cursor:pointer;appearance:none;-webkit-appearance:none;transition:background-color 160ms ease,border-color 160ms ease,color 160ms ease,transform 120ms ease-out;}",
+      ".tc-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);color:var(--tc-text);}",
+      ".tc-btn:active:not(:disabled){transform:translateY(1px);}",
+      ".tc-btn:disabled{background:transparent;border-color:var(--tc-line);color:var(--tc-sub);cursor:not-allowed;opacity:1;transform:none;}",
+      ".tc-btn[aria-busy=\"true\"]{cursor:progress;}",
+      ".tc-btn-primary{background:var(--tc-brand);border-color:var(--tc-brand);color:var(--dsw-alias-bg-base);font-weight:600;}",
+      ".tc-btn-primary:hover:not(:disabled){background:color-mix(in srgb,var(--tc-brand) 88%,var(--tc-sub));border-color:color-mix(in srgb,var(--tc-brand) 88%,var(--tc-sub));color:var(--dsw-alias-bg-base);}",
+      ".tc-btn-primary:disabled{background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line);color:var(--tc-sub);}",
+      ".tc-btn-ghost{background:transparent;border-color:var(--tc-line);color:var(--tc-sub);}",
+      ".tc-btn-ghost:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);color:var(--tc-text);}",
+      ".tc-btn-warn{background:transparent;border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 34%,var(--tc-line));color:var(--tc-text);}",
+      ".tc-btn-warn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 46%,var(--tc-line-strong));color:var(--tc-text);}",
+      ".tc-btn-danger{background:transparent;border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 42%,var(--tc-line));color:var(--tc-text);}",
+      ".tc-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,var(--tc-line-strong));color:var(--tc-text);}",
+      ".tc-btn-danger-solid{background:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-bg-base);font-weight:600;}",
+      ".tc-btn-danger-solid:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 88%,var(--tc-sub));border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 88%,var(--tc-sub));color:var(--dsw-alias-bg-base);}",
+      ".tc-switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;line-height:1.5;color:var(--tc-text);cursor:pointer;user-select:none;}",
+      ".tc-switch input{flex:0 0 auto;width:16px;height:16px;margin:0;accent-color:var(--tc-brand);}",
+      ".tc-switch input:disabled{cursor:not-allowed;}",
+      ".tc-inline-error{font-size:12px;line-height:1.5;color:var(--tc-text);border-left:2px solid var(--dsw-alias-state-error-primary);padding:4px 0 4px 8px;overflow-wrap:anywhere;}",
+      ".tc-inline-note{font-size:12px;line-height:1.5;color:var(--tc-sub);border-left:2px solid var(--tc-line-strong);padding:4px 0 4px 8px;overflow-wrap:anywhere;}",
+      ".tc-setting-hint{display:block;font-size:12px;line-height:1.5;color:var(--tc-sub);overflow-wrap:anywhere;}",
+      ".tc-source-link{color:var(--tc-brand);text-decoration:underline;overflow-wrap:anywhere;}",
+      ".tc-shell{width:100%;max-width:980px;min-width:0;margin:0 auto;padding:16px 24px 48px;}",
+      ".tc-header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--tc-line);}",
+      ".tc-heading{flex:1 1 auto;min-width:0;max-width:100%;}",
+      ".tc-eyebrow{display:block;margin-bottom:4px;font-size:12px;font-weight:600;line-height:1.5;color:var(--tc-sub);letter-spacing:normal;}",
+      ".tc-title{margin:0 0 4px;font-size:24px;font-weight:600;line-height:1.2;color:var(--tc-text);}",
+      ".tc-subtitle{max-width:700px;font-size:13px;line-height:1.6;color:var(--tc-sub);overflow-wrap:anywhere;}",
+      ".tc-header-actions{display:flex;flex:0 0 auto;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;max-width:100%;}",
+      ".tc-header-actions .tc-btn{min-height:34px;padding:0 12px;font-size:12px;}",
+      ".tc-banner{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px;padding:8px 12px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-line-strong);border-radius:8px;background:var(--tc-surface);color:var(--tc-text);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-banner-info{border-left-color:var(--tc-brand);}",
+      ".tc-banner-error{border-left-color:var(--dsw-alias-state-error-primary);}",
+      ".tc-banner .tc-btn{min-height:30px;padding:0 8px;flex:0 0 auto;}",
+      ".tc-overview{display:flex;flex-direction:column;gap:4px;margin-bottom:12px;padding:12px 16px;border:1px solid var(--tc-line);border-radius:var(--tc-radius-panel);background:var(--tc-surface);}",
+      ".tc-overview-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;}",
+      ".tc-overview-title{font-size:13px;font-weight:600;line-height:1.4;color:var(--tc-text);}",
+      ".tc-overview-value{font-size:13px;font-weight:500;line-height:1.4;color:var(--tc-text);font-variant-numeric:tabular-nums;}",
+      ".tc-progress{height:6px;border:0;border-radius:8px;background:color-mix(in srgb,var(--tc-sub) 14%,transparent);overflow:hidden;}",
+      ".tc-progress-fill{display:block;height:100%;border-radius:inherit;background:var(--tc-brand);transition:width 200ms ease-out;}",
+      ".tc-overview-meta{font-size:12px;line-height:1.5;color:var(--tc-sub);font-variant-numeric:tabular-nums;}",
+      ".tc-toolbar{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px;min-width:0;}",
+      ".tc-filters{display:flex;flex:0 1 auto;flex-wrap:wrap;align-items:center;gap:4px;max-width:100%;min-width:0;padding:4px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);}",
+      ".tc-filter-btn{display:inline-flex;align-items:center;justify-content:center;min-height:30px;padding:0 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--tc-sub);font:inherit;font-size:12px;font-weight:500;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background-color 160ms ease,color 160ms ease,border-color 160ms ease;}",
+      ".tc-filter-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--tc-text);}",
+      ".tc-filter-btn.tc-filter-active{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);color:var(--tc-text);}",
+      ".tc-toolbar-controls{display:flex;flex:1 1 280px;align-items:center;gap:8px;min-width:0;}",
+      ".tc-card-search-row{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0;}",
+      ".tc-card-search{flex:1 1 auto;width:auto;min-width:0;height:34px;padding:4px 12px;font-size:13px;}",
+      ".tc-toolbar-controls > .tc-select-wrap{flex:0 0 132px;width:132px;}",
+      ".tc-card-sort{height:34px;padding:4px 32px 4px 12px;font-size:13px;}",
+      ".tc-search-clear{min-height:34px;padding:0 12px;font-size:12px;}",
+      ".tc-list{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-card{display:flex;flex-direction:column;gap:8px;min-width:0;padding:16px;border:1px solid var(--tc-line);border-radius:var(--tc-radius-panel);background:var(--tc-surface);transition:border-color 160ms ease;}",
+      ".tc-card:hover{border-color:var(--tc-line-strong);}",
+      ".tc-card-done,.tc-card-archived{border-style:solid;background:var(--tc-surface);}",
+      ".tc-card-head{display:flex;align-items:flex-start;gap:12px;min-width:0;}",
+      ".tc-checkbox{appearance:none;-webkit-appearance:none;flex:0 0 auto;display:inline-grid;place-content:center;width:20px;height:20px;margin:0;border:1.5px solid var(--tc-line-strong);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-bg-base);cursor:pointer;opacity:1;transition:border-color 160ms ease,background-color 160ms ease;}",
+      ".tc-checkbox:checked{border-color:var(--tc-brand);background:var(--tc-brand);color:var(--dsw-alias-bg-base);}",
+      ".tc-checkbox:checked::after{content:\"\";width:10px;height:5px;border-left:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-1px) rotate(-45deg);}",
+      ".tc-checkbox:hover:not(:disabled){border-color:var(--tc-brand);}",
+      ".tc-checkbox:disabled{border-color:var(--tc-line);background:var(--dsw-alias-bg-layer-2);color:var(--tc-sub);cursor:not-allowed;}",
+      ".tc-checkbox:disabled:checked{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);color:var(--tc-sub);}",
+      ".tc-card-main{display:flex;flex:1 1 auto;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-card-title{margin:0;color:var(--tc-text);font-size:16px;font-weight:600;line-height:1.4;overflow-wrap:anywhere;}",
+      ".tc-card-meta{display:flex;flex-wrap:wrap;gap:4px 8px;color:var(--tc-sub);font-size:12px;font-weight:500;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-meta-priority-high{color:var(--tc-text);font-weight:600;}",
+      ".tc-meta-priority-low{color:var(--tc-sub);}",
+      ".tc-meta-due{font-variant-numeric:tabular-nums;}",
+      ".tc-meta-due-overdue{color:var(--tc-text);font-weight:600;text-decoration:underline;text-decoration-color:var(--dsw-alias-state-error-primary);text-underline-offset:4px;}",
+      ".tc-meta-override{border-left:2px solid var(--tc-brand);padding-left:4px;color:var(--tc-text);font-weight:600;}",
+      ".tc-card-summary-requirement{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;margin:0;overflow:hidden;overflow-wrap:anywhere;color:var(--tc-sub);font-size:13px;line-height:1.6;}",
+      ".tc-card-tools{display:flex;flex:0 0 auto;align-items:center;gap:4px;}",
+      ".tc-pill{display:inline-flex;flex:0 0 auto;align-items:center;min-height:24px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-line-strong);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;white-space:nowrap;}",
+      ".tc-pill-doing{border-left-color:var(--tc-line-strong);color:var(--tc-text);}",
+      ".tc-pill-done{border-left-color:var(--dsw-alias-state-success-primary);color:var(--tc-text);}",
+      ".tc-pill-rework{border-left-color:var(--dsw-alias-state-warn-primary);color:var(--tc-text);}",
+      ".tc-pill-pending{border-left-color:var(--tc-brand);color:var(--tc-text);}",
+      ".tc-pill-trash{border-left-color:var(--dsw-alias-state-error-primary);color:var(--tc-text);}",
+      ".tc-more-btn{min-width:30px;min-height:30px;padding:0 8px;font-size:16px;line-height:1;}",
+      ".tc-more-menu{display:flex;flex-wrap:wrap;gap:8px;min-width:0;padding:8px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-more-menu .tc-btn{min-height:32px;padding:0 8px;font-size:12px;}",
+      ".tc-detail-toggle{align-self:flex-start;min-height:30px;padding:0 8px;font-size:12px;}",
+      ".tc-card-detail{display:flex;flex-direction:column;gap:12px;min-width:0;padding-top:12px;border-top:1px solid var(--tc-line);}",
+      ".tc-detail-loading{margin:0;color:var(--tc-sub);font-size:12px;line-height:1.5;}",
+      ".tc-detail-error{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
+      ".tc-detail-error .tc-inline-error{flex:1 1 auto;min-width:0;}",
+      ".tc-section{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-card-launch{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-card-launch-label{flex:0 0 auto;color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.5;}",
+      ".tc-card-launch-value{min-width:0;overflow-wrap:anywhere;}",
+      ".tc-requirement{margin:0;padding:8px 12px;max-height:170px;overflow-y:auto;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;}",
+      ".tc-callout{padding:8px 12px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-line-strong);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;}",
+      ".tc-callout-label{display:block;margin-bottom:4px;color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.5;letter-spacing:normal;}",
+      ".tc-callout-pending{border-left-color:var(--tc-brand);background:var(--dsw-alias-bg-base);}",
+      ".tc-callout-warn{border-left-color:var(--dsw-alias-state-warn-primary);background:var(--dsw-alias-bg-base);}",
+      ".tc-callout-success{border-left-color:var(--dsw-alias-state-success-primary);background:var(--dsw-alias-bg-base);}",
+      ".tc-callout-info{border-left-color:var(--tc-brand);background:var(--dsw-alias-bg-base);}",
+      ".tc-callout-error{border-left-color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-base);}",
+      ".tc-completion-rule{color:var(--tc-sub);font-size:12px;line-height:1.6;}",
+      ".tc-live-note{padding:4px 0 4px 8px;border-left:2px solid var(--tc-brand);color:var(--tc-text);font-size:12px;line-height:1.5;}",
+      ".tc-sessions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
+      ".tc-chip{display:inline-flex;align-items:center;max-width:100%;min-height:28px;padding:4px 8px;border:1px solid var(--tc-line);border-radius:8px;background:transparent;color:var(--tc-text);font:inherit;font-size:12px;font-weight:500;line-height:1.4;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease;}",
+      ".tc-chip:hover{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
+      ".tc-delete-prompt{padding-left:8px;border-left:2px solid var(--dsw-alias-state-error-primary);color:var(--tc-text);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-feedback{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-feedback-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
+      ".tc-override-confirm-actions{margin-top:4px;}",
+      ".tc-card-edit{display:flex;flex-direction:column;gap:12px;min-width:0;padding:12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}",
+      ".tc-edit-title-field{grid-column:1 / -1;}",
+      ".tc-compose,.tc-existing,.tc-settings{display:flex;flex-direction:column;gap:12px;min-width:0;padding:16px 20px;margin-bottom:12px;border:1px solid var(--tc-line);border-radius:var(--tc-radius-panel);background:var(--tc-surface);}",
+      ".tc-compose-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 16px;padding-bottom:12px;margin-bottom:0;border-bottom:1px solid var(--tc-line);}",
+      ".tc-compose-heading{display:flex;flex:1 1 0;flex-wrap:wrap;align-items:baseline;gap:4px 12px;min-width:0;}",
+      ".tc-compose-title{margin:0;color:var(--tc-text);font-size:15px;font-weight:600;line-height:1.4;}",
+      ".tc-compose-hint{color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-compose-body,.tc-existing-body{display:flex;flex-direction:column;gap:12px;min-width:0;}",
+      ".tc-compose-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;}",
+      ".tc-panel-toggle{flex:0 0 auto;min-height:32px;padding:0 12px;font-size:12px;}",
+      ".tc-panel-collapsed .tc-compose-head{padding-bottom:0;border-bottom:0;margin-bottom:0;}",
+      ".tc-launch{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-launch-compose{padding-top:12px;border-top:1px solid var(--tc-line);}",
+      ".tc-launch-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;}",
+      ".tc-launch-title{color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.5;}",
+      ".tc-launch-hint{color:var(--tc-sub);font-size:12px;line-height:1.5;}",
+      ".tc-launch-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 12px;min-width:0;}",
+      ".tc-launch-grid-subagent{grid-template-columns:repeat(3,minmax(0,1fr));}",
+      ".tc-launch-field{min-width:0;gap:8px;}",
+      ".tc-launch-note{color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-launch-warn{padding-left:8px;border-left:2px solid var(--dsw-alias-state-warn-primary);color:var(--tc-text);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-existing-search-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;}",
+      ".tc-existing-search{flex:1 1 200px;width:auto;min-width:0;}",
+      ".tc-existing-loading{margin:0;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-existing-pager{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;min-width:0;}",
+      ".tc-existing-page-info{color:var(--tc-sub);font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}",
+      ".tc-existing-pager-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;}",
+      ".tc-existing-pager-actions .tc-btn{min-height:32px;padding:0 12px;font-size:12px;}",
+      ".tc-session-row{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0;border-bottom:1px solid var(--tc-line);}",
+      ".tc-session-row:last-child{border-bottom:0;}",
+      ".tc-session-row-main{display:flex;flex:1 1 auto;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-session-title{color:var(--tc-text);font-size:13px;font-weight:500;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+      ".tc-session-meta{color:var(--tc-sub);font-size:12px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+      ".tc-session-row .tc-btn{flex:0 0 auto;min-height:32px;padding:0 12px;font-size:12px;}",
+      ".tc-empty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:24px 32px;text-align:left;border:1px solid var(--tc-line);border-radius:var(--tc-radius-panel);background:var(--tc-surface);color:var(--tc-sub);min-width:0;}",
+      ".tc-empty-compact{padding:16px 20px;}",
+      ".tc-empty-title{margin:0;color:var(--tc-text);font-size:15px;font-weight:600;line-height:1.4;}",
+      ".tc-empty-body{margin:0;max-width:560px;color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
+      ".tc-empty-steps{display:flex;flex-direction:column;gap:4px;margin:4px 0 0;padding:0;list-style:none;color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
+      ".tc-empty-actions{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:8px;margin-top:4px;}",
+      ".tc-clarify{display:flex;flex-direction:column;gap:12px;min-width:0;padding:12px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-clarify-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;}",
+      ".tc-clarify-title{margin:0;color:var(--tc-text);font-size:13px;font-weight:600;line-height:1.5;}",
+      ".tc-clarify-intro{margin:0;color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
+      ".tc-questions{display:flex;flex-direction:column;gap:8px;margin:0;padding-left:20px;color:var(--tc-text);font-size:13px;line-height:1.6;min-width:0;}",
+      ".tc-questions li::marker{color:var(--tc-sub);font-weight:600;}",
+      ".tc-question-item{margin:0;min-width:0;}",
+      ".tc-question-text{color:var(--tc-text);font-weight:500;overflow-wrap:anywhere;}",
+      ".tc-question-why{margin:4px 0 8px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-option-list{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;min-width:0;}",
+      ".tc-option-btn{display:inline-flex;align-items:center;gap:8px;min-height:32px;max-width:100%;padding:4px 12px;border:1px solid var(--tc-line);border-radius:8px;background:transparent;color:var(--tc-text);font:inherit;font-size:12px;font-weight:500;line-height:1.4;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
+      ".tc-option-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);}",
+      ".tc-option-btn:active:not(:disabled){transform:translateY(1px);}",
+      ".tc-option-btn:disabled{background:transparent;border-color:var(--tc-line);color:var(--tc-sub);cursor:not-allowed;opacity:1;}",
+      ".tc-option-selected{border-color:var(--tc-brand);background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-option-recommended{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 4px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
+      ".tc-clarify-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
+      ".tc-badge{display:inline-flex;align-self:flex-start;align-items:center;min-height:24px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
+      ".tc-badge-research,.tc-badge-pending{border-left-color:var(--tc-brand);color:var(--tc-text);}",
+      ".tc-research,.tc-brief{display:flex;flex-direction:column;min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);font-size:12px;line-height:1.5;}",
+      ".tc-research summary,.tc-brief summary{display:list-item;cursor:pointer;user-select:none;color:var(--tc-text);font-size:13px;font-weight:600;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-research[open],.tc-brief[open]{gap:4px;}",
+      ".tc-research-section{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
+      ".tc-research-list{display:flex;flex-direction:column;gap:4px;margin:4px 0 0;padding-left:20px;color:var(--tc-text);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
+      ".tc-research-text{margin:8px 0 0;color:var(--tc-text);font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;}",
+      ".tc-brief{border-left:2px solid var(--dsw-alias-state-warn-primary);}",
+      ".tc-brief-issues{display:flex;flex-direction:column;gap:8px;max-height:360px;margin:8px 0 0;padding:0 4px 0 20px;overflow-y:auto;color:var(--tc-text);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
+      ".tc-brief-issues li{min-width:0;overflow-wrap:anywhere;}",
+      ".tc-severity{display:inline-flex;align-items:center;margin-right:4px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-line-strong);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;white-space:nowrap;}",
+      ".tc-severity-blocker{border-left-color:var(--dsw-alias-state-error-primary);}",
+      ".tc-severity-major{border-left-color:var(--dsw-alias-state-warn-primary);}",
+      ".tc-severity-minor{border-left-color:var(--tc-line-strong);}",
+      ".tc-prompt{display:flex;flex-direction:column;min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-sub);font-size:12px;line-height:1.5;}",
+      ".tc-prompt summary{cursor:pointer;user-select:none;color:var(--tc-text);font-size:13px;font-weight:600;line-height:1.5;}",
+      ".tc-prompt pre{margin:8px 0 0;padding:8px 12px;max-height:240px;overflow:auto;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);color:var(--tc-text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;}",
+      ".tc-history-list{display:flex;flex-direction:column;gap:8px;max-height:360px;margin:8px 0 0;padding:0;overflow-y:auto;list-style:none;}",
+      ".tc-history-item{min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);color:var(--tc-text);font-size:12px;line-height:1.6;}",
+      ".tc-history-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;}",
+      ".tc-history-kind{color:var(--tc-text);font-weight:600;}",
+      ".tc-history-time,.tc-history-by{color:var(--tc-sub);}",
+      ".tc-history-note{margin:4px 0 0;color:var(--tc-text);white-space:pre-wrap;overflow-wrap:anywhere;}",
+      ".tc-history-session{margin:4px 0 0;color:var(--tc-sub);overflow-wrap:anywhere;}",
+      ".tc-settings-form{display:flex;flex-direction:column;gap:12px;min-width:0;}",
+      ".tc-settings-group{display:flex;flex-direction:column;gap:12px;min-width:0;margin:0;padding:12px 16px 16px;border:1px solid var(--tc-line);border-radius:8px;}",
+      ".tc-settings-legend{padding:0 4px;color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.5;letter-spacing:normal;}",
+      ".tc-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;min-width:0;}",
+      ".tc-settings-grid-3{grid-template-columns:repeat(3,minmax(0,1fr));}",
+      ".tc-setting{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-setting-toggle{display:flex;align-items:flex-start;gap:8px;min-width:0;cursor:pointer;}",
+      ".tc-setting-toggle input{flex:0 0 auto;width:16px;height:16px;margin:2px 0 0;accent-color:var(--tc-brand);}",
+      ".tc-setting-toggle input:disabled{cursor:not-allowed;}",
+      ".tc-setting-toggle-copy{display:flex;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-setting-toggle-label{color:var(--tc-text);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;}",
+      ".tc-settings-error-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}",
+      "@media (max-width:920px){.tc-launch-grid,.tc-launch-grid-subagent{grid-template-columns:repeat(2,minmax(0,1fr));}.tc-settings-grid-3{grid-template-columns:repeat(2,minmax(0,1fr));}}",
+      "@media (max-width:640px){.tc-shell{padding:8px 14px 40px;}.tc-title{font-size:22px;margin-bottom:0;}.tc-header{flex-wrap:nowrap;align-items:center;gap:8px 12px;padding-bottom:4px;margin-bottom:4px;}.tc-heading{flex:1 1 0;}.tc-subtitle{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.tc-header-actions{flex:0 0 auto;justify-content:flex-end;flex-wrap:wrap;gap:4px;}.tc-header-actions .tc-btn{min-height:32px;padding:0 8px;font-size:12px;}.tc-overview,.tc-card,.tc-compose,.tc-existing,.tc-settings{padding:16px;}.tc-overview{padding:8px 12px;margin-bottom:4px;}.tc-empty{padding:16px 20px;}.tc-launch-grid,.tc-launch-grid-subagent,.tc-settings-grid,.tc-settings-grid-3,.tc-edit-grid{grid-template-columns:1fr;}.tc-toolbar{align-items:center;gap:8px;margin-bottom:4px;}.tc-filters{flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;}.tc-filters::-webkit-scrollbar{display:none;}.tc-filter-btn{flex:0 0 auto;min-height:28px;}.tc-toolbar-controls{flex:1 1 100%;flex-wrap:nowrap;}.tc-toolbar-controls > .tc-select-wrap{flex:0 0 108px;width:108px;min-width:108px;}.tc-card-search-row{flex:1 1 auto;width:auto;}.tc-card-head{gap:8px;}.tc-card-tools{gap:4px;}.tc-session-row{align-items:flex-start;flex-wrap:wrap;}.tc-existing-pager{align-items:flex-start;}.tc-clarify-actions,.tc-feedback-actions{justify-content:flex-start;}}",
+      "@media (prefers-reduced-motion:reduce){.tc-root *,.tc-root *::before,.tc-root *::after{transition:none !important;animation:none !important;}}",
+    ].join('\n');
+
+    function errorMessage(error) {
+      if (error instanceof Error && error.message) return error.message;
+      return String(error ?? 'Unknown error');
+    }
+
+    function fillTemplate(template, values) {
+      return String(template ?? '').replace(/\{(\w+)\}/g, (match, key) => (
+        key in values ? String(values[key]) : match
+      ));
+    }
+
+    function activeLocaleId(locale) {
+      try {
+        const snapshot = locale?.getSnapshot?.() ?? locale?.getLocale?.();
+        return String(snapshot?.active ?? snapshot?.current ?? '').toLowerCase();
+      } catch {
+        return '';
+      }
+    }
+
+    function dictFor(locale) {
+      return activeLocaleId(locale).startsWith('en') ? DICTS.en : DICTS.zh;
+    }
+
+    function formatTime(ms, lang) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+      try {
+        return new Date(ms).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+      } catch {
+        return '';
+      }
+    }
+
+    /** 以浏览器本地时区生成 YYYY-MM-DD，用于和截止日期做无时区偏差的比较。 */
+    function localDateKey(date = new Date()) {
+      const year = date.getFullYear();
+      const month = String(date.getMonth() + 1).padStart(2, '0');
+      const day = String(date.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    }
+
+    async function apiRequest(method, body, query = '') {
+      const init = {
+        method,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { accept: 'application/json' },
+      };
+      if (method === 'POST') {
+        init.headers['content-type'] = 'application/json';
+        init.body = JSON.stringify(body ?? {});
+      }
+      const response = await fetch(query ? `${API_URL}?${query}` : API_URL, init);
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+      if (!response.ok || !data || data.ok === false) {
+        const detail = data && typeof data.error === 'string' && data.error ? data.error : `HTTP ${response.status}`;
+        throw new Error(detail);
+      }
+      return data;
+    }
+
+    function openSessionById(ctx, sessionId) {
+      if (typeof sessionId !== 'string' || sessionId.length === 0) return false;
+      try {
+        const uiWorkspace = ctx.get('uiWorkspace');
+        if (uiWorkspace && typeof uiWorkspace.openSession === 'function') {
+          uiWorkspace.openSession(sessionId);
+          return true;
+        }
+        const sessions = ctx.get('sessions');
+        if (sessions && typeof sessions.open === 'function') {
+          sessions.open(sessionId);
+          return true;
+        }
+      } catch {
+        return false;
+      }
+      return false;
+    }
+
+    /** 取当前会话所属工作区（若当前会话未归属工作区且只有一个工作区，则用唯一工作区）。 */
+    function browserContext(ctx) {
+      const result = {};
+      try {
+        const sessions = ctx.get('sessions');
+        const sessionSnapshot = sessions?.list?.getSnapshot?.();
+        const current = typeof sessionSnapshot?.current === 'string' ? sessionSnapshot.current : null;
+        if (current) result.sessionId = current;
+        const workspaces = ctx.get('workspaces');
+        const workspaceSnapshot = workspaces?.list?.getSnapshot?.();
+        const items = Array.isArray(workspaceSnapshot?.items) ? workspaceSnapshot.items : [];
+        if (current) {
+          const owner = items.find(item => Array.isArray(item?.sessionIds) && item.sessionIds.includes(current));
+          if (owner && typeof owner.workspaceId === 'string') result.workspaceId = owner.workspaceId;
+        }
+        if (!result.workspaceId && items.length === 1 && typeof items[0]?.workspaceId === 'string') {
+          result.workspaceId = items[0].workspaceId;
+        }
+      } catch {
+        // 浏览器环境不满足时交给 Host 使用默认工作目录。
+      }
+      return result;
+    }
+
+    function TaskCardsIcon({ size = 18 }) {
+      const edge = typeof size === 'number' && Number.isFinite(size) ? size : 18;
+      return h('svg', {
+        width: edge,
+        height: edge,
+        viewBox: '0 0 20 20',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('rect', { x: 3, y: 2.5, width: 14, height: 15, rx: 2.5 }),
+      h('path', { d: 'M6.4 7.3l1.25 1.25 2.05-2.25' }),
+      h('path', { d: 'M11.5 7.35h2.2' }),
+      h('path', { d: 'M6.4 12.1l1.25 1.25 2.05-2.25' }),
+      h('path', { d: 'M11.5 12.15h2.2' }));
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        const locale = ctx.locale;
+
+        ctx.effect(() => locale.register(NS, { zh: DICTS.zh, en: DICTS.en }), 'dsh-makeit: dictionaries');
+
+        function slotLabel() {
+          return dictFor(locale).title;
+        }
+
+        function TaskCardsPanel({ onEntryLocation } = {}) {
+          const [, setLocaleTick] = useState(0);
+          useEffect(() => {
+            if (!locale || typeof locale.subscribe !== 'function') return undefined;
+            const off = locale.subscribe(() => setLocaleTick(tick => tick + 1));
+            return typeof off === 'function' ? off : undefined;
+          }, []);
+          const lang = activeLocaleId(locale).startsWith('en') ? 'en' : 'zh';
+          const text = DICTS[lang];
+
+          const [cards, setCards] = useState([]);
+          const [loading, setLoading] = useState(true);
+          const [loadError, setLoadError] = useState('');
+          const [actionError, setActionError] = useState('');
+          const [refreshing, setRefreshing] = useState(false);
+          const [notice, setNotice] = useState('');
+          const [form, setForm] = useState({ title: '', requirement: '', start: true });
+          const [formError, setFormError] = useState('');
+          const [formErrorField, setFormErrorField] = useState('');
+          const [creating, setCreating] = useState(false);
+          const [busyCardId, setBusyCardId] = useState(null);
+          const [feedbackCardId, setFeedbackCardId] = useState(null);
+          const [feedbackText, setFeedbackText] = useState('');
+          const [feedbackError, setFeedbackError] = useState('');
+          const [clarify, setClarify] = useState(null);
+          const [clarifyAnswer, setClarifyAnswer] = useState('');
+          const [clarifyAnswers, setClarifyAnswers] = useState({});
+          const [research, setResearch] = useState(null);
+          const [clarifyBusy, setClarifyBusy] = useState(false);
+          const [clarifyError, setClarifyError] = useState('');
+          const [existingSessions, setExistingSessions] = useState([]);
+          const [existingLoading, setExistingLoading] = useState(true);
+          const [existingError, setExistingError] = useState('');
+          const [existingOpen, setExistingOpen] = useState(false);
+          const [existingQueryInput, setExistingQueryInput] = useState('');
+          const [existingAppliedQuery, setExistingAppliedQuery] = useState('');
+          const [existingPage, setExistingPage] = useState(1);
+          const [existingTotal, setExistingTotal] = useState(0);
+          const [existingTotalPages, setExistingTotalPages] = useState(1);
+          const [importingId, setImportingId] = useState(null);
+          const [settingsOpen, setSettingsOpen] = useState(false);
+          const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+          const [settingsDefaults, setSettingsDefaults] = useState(DEFAULT_SETTINGS);
+          const [settingsWritable, setSettingsWritable] = useState(false);
+          const [settingsUnavailable, setSettingsUnavailable] = useState('');
+          const [settingsLoading, setSettingsLoading] = useState(true);
+          const [settingsLoaded, setSettingsLoaded] = useState(false);
+          const [settingsLoadError, setSettingsLoadError] = useState('');
+          const [settingsForm, setSettingsForm] = useState(() => settingsToForm(DEFAULT_SETTINGS));
+          const [modelCatalog, setModelCatalog] = useState(EMPTY_MODEL_CATALOG);
+          const [modelCatalogReady, setModelCatalogReady] = useState(false);
+          const [launchCatalog, setLaunchCatalog] = useState(EMPTY_LAUNCH_OPTIONS);
+          const [launchLoading, setLaunchLoading] = useState(true);
+          const [launchError, setLaunchError] = useState('');
+          const [launchForm, setLaunchForm] = useState(() => cleanLaunchForm({
+            launchTarget: 'session',
+            workspaceId: DEFAULT_SETTINGS.defaultWorkspaceId,
+            agentPreset: DEFAULT_SETTINGS.defaultAgentPreset,
+            permissionPreset: DEFAULT_SETTINGS.defaultPermissionPreset,
+          }));
+          const [settingsSaving, setSettingsSaving] = useState(false);
+          const [settingsFormError, setSettingsFormError] = useState('');
+          const [settingsResetNote, setSettingsResetNote] = useState(false);
+          const aliveRef = useRef(true);
+          const startTouchedRef = useRef(false);
+          const launchTouchedRef = useRef(false);
+          const existingRequestRef = useRef(0);
+          const cardRequestRef = useRef(0);
+          const launchRequestRef = useRef(0);
+          const settingsRequestRef = useRef(0);
+          const existingViewRef = useRef({ page: 1, query: '' });
+          const feedbackInputRef = useRef(null);
+          const requirementInputRef = useRef(null);
+          const detailCacheRef = useRef({});
+          const detailSeqRef = useRef(new Map());
+          const detailRequestsRef = useRef(new Map());
+          const detailPrefetchFailuresRef = useRef(new Set());
+          const detailStampRef = useRef(0);
+          const prefetchInFlightRef = useRef(0);
+          const cardsRef = useRef([]);
+          const settingsDirtyRef = useRef(false);
+          const checkboxRefs = useRef({});
+          const moreButtonRefs = useRef({});
+          const confirmOverrideButtonRefs = useRef({});
+          const confirmDeleteButtonRefs = useRef({});
+          const confirmPurgeButtonRefs = useRef({});
+          const confirmFocusKeyRef = useRef('');
+          const [detailCache, setDetailCache] = useState({});
+          const [prefetchTick, setPrefetchTick] = useState(0);
+          const [statusFilter, setStatusFilter] = useState('all');
+          const [cardQuery, setCardQuery] = useState('');
+          const [sortBy, setSortBy] = useState('updated');
+          const [composeOpen, setComposeOpen] = useState(null);
+          const [cardExpanded, setCardExpanded] = useState({});
+          const [cardMenuId, setCardMenuId] = useState(null);
+          const [editCardId, setEditCardId] = useState(null);
+          const [editForm, setEditForm] = useState({
+            title: '',
+            requirement: '',
+            priority: 'normal',
+            dueDate: '',
+            ...LAUNCH_DEFAULTS,
+          });
+          const [editError, setEditError] = useState('');
+          const [editErrorField, setEditErrorField] = useState('');
+          const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+          const [confirmPurgeId, setConfirmPurgeId] = useState(null);
+          const [confirmOverrideId, setConfirmOverrideId] = useState(null);
+
+          // 列表最新快照同步到 ref，供详情响应校验 revision/卡片是否仍在列表中。
+          cardsRef.current = cards;
+
+          // 设置在首次加载或保存后同步入口槽位；本面板在“设置页”位置也复用。
+          useEffect(() => {
+            if (typeof onEntryLocation === 'function') onEntryLocation(settings.entryLocation);
+          }, [onEntryLocation, settings.entryLocation]);
+
+          const loadCards = useCallback(async () => {
+            const requestId = cardRequestRef.current + 1;
+            cardRequestRef.current = requestId;
+            try {
+              const data = await apiRequest('GET', undefined, 'includeDeleted=1');
+              if (!aliveRef.current || cardRequestRef.current !== requestId) return;
+              const nextCards = Array.isArray(data.cards) ? data.cards : [];
+              cardsRef.current = nextCards;
+              setCards(nextCards);
+              setLoadError('');
+            } catch (error) {
+              if (!aliveRef.current || cardRequestRef.current !== requestId) return;
+              setLoadError(errorMessage(error));
+            } finally {
+              if (aliveRef.current && cardRequestRef.current === requestId) setLoading(false);
+            }
+          }, []);
+
+          /**
+           * 读取当前生效设置、默认值与是否可保存；失败时保留已有缓存值供界面继续工作。
+           * 表单已有用户修改（dirty）时只更新模型目录/可写状态/错误信息，绝不清空正在编辑的字段。
+           */
+          const loadSettings = useCallback(async ({ refresh = false } = {}) => {
+            const requestId = settingsRequestRef.current + 1;
+            settingsRequestRef.current = requestId;
+            setSettingsLoading(true);
+            setSettingsLoadError('');
+            try {
+              const data = await apiRequest('POST', {
+                action: 'settings',
+                ...(refresh ? { refresh: true } : {}),
+              });
+              if (!aliveRef.current || settingsRequestRef.current !== requestId) return null;
+              const next = normalizeSettings(data.settings);
+              const defaults = normalizeSettings(data.defaults);
+              setSettings(next);
+              setSettingsDefaults(defaults);
+              setModelCatalog(normalizeModelCatalog(data.modelCatalog));
+              setModelCatalogReady(true);
+              setSettingsLoaded(true);
+              const writable = data.writable === true;
+              setSettingsWritable(writable);
+              setSettingsUnavailable(!writable && typeof data.reason === 'string' ? data.reason : '');
+              setSettingsLoadError('');
+              setSettingsLoading(false);
+              if (!settingsDirtyRef.current) {
+                setSettingsForm(settingsToForm(next));
+                setSettingsResetNote(false);
+                setSettingsFormError('');
+              }
+              if (!startTouchedRef.current) {
+                setForm(previous => ({ ...previous, start: next.defaultStartNewSession === true }));
+              }
+              return next;
+            } catch (error) {
+              if (aliveRef.current && settingsRequestRef.current === requestId) {
+                setSettingsLoadError(errorMessage(error));
+                setSettingsLoading(false);
+              }
+              return null;
+            }
+          }, []);
+
+          const loadExistingSessions = useCallback(async ({ page = 1, query = '' } = {}) => {
+            const requestedPage = Number.isFinite(Number(page)) ? Math.max(1, Math.floor(Number(page))) : 1;
+            const requestedQuery = typeof query === 'string' ? query.trim() : '';
+            const requestId = existingRequestRef.current + 1;
+            existingRequestRef.current = requestId;
+            existingViewRef.current = { page: requestedPage, query: requestedQuery };
+            setExistingLoading(true);
+            try {
+              const data = await apiRequest('POST', {
+                action: 'existingSessions',
+                page: requestedPage,
+                query: requestedQuery,
+              });
+              if (!aliveRef.current || existingRequestRef.current !== requestId) return;
+              const nextTotalPages = Number.isFinite(Number(data.totalPages))
+                ? Math.max(1, Math.floor(Number(data.totalPages)))
+                : 1;
+              const nextPage = Number.isFinite(Number(data.page))
+                ? Math.min(Math.max(1, Math.floor(Number(data.page))), nextTotalPages)
+                : requestedPage;
+              const nextQuery = typeof data.query === 'string' ? data.query : requestedQuery;
+              setExistingSessions(Array.isArray(data.sessions) ? data.sessions : []);
+              setExistingTotal(Number.isFinite(Number(data.total)) ? Math.max(0, Math.floor(Number(data.total))) : 0);
+              setExistingPage(nextPage);
+              setExistingTotalPages(nextTotalPages);
+              setExistingAppliedQuery(nextQuery);
+              existingViewRef.current = { page: nextPage, query: nextQuery };
+              setExistingError('');
+            } catch (error) {
+              if (!aliveRef.current || existingRequestRef.current !== requestId) return;
+              setExistingSessions([]);
+              setExistingTotal(0);
+              setExistingTotalPages(1);
+              setExistingError(errorMessage(error));
+            } finally {
+              if (aliveRef.current && existingRequestRef.current === requestId) setExistingLoading(false);
+            }
+          }, []);
+
+          const loadLaunchOptions = useCallback(async () => {
+            const requestId = launchRequestRef.current + 1;
+            launchRequestRef.current = requestId;
+            setLaunchLoading(true);
+            try {
+              const context = browserContext(ctx);
+              const data = await apiRequest('POST', {
+                action: 'launchOptions',
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+              });
+              if (!aliveRef.current || launchRequestRef.current !== requestId) return;
+              const next = normalizeLaunchOptions(data);
+              setLaunchCatalog(next);
+              setLaunchError('');
+              if (!launchTouchedRef.current) {
+                setLaunchForm(cleanLaunchForm({
+                  launchTarget: 'session',
+                  workspaceId: next.defaults.workspaceId,
+                  agentPreset: next.defaults.agentPreset,
+                  permissionPreset: next.defaults.permissionPreset,
+                  parentSessionId: preferredParentSessionId(next),
+                }));
+              }
+            } catch (error) {
+              if (aliveRef.current && launchRequestRef.current === requestId) setLaunchError(errorMessage(error));
+            } finally {
+              if (aliveRef.current && launchRequestRef.current === requestId) setLaunchLoading(false);
+            }
+          }, []);
+
+          const reloadExistingSessions = useCallback(
+            () => loadExistingSessions(existingViewRef.current),
+            [loadExistingSessions],
+          );
+
+          useEffect(() => {
+            aliveRef.current = true;
+            void loadCards();
+            void loadExistingSessions({ page: 1, query: '' });
+            void loadSettings();
+            void loadLaunchOptions();
+            const onFocus = () => { void loadCards(); };
+            window.addEventListener('focus', onFocus);
+            return () => {
+              aliveRef.current = false;
+              window.removeEventListener('focus', onFocus);
+            };
+          }, [loadCards, loadExistingSessions, loadSettings, loadLaunchOptions]);
+
+          // 任务列表轮询间隔来自设置；修改后只重建计时器，不重置现有会话的搜索与页码。
+          useEffect(() => {
+            const pollMs = Number.isInteger(settings.pollIntervalMs) && settings.pollIntervalMs >= 1000
+              ? settings.pollIntervalMs
+              : DEFAULT_SETTINGS.pollIntervalMs;
+            const timer = setInterval(() => {
+              if (!document.hidden && aliveRef.current) void loadCards();
+            }, pollMs);
+            return () => clearInterval(timer);
+          }, [loadCards, settings.pollIntervalMs]);
+
+          // 搜索输入防抖：停止输入 300ms 后再请求，结果从第 1 页开始。
+          useEffect(() => {
+            const trimmed = existingQueryInput.trim();
+            if (trimmed === existingAppliedQuery) return undefined;
+            const timer = setTimeout(() => {
+              if (!aliveRef.current) return;
+              setExistingPage(1);
+              void loadExistingSessions({ page: 1, query: trimmed });
+            }, 300);
+            return () => clearTimeout(timer);
+          }, [existingQueryInput, existingAppliedQuery, loadExistingSessions]);
+
+          useEffect(() => {
+            if (!notice) return undefined;
+            const timer = setTimeout(() => {
+              if (aliveRef.current) setNotice('');
+            }, 15000);
+            return () => clearTimeout(timer);
+          }, [notice]);
+
+          useEffect(() => {
+            if (!feedbackCardId) return undefined;
+            let frame = 0;
+            try {
+              frame = requestAnimationFrame(() => {
+                try {
+                  feedbackInputRef.current?.focus();
+                } catch {
+                  // 忽略聚焦失败。
+                }
+              });
+            } catch {
+              // requestAnimationFrame 不可用时忽略。
+            }
+            return () => {
+              try {
+                cancelAnimationFrame(frame);
+              } catch {
+                // 忽略取消失败。
+              }
+            };
+          }, [feedbackCardId]);
+
+          const cardRevisionOf = card => (card && Number.isInteger(card.revision) && card.revision >= 1 ? card.revision : 1);
+
+          const updateDetailEntry = useCallback((key, entry) => {
+            const previous = detailCacheRef.current;
+            const next = { ...previous };
+            if (entry) {
+              const stamp = previous[key]?.stamp ?? entry.stamp ?? (detailStampRef.current += 1);
+              next[key] = { ...entry, stamp };
+            } else {
+              delete next[key];
+            }
+            const keys = Object.keys(next);
+            if (keys.length > MAX_DETAIL_CACHE) {
+              keys.sort((a, b) => (next[a].stamp || 0) - (next[b].stamp || 0));
+              for (const staleKey of keys.slice(0, keys.length - MAX_DETAIL_CACHE)) delete next[staleKey];
+            }
+            detailCacheRef.current = next;
+            setDetailCache(next);
+          }, []);
+
+          /**
+           * 读取/预取单卡详情：同一 `${id}:${revision}` 共用唯一在途 Promise。
+           * 预取失败静默并记住失败 key，用户展开（demand=true）时失败才写入错误态；
+           * 请求 token + 当前列表 revision 双重校验，过期响应直接丢弃。
+           */
+          const requestDetail = useCallback((id, revision, { force = false, demand = false } = {}) => {
+            if (typeof id !== 'string' || !id) return null;
+            const requestedRevision = Number.isInteger(revision) && revision >= 1 ? revision : 1;
+            const key = `${id}:${requestedRevision}`;
+            const cached = detailCacheRef.current[key];
+            const pending = detailRequestsRef.current.get(key);
+            if (!force) {
+              if (cached && cached.status === 'ready') return Promise.resolve(cached.card);
+              if (pending) {
+                if (demand && !pending.demand) {
+                  pending.demand = true;
+                  detailPrefetchFailuresRef.current.delete(key);
+                  if (!cached || cached.status !== 'ready') {
+                    updateDetailEntry(key, {
+                      id, revision: requestedRevision, status: 'loading', demand: true, card: null, error: '',
+                    });
+                  }
+                }
+                return pending.promise;
+              }
+              if (cached && cached.status === 'error') return Promise.resolve(null);
+              if (!demand && detailPrefetchFailuresRef.current.has(key)) return Promise.resolve(null);
+            }
+            const token = (detailSeqRef.current.get(key) || 0) + 1;
+            detailSeqRef.current.set(key, token);
+            detailPrefetchFailuresRef.current.delete(key);
+            const countedPrefetch = !demand && !force;
+            if (countedPrefetch) prefetchInFlightRef.current += 1;
+            if (demand || force) {
+              updateDetailEntry(key, {
+                id, revision: requestedRevision, status: 'loading', demand: true, card: null, error: '',
+              });
+            }
+            const record = { token, demand: demand || force, promise: null };
+            const requestPromise = (async () => {
+              try {
+                const data = await apiRequest('POST', { action: 'detail', id });
+                if (detailRequestsRef.current.get(key)?.token === token) detailRequestsRef.current.delete(key);
+                if (!aliveRef.current || detailSeqRef.current.get(key) !== token) return null;
+                const latest = cardsRef.current.find(card => card.id === id);
+                if (!latest || cardRevisionOf(latest) !== requestedRevision) {
+                  if (detailCacheRef.current[key]) updateDetailEntry(key, null);
+                  return null;
+                }
+                const card = data && data.card && typeof data.card === 'object' ? data.card : null;
+                if (!card) {
+                  if (record.demand) {
+                    updateDetailEntry(key, {
+                      id, revision: requestedRevision, status: 'error', demand: true, card: null, error: '',
+                    });
+                  } else {
+                    detailPrefetchFailuresRef.current.add(key);
+                    if (detailCacheRef.current[key]?.status === 'loading') updateDetailEntry(key, null);
+                  }
+                  return null;
+                }
+                updateDetailEntry(key, {
+                  id, revision: requestedRevision, status: 'ready', demand: record.demand, card, error: '',
+                });
+                return card;
+              } catch (error) {
+                if (detailRequestsRef.current.get(key)?.token === token) detailRequestsRef.current.delete(key);
+                if (!aliveRef.current || detailSeqRef.current.get(key) !== token) return null;
+                const message = errorMessage(error);
+                if (record.demand) {
+                  updateDetailEntry(key, {
+                    id, revision: requestedRevision, status: 'error', demand: true, card: null, error: message,
+                  });
+                } else {
+                  detailPrefetchFailuresRef.current.add(key);
+                  if (detailCacheRef.current[key]?.status === 'loading') updateDetailEntry(key, null);
+                }
+                return null;
+              } finally {
+                if (countedPrefetch) {
+                  prefetchInFlightRef.current = Math.max(0, prefetchInFlightRef.current - 1);
+                  if (aliveRef.current) setPrefetchTick(tick => tick + 1);
+                }
+              }
+            })();
+            record.promise = requestPromise;
+            detailRequestsRef.current.set(key, record);
+            return requestPromise;
+          }, [updateDetailEntry]);
+
+          const invalidateCardDetail = useCallback(id => {
+            if (typeof id !== 'string' || !id) return;
+            const prefix = `${id}:`;
+            const previous = detailCacheRef.current;
+            const next = { ...previous };
+            let changed = false;
+            for (const key of Object.keys(previous)) {
+              if (!key.startsWith(prefix)) continue;
+              delete next[key];
+              changed = true;
+              detailSeqRef.current.set(key, (detailSeqRef.current.get(key) || 0) + 1);
+            }
+            for (const key of [...detailRequestsRef.current.keys()]) {
+              if (!key.startsWith(prefix)) continue;
+              detailSeqRef.current.set(key, (detailSeqRef.current.get(key) || 0) + 1);
+              detailRequestsRef.current.delete(key);
+            }
+            for (const key of [...detailPrefetchFailuresRef.current]) {
+              if (key.startsWith(prefix)) detailPrefetchFailuresRef.current.delete(key);
+            }
+            if (changed) {
+              detailCacheRef.current = next;
+              setDetailCache(next);
+            }
+          }, []);
+
+          const applyCard = useCallback(card => {
+            if (!card || typeof card.id !== 'string') return;
+            invalidateCardDetail(card.id);
+            const summary = summarizeCard(card);
+            if (!summary) return;
+            setCards(previous => {
+              const rest = previous.filter(item => item.id !== summary.id);
+              const next = [summary, ...rest].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+              cardsRef.current = next;
+              return next;
+            });
+          }, [invalidateCardDetail]);
+
+          const bindControlRef = (mapRef, id) => node => {
+            if (node) mapRef.current[id] = node;
+            else delete mapRef.current[id];
+          };
+
+          const focusLater = element => {
+            if (!element || typeof element.focus !== 'function') return;
+            const run = () => {
+              try {
+                element.focus();
+              } catch {
+                // 忽略聚焦失败。
+              }
+            };
+            try {
+              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+              else run();
+            } catch {
+              run();
+            }
+          };
+
+          // 就地确认块出现后把焦点移入确认按钮；同一次打开只聚焦一次，避免轮询抢走焦点。
+          useEffect(() => {
+            const active = confirmOverrideId
+              ? { key: `override:${confirmOverrideId}`, id: confirmOverrideId, refs: confirmOverrideButtonRefs }
+              : confirmDeleteId
+                ? { key: `delete:${confirmDeleteId}`, id: confirmDeleteId, refs: confirmDeleteButtonRefs }
+                : confirmPurgeId
+                  ? { key: `purge:${confirmPurgeId}`, id: confirmPurgeId, refs: confirmPurgeButtonRefs }
+                  : null;
+            if (!active) {
+              confirmFocusKeyRef.current = '';
+              return;
+            }
+            if (confirmFocusKeyRef.current === active.key) return;
+            const card = cards.find(item => item.id === active.id);
+            if (!card) return;
+            const button = active.refs.current[active.id];
+            if (!button || typeof button.focus !== 'function') return;
+            confirmFocusKeyRef.current = active.key;
+            try {
+              button.focus();
+            } catch {
+              // 忽略聚焦失败。
+            }
+          }, [confirmOverrideId, confirmDeleteId, confirmPurgeId, cards]);
+
+          const refreshNow = useCallback(async () => {
+            setRefreshing(true);
+            const tasks = [loadCards(), reloadExistingSessions(), loadLaunchOptions()];
+            if (settingsOpen) tasks.push(loadSettings({ refresh: true }));
+            await Promise.all(tasks);
+            if (aliveRef.current) setRefreshing(false);
+          }, [loadCards, reloadExistingSessions, loadLaunchOptions, settingsOpen, loadSettings]);
+
+          /** 打开设置前用当前缓存值立即渲染表单并重置 dirty；关闭或取消时丢弃未保存修改。 */
+          const toggleSettings = () => {
+            if (settingsOpen) {
+              setSettingsOpen(false);
+              settingsDirtyRef.current = false;
+              setSettingsFormError('');
+              setSettingsResetNote(false);
+              return;
+            }
+            settingsDirtyRef.current = false;
+            setSettingsForm(settingsToForm(settings));
+            setSettingsFormError('');
+            setSettingsResetNote(false);
+            setSettingsLoadError('');
+            setSettingsOpen(true);
+            // 先展示缓存，再在后台刷新当前设置与模型目录；dirty 后不会覆盖用户输入。
+            void loadSettings();
+            void loadLaunchOptions();
+          };
+
+          const setSettingsField = (key, value) => {
+            settingsDirtyRef.current = true;
+            setSettingsForm(previous => ({ ...previous, [key]: value }));
+            setSettingsResetNote(false);
+            if (settingsFormError) setSettingsFormError('');
+          };
+
+          const selectModelRoute = (providerKey, modelKey, value) => {
+            settingsDirtyRef.current = true;
+            const decoded = decodeModelRoute(value);
+            setSettingsForm(previous => ({
+              ...previous,
+              [providerKey]: decoded ? decoded.provider : '',
+              [modelKey]: decoded ? decoded.model : '',
+            }));
+            setSettingsResetNote(false);
+            if (settingsFormError) setSettingsFormError('');
+          };
+
+          const resetSettingsForm = () => {
+            if (settingsSaving) return;
+            settingsDirtyRef.current = true;
+            setSettingsForm(settingsToForm(settingsDefaults));
+            setSettingsFormError('');
+            setSettingsResetNote(true);
+          };
+
+          /** 保存设置到当前 DSH profile；成功后就地应用新值并刷新依赖设置的列表。 */
+          const saveSettings = async event => {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            if (settingsSaving || !settingsWritable || !modelCatalogReady) return;
+            setSettingsSaving(true);
+            setSettingsFormError('');
+            setSettingsResetNote(false);
+            try {
+              const data = await apiRequest('POST', {
+                action: 'saveSettings',
+                settings: formToSettings(settingsForm),
+              });
+              if (!aliveRef.current) return;
+              settingsRequestRef.current += 1;
+              const next = normalizeSettings(data.settings);
+              const defaults = normalizeSettings(data.defaults);
+              setSettings(next);
+              setSettingsDefaults(defaults);
+              setModelCatalog(normalizeModelCatalog(data.modelCatalog));
+              setModelCatalogReady(true);
+              setSettingsLoaded(true);
+              setSettingsWritable(data.writable === true);
+              setSettingsUnavailable('');
+              setSettingsForm(settingsToForm(next));
+              settingsDirtyRef.current = false;
+              setSettingsLoadError('');
+              setSettingsOpen(false);
+              setNotice(text.settingsSaved);
+              if (!startTouchedRef.current) {
+                setForm(previous => ({ ...previous, start: next.defaultStartNewSession === true }));
+              }
+              void loadExistingSessions({
+                page: existingViewRef.current.page,
+                query: existingViewRef.current.query,
+              });
+              void loadLaunchOptions();
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setSettingsFormError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setSettingsSaving(false);
+            }
+          };
+
+          const showOpenResult = (noticeText, sessionId) => {
+            const opened = openSessionById(ctx, sessionId);
+            setNotice(opened ? noticeText : `${noticeText} ${text.noticeOpenUnavailable}${sessionId}`);
+          };
+
+          const importExistingSession = async session => {
+            if (importingId) return;
+            setImportingId(session.sessionId);
+            setNotice('');
+            setExistingError('');
+            try {
+              const data = await apiRequest('POST', { action: 'importSession', sessionId: session.sessionId });
+              if (!aliveRef.current) return;
+              const card = data.card;
+              if (card) applyCard(card);
+              if (card && card.completed === true) {
+                setNotice(text.noticeImportedCompleted);
+              } else if (card && (card.autoCheck?.status === 'waiting' || card.observation?.phase === 'running')) {
+                setNotice(text.noticeImportedWaiting);
+              } else if (card && card.autoCheck?.status === 'error') {
+                setNotice(`${text.noticeImportedObserving} ${text.perceiveError}${card.autoCheck.reason || ''}`);
+              } else {
+                setNotice(text.noticeImportedObserving);
+              }
+              void loadCards();
+              void reloadExistingSessions();
+            } catch (error) {
+              if (aliveRef.current) setExistingError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setImportingId(null);
+            }
+          };
+
+          const performCreate = async (requirementText, options = {}) => {
+            if (creating) return;
+            const requirement = String(requirementText ?? '').trim();
+            const title = form.title.trim();
+            if (!requirement) {
+              setFormError(text.errRequirementRequired);
+              setFormErrorField('requirement');
+              return;
+            }
+            if (title.length > 120) {
+              setFormError(text.errTitleTooLong);
+              setFormErrorField('title');
+              return;
+            }
+            const context = browserContext(ctx);
+            const launchConfig = cleanLaunchForm(launchForm);
+            if (launchConfig.launchTarget === 'subagent') {
+              const parentSessionId = launchConfig.parentSessionId || preferredParentSessionId(launchCatalog);
+              if (!parentSessionId || !launchCatalog.subagentsAvailable) {
+                setFormError(text.errLaunchSubagent);
+                setFormErrorField('launch');
+                return;
+              }
+              launchConfig.parentSessionId = parentSessionId;
+              launchConfig.workspaceId = 'auto';
+              launchConfig.permissionPreset = '';
+            }
+            setCreating(true);
+            setFormError('');
+            setFormErrorField('');
+            setNotice('');
+            try {
+              const payload = {
+                action: 'create',
+                requirement,
+                originalRequirement: typeof options.originalRequirement === 'string' && options.originalRequirement.trim()
+                  ? options.originalRequirement.trim()
+                  : requirement,
+                clarified: options.clarified === true,
+                start: form.start,
+                ...launchConfig,
+                ...(research ? { research } : {}),
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+              };
+              if (title) payload.title = title;
+              const data = await apiRequest('POST', payload);
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              setForm(previous => ({
+                ...previous,
+                title: '',
+                requirement: '',
+                start: settings.defaultStartNewSession === true,
+              }));
+              startTouchedRef.current = false;
+              launchTouchedRef.current = false;
+              setLaunchForm(cleanLaunchForm({
+                launchTarget: 'session',
+                workspaceId: launchCatalog.defaults.workspaceId,
+                agentPreset: launchCatalog.defaults.agentPreset,
+                permissionPreset: launchCatalog.defaults.permissionPreset,
+                parentSessionId: preferredParentSessionId(launchCatalog),
+              }));
+              setClarify(null);
+              setClarifyAnswer('');
+              setClarifyAnswers({});
+              setResearch(null);
+              setClarifyError('');
+              if (typeof data.sessionId === 'string' && data.sessionId) {
+                if (data.startError) setNotice(`${text.noticeStartFailed}${data.startError}`);
+                else showOpenResult(text.noticeCreatedStarted, data.sessionId);
+              } else if (data.startError) {
+                setNotice(`${text.noticeStartFailed}${data.startError}`);
+              } else {
+                setNotice(text.noticeCreatedNoStart);
+              }
+              void loadCards();
+              void reloadExistingSessions();
+            } catch (error) {
+              if (aliveRef.current) {
+                setFormError(errorMessage(error));
+                setFormErrorField('');
+              }
+            } finally {
+              if (aliveRef.current) setCreating(false);
+            }
+          };
+
+          /** 把题目列表标准化，兼容旧的纯字符串 questions 与新 questionItems（含 why/options/recommended）。 */
+          const normalizeClarifyItems = data => {
+            if (Array.isArray(data.questionItems) && data.questionItems.length > 0) {
+              return data.questionItems
+                .filter(item => item && typeof item.question === 'string')
+                .map((item, index) => ({
+                  id: typeof item.id === 'string' && item.id ? item.id : `q${index + 1}`,
+                  question: item.question,
+                  ...(typeof item.why === 'string' && item.why ? { why: item.why } : {}),
+                  ...(Array.isArray(item.options) && item.options.length > 0
+                    ? { options: item.options.filter(option => option && typeof option.label === 'string' && option.label).slice(0, 4) }
+                    : {}),
+                  ...(Number.isInteger(item.recommended) ? { recommended: item.recommended } : {}),
+                }));
+            }
+            return (Array.isArray(data.questions) ? data.questions : []).map((question, index) => ({
+              id: `q${index + 1}`,
+              question: String(question),
+            }));
+          };
+
+          const applyClarifyData = (data, { requirement, history }) => {
+            if (data.research && typeof data.research === 'object') setResearch(data.research);
+            const items = normalizeClarifyItems(data);
+            if (data.status === 'needs_clarification' && items.length > 0) {
+              setClarify({
+                stage: 'questions',
+                round: Number.isInteger(data.round) && data.round > 0 ? data.round : history.length + 1,
+                items,
+                questions: items.map(item => item.question),
+                history,
+              });
+              setClarifyAnswers({});
+              setClarifyAnswer('');
+              return;
+            }
+            setClarify({
+              stage: 'review',
+              refinedRequirement: typeof data.refinedRequirement === 'string' && data.refinedRequirement.trim()
+                ? data.refinedRequirement
+                : requirement,
+              summary: typeof data.summary === 'string' ? data.summary : '',
+              skipped: data.skipped === true,
+              note: typeof data.reason === 'string' ? data.reason : '',
+              history,
+            });
+            setClarifyAnswers({});
+            setClarifyAnswer('');
+          };
+
+          const submitCreate = async event => {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            if (creating || clarifyBusy || clarify) return;
+            const requirement = form.requirement.trim();
+            const title = form.title.trim();
+            if (!requirement) {
+              setFormError(text.errRequirementRequired);
+              setFormErrorField('requirement');
+              try {
+                requirementInputRef.current?.focus();
+              } catch {
+                // 忽略聚焦失败。
+              }
+              return;
+            }
+            if (title.length > 120) {
+              setFormError(text.errTitleTooLong);
+              setFormErrorField('title');
+              return;
+            }
+            setClarifyBusy(true);
+            setResearch(null);
+            setClarifyAnswers({});
+            setClarifyError('');
+            setFormError('');
+            setFormErrorField('');
+            setNotice('');
+            try {
+              const data = await apiRequest('POST', {
+                action: 'clarify',
+                requirement,
+                title,
+                history: [],
+                ...browserContext(ctx),
+              });
+              if (!aliveRef.current) return;
+              applyClarifyData(data, { requirement, history: [] });
+            } catch (error) {
+              if (aliveRef.current) {
+                setFormError(errorMessage(error));
+                setFormErrorField('');
+              }
+            } finally {
+              if (aliveRef.current) setClarifyBusy(false);
+            }
+          };
+
+          const submitClarifyAnswer = async ({ recommendedOnly = false, forceFinalize = false } = {}) => {
+            if (clarifyBusy || creating || !clarify || clarify.stage !== 'questions') return;
+            const items = Array.isArray(clarify.items) && clarify.items.length > 0
+              ? clarify.items
+              : normalizeClarifyItems({ questions: clarify.questions });
+            const answers = {};
+            let anyPerQuestion = false;
+            for (const item of items) {
+              let value = String(clarifyAnswers[item.id] ?? '').trim();
+              if (recommendedOnly && !value) {
+                const options = Array.isArray(item.options) ? item.options : [];
+                const recommendedIndex = Number.isInteger(item.recommended) && item.recommended >= 0 && item.recommended < options.length
+                  ? item.recommended
+                  : -1;
+                const label = recommendedIndex >= 0 && options[recommendedIndex] && typeof options[recommendedIndex].label === 'string'
+                  ? options[recommendedIndex].label.trim()
+                  : '';
+                if (label) value = label;
+              }
+              answers[item.id] = value;
+              if (value) anyPerQuestion = true;
+            }
+            const fallback = clarifyAnswer.trim();
+            let round = null;
+            if (anyPerQuestion) {
+              const unanswered = items.filter(item => !String(answers[item.id] || '').trim());
+              let note = '';
+              if (fallback) {
+                if (!recommendedOnly && unanswered.length === 1) answers[unanswered[0].id] = fallback.slice(0, 4000);
+                else note = fallback.slice(0, 4000);
+              }
+              if (!Object.values(answers).some(value => String(value).trim())) anyPerQuestion = false;
+              else {
+                round = {
+                  questions: items.map(item => ({ id: item.id, question: item.question })),
+                  answers,
+                  ...(note ? { note } : {}),
+                };
+              }
+            }
+            if (!anyPerQuestion && fallback) {
+              if (forceFinalize) {
+                round = {
+                  questions: items.map(item => ({ id: item.id, question: item.question })),
+                  answers: {},
+                  note: fallback.slice(0, 4000),
+                };
+              } else {
+                round = { questions: items.map(item => item.question), answer: fallback };
+              }
+            } else if (!anyPerQuestion && !forceFinalize) {
+              setClarifyError(text.clarifyErrAnswer);
+              return;
+            }
+            const history = round ? [...clarify.history, round] : [...clarify.history];
+            setClarifyBusy(true);
+            setClarifyError('');
+            try {
+              const data = await apiRequest('POST', {
+                action: 'clarify',
+                requirement: form.requirement.trim(),
+                title: form.title.trim(),
+                history,
+                ...(research ? { research } : {}),
+                ...(forceFinalize ? { forceFinalize: true } : {}),
+                ...browserContext(ctx),
+              });
+              if (!aliveRef.current) return;
+              applyClarifyData(data, { requirement: form.requirement.trim(), history });
+            } catch (error) {
+              if (aliveRef.current) setClarifyError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setClarifyBusy(false);
+            }
+          };
+
+          const cancelClarify = () => {
+            if (clarifyBusy || creating) return;
+            setClarify(null);
+            setClarifyAnswer('');
+            setClarifyAnswers({});
+            setClarifyError('');
+            setResearch(null);
+          };
+
+          const confirmClarify = async () => {
+            if (!clarify || clarify.stage !== 'review' || creating || clarifyBusy) return;
+            const refined = String(clarify.refinedRequirement ?? '').trim();
+            if (!refined) {
+              setClarifyError(text.clarifyErrRefined);
+              return;
+            }
+            setClarifyError('');
+            const original = form.requirement.trim();
+            const clarified = clarify.history.length > 0 || refined !== original;
+            await performCreate(refined, { originalRequirement: original, clarified });
+          };
+
+          const startTask = async card => {
+            if (busyCardId) return;
+            const context = browserContext(ctx);
+            const cardParentId = card.parentSessionId || preferredParentSessionId(launchCatalog);
+            if (card.launchTarget === 'subagent' && (!cardParentId || !launchCatalog.subagentsAvailable)) {
+              setNotice(text.errLaunchSubagent);
+              return;
+            }
+            setBusyCardId(card.id);
+            setNotice('');
+            setActionError('');
+            try {
+              const data = await apiRequest('POST', {
+                action: 'start',
+                id: card.id,
+                ...(card.launchTarget === 'subagent'
+                  ? { sessionId: cardParentId }
+                  : (context.sessionId ? { sessionId: context.sessionId } : {})),
+              });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              if (typeof data.sessionId === 'string' && data.sessionId) {
+                showOpenResult(text.noticeStarted, data.sessionId);
+              } else {
+                setNotice(`${text.noticeStartFailed}${data.startError || ''}`);
+              }
+              void loadCards();
+              void reloadExistingSessions();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          const toggleFeedback = card => {
+            if (feedbackCardId === card.id) {
+              setFeedbackCardId(null);
+              setFeedbackText('');
+              setFeedbackError('');
+              return;
+            }
+            setEditCardId(null);
+            setEditError('');
+            setEditErrorField('');
+            setConfirmDeleteId(null);
+            setConfirmPurgeId(null);
+            setConfirmOverrideId(null);
+            setFeedbackCardId(card.id);
+            setFeedbackText('');
+            setFeedbackError('');
+            setNotice('');
+          };
+
+          const submitFeedback = async card => {
+            if (busyCardId) return;
+            const feedback = feedbackText.trim();
+            if (!feedback) {
+              setFeedbackError(text.errFeedbackRequired);
+              return;
+            }
+            const context = browserContext(ctx);
+            const cardParentId = card.parentSessionId || preferredParentSessionId(launchCatalog);
+            if (card.launchTarget === 'subagent' && (!cardParentId || !launchCatalog.subagentsAvailable)) {
+              setFeedbackError(text.errLaunchSubagent);
+              return;
+            }
+            setBusyCardId(card.id);
+            setFeedbackError('');
+            setNotice('');
+            try {
+              const data = await apiRequest('POST', {
+                action: 'revise',
+                id: card.id,
+                feedback,
+                ...(card.launchTarget === 'subagent'
+                  ? { sessionId: cardParentId }
+                  : (context.sessionId ? { sessionId: context.sessionId } : {})),
+              });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              setFeedbackCardId(null);
+              setFeedbackText('');
+              if (typeof data.sessionId === 'string' && data.sessionId) {
+                showOpenResult(text.noticeReviseStarted, data.sessionId);
+              } else {
+                setNotice(`${text.noticeReviseFailed}${data.startError || ''}`);
+              }
+              void loadCards();
+              void reloadExistingSessions();
+            } catch (error) {
+              if (aliveRef.current) setFeedbackError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          /** 打开卡片的行内编辑表单，并关闭同一卡片上其他展开区域。 */
+          const openEdit = card => {
+            if (busyCardId) return;
+            setFeedbackCardId(null);
+            setFeedbackText('');
+            setFeedbackError('');
+            setConfirmDeleteId(null);
+            setConfirmPurgeId(null);
+            setConfirmOverrideId(null);
+            setEditCardId(card.id);
+            setEditForm({
+              title: typeof card.title === 'string' ? card.title : '',
+              requirement: typeof card.requirement === 'string' ? card.requirement : '',
+              priority: PRIORITY_VALUES.includes(card.priority) ? card.priority : 'normal',
+              dueDate: typeof card.dueDate === 'string' ? card.dueDate : '',
+              launchTarget: card.launchTarget === 'subagent' ? 'subagent' : 'session',
+              workspaceId: typeof card.workspaceId === 'string' && card.workspaceId ? card.workspaceId : 'auto',
+              agentPreset: typeof card.agentPreset === 'string' ? card.agentPreset : '',
+              permissionPreset: typeof card.permissionPreset === 'string' ? card.permissionPreset : '',
+              parentSessionId: typeof card.parentSessionId === 'string' && card.parentSessionId
+                ? card.parentSessionId
+                : preferredParentSessionId(launchCatalog),
+            });
+            setEditError('');
+            setEditErrorField('');
+            setNotice('');
+          };
+
+          const cancelEdit = () => {
+            if (busyCardId) return;
+            setEditCardId(null);
+            setEditError('');
+            setEditErrorField('');
+          };
+
+          const setEditField = (key, value) => {
+            setEditForm(previous => ({ ...previous, [key]: value }));
+            if (editError) setEditError('');
+            if (editErrorField) setEditErrorField('');
+          };
+
+          /** 保存标题、需求、优先级与截止日期；已完成卡片的需求字段保持只读。 */
+          const saveEdit = async card => {
+            if (busyCardId) return;
+            const title = editForm.title.trim();
+            const requirement = editForm.requirement.trim();
+            if (!requirement) {
+              setEditError(text.errEditRequirementRequired);
+              setEditErrorField('requirement');
+              return;
+            }
+            if (title.length > 120) {
+              setEditError(text.errEditTitleTooLong);
+              setEditErrorField('title');
+              return;
+            }
+            if (card.completed === true && requirement !== card.requirement) {
+              setEditError(text.errEditCompletedRequirement);
+              setEditErrorField('requirement');
+              return;
+            }
+            const priority = PRIORITY_VALUES.includes(editForm.priority) ? editForm.priority : 'normal';
+            const dueDate = editForm.dueDate.trim();
+            const editLaunch = cleanLaunchForm(editForm);
+            if (editLaunch.launchTarget === 'subagent') {
+              editLaunch.parentSessionId = editLaunch.parentSessionId || preferredParentSessionId(launchCatalog);
+              editLaunch.workspaceId = 'auto';
+              editLaunch.permissionPreset = '';
+            }
+            setBusyCardId(card.id);
+            setEditError('');
+            setEditErrorField('');
+            setNotice('');
+            try {
+              const data = await apiRequest('POST', {
+                action: 'update',
+                id: card.id,
+                title,
+                requirement,
+                priority,
+                dueDate,
+                ...editLaunch,
+              });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              setEditCardId(null);
+              setNotice(text.noticeUpdated);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) {
+                setEditError(errorMessage(error));
+                setEditErrorField('');
+              }
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          /** 归档或恢复卡片；归档后仍可用「已归档」筛选找回。 */
+          const toggleArchive = async card => {
+            if (busyCardId) return;
+            const archived = card.archived !== true;
+            setBusyCardId(card.id);
+            setNotice('');
+            setActionError('');
+            try {
+              const data = await apiRequest('POST', { action: 'archive', id: card.id, archived });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              if (editCardId === card.id) {
+                setEditCardId(null);
+                setEditError('');
+                setEditErrorField('');
+              }
+              if (feedbackCardId === card.id) {
+                setFeedbackCardId(null);
+                setFeedbackText('');
+                setFeedbackError('');
+              }
+              setConfirmDeleteId(null);
+              setConfirmPurgeId(null);
+              setConfirmOverrideId(null);
+              setNotice(archived ? text.noticeArchived : text.noticeUnarchived);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          const requestDelete = card => {
+            if (busyCardId) return;
+            setEditCardId(null);
+            setEditError('');
+            setEditErrorField('');
+            setFeedbackCardId(null);
+            setFeedbackText('');
+            setFeedbackError('');
+            setConfirmOverrideId(null);
+            setConfirmPurgeId(null);
+            setConfirmDeleteId(card.id);
+            setNotice('');
+          };
+
+          const cancelDelete = () => {
+            if (busyCardId) return;
+            const id = confirmDeleteId;
+            setConfirmDeleteId(null);
+            if (id) focusLater(moreButtonRefs.current[id]);
+          };
+
+          /** 二次确认后把卡片移入回收站（软删除），历史完整保留。 */
+          const deleteCard = async card => {
+            if (busyCardId) return;
+            setBusyCardId(card.id);
+            setNotice('');
+            setActionError('');
+            try {
+              const data = await apiRequest('POST', { action: 'delete', id: card.id });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              setConfirmDeleteId(null);
+              setConfirmPurgeId(null);
+              setConfirmOverrideId(null);
+              setEditCardId(null);
+              setEditError('');
+              setEditErrorField('');
+              setFeedbackCardId(null);
+              setFeedbackText('');
+              setFeedbackError('');
+              setCardExpanded(previous => {
+                if (!Object.prototype.hasOwnProperty.call(previous, card.id)) return previous;
+                const next = { ...previous };
+                delete next[card.id];
+                return next;
+              });
+              setNotice(text.noticeDeleted);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          const requestPurge = card => {
+            if (busyCardId) return;
+            setEditCardId(null);
+            setEditError('');
+            setEditErrorField('');
+            setFeedbackCardId(null);
+            setFeedbackText('');
+            setFeedbackError('');
+            setConfirmDeleteId(null);
+            setConfirmOverrideId(null);
+            setConfirmPurgeId(card.id);
+            setNotice('');
+          };
+
+          const cancelPurge = () => {
+            if (busyCardId) return;
+            const id = confirmPurgeId;
+            setConfirmPurgeId(null);
+            if (id) focusLater(moreButtonRefs.current[id]);
+          };
+
+          /** 从回收站恢复卡片，保留原完成/归档状态与历史。 */
+          const restoreDeletedCard = async card => {
+            if (busyCardId) return;
+            setBusyCardId(card.id);
+            setNotice('');
+            setActionError('');
+            try {
+              const data = await apiRequest('POST', { action: 'restoreDeleted', id: card.id });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              setConfirmPurgeId(null);
+              setNotice(text.noticeRestoredDeleted);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          /** 永久删除回收站中的卡片（不可恢复）。 */
+          const purgeCard = async card => {
+            if (busyCardId) return;
+            setBusyCardId(card.id);
+            setNotice('');
+            setActionError('');
+            try {
+              await apiRequest('POST', { action: 'purge', id: card.id });
+              if (!aliveRef.current) return;
+              setCards(previous => {
+                const next = previous.filter(item => item.id !== card.id);
+                cardsRef.current = next;
+                return next;
+              });
+              setCardExpanded(previous => {
+                if (!Object.prototype.hasOwnProperty.call(previous, card.id)) return previous;
+                const next = { ...previous };
+                delete next[card.id];
+                return next;
+              });
+              invalidateCardDetail(card.id);
+              setConfirmPurgeId(null);
+              setConfirmDeleteId(null);
+              setConfirmOverrideId(null);
+              if (editCardId === card.id) {
+                setEditCardId(null);
+                setEditError('');
+                setEditErrorField('');
+              }
+              if (feedbackCardId === card.id) {
+                setFeedbackCardId(null);
+                setFeedbackText('');
+                setFeedbackError('');
+              }
+              setNotice(text.noticePurged);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          /** 模型未验收时，复选框不直接提交，先在卡片内展开就地确认。 */
+          const requestOverride = card => {
+            if (busyCardId) return;
+            setEditCardId(null);
+            setEditError('');
+            setEditErrorField('');
+            setFeedbackCardId(null);
+            setFeedbackText('');
+            setFeedbackError('');
+            setConfirmDeleteId(null);
+            setConfirmPurgeId(null);
+            setConfirmOverrideId(card.id);
+            setActionError('');
+            setNotice('');
+          };
+
+          const cancelOverride = () => {
+            if (busyCardId) return;
+            const id = confirmOverrideId;
+            setConfirmOverrideId(null);
+            if (id) focusLater(checkboxRefs.current[id]);
+          };
+
+          /** 人工终审勾选：模型已验收时直接确认；未验收时需就地二次确认后按人工覆写留痕。 */
+          const approveCard = async (card, { confirmedOverride = false } = {}) => {
+            if (busyCardId) return;
+            if (card.machineVerified !== true && !confirmedOverride) {
+              requestOverride(card);
+              return;
+            }
+            setBusyCardId(card.id);
+            setActionError('');
+            try {
+              const data = await apiRequest('POST', { action: 'approve', id: card.id });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              setConfirmOverrideId(null);
+              const overridden = data.card
+                ? (data.card.overridden === true || (data.card.completed === true && data.card.machineVerified !== true))
+                : card.machineVerified !== true;
+              setNotice(overridden ? text.noticeOverridden : text.noticeApproved);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          /** 取消人工确认（不启动返工）；保留机器验收结果，之后可重新勾选。 */
+          const unapproveCard = async card => {
+            if (busyCardId) return;
+            setBusyCardId(card.id);
+            setActionError('');
+            try {
+              const data = await apiRequest('POST', { action: 'unapprove', id: card.id });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              setConfirmOverrideId(null);
+              setNotice(text.noticeUnapproved);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          const resetCardFilters = () => {
+            setStatusFilter('all');
+            setCardQuery('');
+            setSortBy('updated');
+          };
+
+          const setLaunchField = (key, value) => {
+            launchTouchedRef.current = true;
+            setLaunchForm(previous => {
+              const next = { ...previous, [key]: value };
+              if (key === 'launchTarget' && value === 'subagent') {
+                next.workspaceId = 'auto';
+                next.permissionPreset = '';
+                next.parentSessionId = next.parentSessionId || preferredParentSessionId(launchCatalog);
+              }
+              return next;
+            });
+            if (formError) setFormError('');
+            if (formErrorField) setFormErrorField('');
+          };
+
+          const setEditLaunchField = (key, value) => {
+            setEditForm(previous => {
+              const next = { ...previous, [key]: value };
+              if (key === 'launchTarget' && value === 'subagent') {
+                next.workspaceId = 'auto';
+                next.permissionPreset = '';
+                next.parentSessionId = next.parentSessionId || preferredParentSessionId(launchCatalog);
+              }
+              return next;
+            });
+            if (editError) setEditError('');
+            if (editErrorField) setEditErrorField('');
+          };
+
+          const renderLaunchFields = ({ value, onChange, idPrefix, showHeading = false }) => {
+            const config = cleanLaunchForm(value);
+            const isSubagent = config.launchTarget === 'subagent';
+            const canUseSubagent = launchCatalog.subagentsAvailable && launchCatalog.parentSessions.length > 0;
+            const parentSessionId = config.parentSessionId || preferredParentSessionId(launchCatalog);
+            const selectedParent = launchCatalog.parentSessions.find(session => session.sessionId === parentSessionId);
+            const defaultAgentId = (launchCatalog.agentPresets.find(preset => preset.isDefault) || {}).id || '';
+            const defaultAgent = agentPresetLabel(launchCatalog, defaultAgentId, lang);
+            const defaultPermission = permissionPresetLabel(launchCatalog, launchCatalog.permissionDefaultPreset, lang);
+            const withCurrent = (label, current) => (current ? `${label} · ${current}` : label);
+            const agentOptions = [
+              h('option', { key: 'default', value: '' }, withCurrent(text.launchModeDefault, defaultAgent)),
+              ...launchCatalog.agentPresets.map(preset => h('option', { key: preset.id, value: preset.id }, agentPresetLabel(launchCatalog, preset.id, lang))),
+            ];
+            if (config.agentPreset && !launchCatalog.agentPresets.some(preset => preset.id === config.agentPreset)) {
+              agentOptions.push(h('option', { key: `missing-${config.agentPreset}`, value: config.agentPreset },
+                withCurrent(fillTemplate(text.launchModeUnknown, { id: config.agentPreset }), text.launchPresetUnavailable)));
+            }
+            const permissionOptions = [
+              h('option', { key: 'default', value: '' }, withCurrent(text.launchPermissionDefault, defaultPermission)),
+              ...launchCatalog.permissionPresets.map(option =>
+                h('option', { key: option.value, value: option.value }, permissionPresetLabel(launchCatalog, option.value, lang))),
+            ];
+            if (config.permissionPreset && !launchCatalog.permissionPresets.some(option => option.value === config.permissionPreset)) {
+              permissionOptions.push(h('option', { key: `missing-${config.permissionPreset}`, value: config.permissionPreset },
+                withCurrent(fillTemplate(text.launchPermissionUnknown, { id: config.permissionPreset }), text.launchPresetUnavailable)));
+            }
+            const currentWorkspaceTitle = workspaceLabel(launchCatalog, launchCatalog.current?.workspaceId, lang);
+            const workspaceOptions = [
+              h('option', { key: 'auto', value: 'auto' }, withCurrent(text.launchWorkspaceAuto, currentWorkspaceTitle)),
+              h('option', { key: 'none', value: 'none' }, text.launchWorkspaceNone),
+              ...launchCatalog.workspaces.map(workspace =>
+                h('option', { key: workspace.id, value: workspace.id }, workspace.title)),
+            ];
+            if (config.workspaceId !== 'auto' && config.workspaceId !== 'none'
+              && !launchCatalog.workspaces.some(workspace => workspace.id === config.workspaceId)) {
+              workspaceOptions.push(h('option', { key: `missing-${config.workspaceId}`, value: config.workspaceId },
+                withCurrent(fillTemplate(text.launchWorkspaceUnknown, { id: config.workspaceId }), text.launchPresetUnavailable)));
+            }
+            const selectedAgent = launchCatalog.agentPresets.find(preset => preset.id === config.agentPreset);
+            const selectedPermission = launchCatalog.permissionPresets.find(option => option.value === config.permissionPreset);
+            const currentPermission = selectedParent?.permissionPreset
+              || (parentSessionId === launchCatalog.current?.sessionId ? launchCatalog.current?.permissionPreset : '')
+              || '';
+            const inheritPermission = currentPermission === 'danger-full-access'
+              ? text.launchSubagentPermissionFull
+              : currentPermission
+                ? fillTemplate(text.launchSubagentPermissionLimited, {
+                    permission: permissionPresetLabel(launchCatalog, currentPermission, lang),
+                  })
+                : text.launchSubagentNoSession;
+            const fields = [
+              h('div', { key: 'target', className: 'tc-field tc-launch-field' },
+                h('label', { className: 'tc-label', htmlFor: `${idPrefix}-launch-target` }, text.launchTargetLabel),
+                wrappedSelect({
+                  id: `${idPrefix}-launch-target`,
+                  className: 'tc-input tc-settings-select',
+                  value: config.launchTarget,
+                  onChange: event => onChange('launchTarget', event.target.value),
+                },
+                  h('option', { value: 'session' }, text.launchTargetSession),
+                  h('option', { value: 'subagent', disabled: !canUseSubagent }, text.launchTargetSubagent))),
+            ];
+            if (isSubagent) {
+              const parentOptions = [];
+              if (!parentSessionId) parentOptions.push(h('option', { key: 'empty', value: '' }, text.launchParentEmpty));
+              for (const session of launchCatalog.parentSessions) {
+                parentOptions.push(h('option', { key: session.sessionId, value: session.sessionId },
+                  session.running ? `${session.title} · ${text.existingRunning}` : session.title));
+              }
+              if (parentSessionId && !launchCatalog.parentSessions.some(session => session.sessionId === parentSessionId)) {
+                parentOptions.push(h('option', { key: `missing-${parentSessionId}`, value: parentSessionId }, parentSessionId));
+              }
+              fields.push(h('div', { key: 'parent', className: 'tc-field tc-launch-field' },
+                h('label', { className: 'tc-label', htmlFor: `${idPrefix}-launch-parent` }, text.launchParentLabel),
+                wrappedSelect({
+                  id: `${idPrefix}-launch-parent`,
+                  className: 'tc-input tc-settings-select',
+                  value: parentSessionId,
+                  onChange: event => onChange('parentSessionId', event.target.value),
+                }, parentOptions)));
+            }
+            if (!isSubagent) {
+              fields.push(h('div', { key: 'workspace', className: 'tc-field tc-launch-field' },
+                h('label', { className: 'tc-label', htmlFor: `${idPrefix}-launch-workspace` }, text.launchWorkspaceLabel),
+                wrappedSelect({
+                  id: `${idPrefix}-launch-workspace`,
+                  className: 'tc-input tc-settings-select',
+                  value: config.workspaceId,
+                  onChange: event => onChange('workspaceId', event.target.value),
+                }, workspaceOptions)));
+            }
+            fields.push(h('div', { key: 'mode', className: 'tc-field tc-launch-field' },
+              h('label', { className: 'tc-label', htmlFor: `${idPrefix}-launch-mode` }, text.launchModeLabel),
+              wrappedSelect({
+                id: `${idPrefix}-launch-mode`,
+                className: 'tc-input tc-settings-select',
+                value: config.agentPreset,
+                onChange: event => onChange('agentPreset', event.target.value),
+              }, agentOptions)));
+            if (!isSubagent) {
+              fields.push(h('div', { key: 'permission', className: 'tc-field tc-launch-field' },
+                h('label', { className: 'tc-label', htmlFor: `${idPrefix}-launch-permission` }, text.launchPermissionLabel),
+                wrappedSelect({
+                  id: `${idPrefix}-launch-permission`,
+                  className: 'tc-input tc-settings-select',
+                  value: config.permissionPreset,
+                  onChange: event => onChange('permissionPreset', event.target.value),
+                }, permissionOptions)));
+            }
+            const notes = [];
+            if (isSubagent) {
+              notes.push(h('p', { key: 'inherit', className: 'tc-launch-note' },
+                `${text.launchInheritWorkspace} · ${inheritPermission}`));
+              notes.push(h('p', { key: 'mode-note', className: 'tc-launch-note' },
+                selectedAgent?.description ? `${text.launchSubagentModeNote} ${selectedAgent.description}` : text.launchSubagentModeNote));
+              if (!canUseSubagent) {
+                notes.push(h('p', { key: 'unavailable', className: 'tc-launch-warn' },
+                  launchCatalog.subagentsAvailable ? text.launchSubagentNeedsSession : text.launchSubagentUnavailable));
+              }
+            } else {
+              const descriptions = [selectedAgent?.description, selectedPermission?.description].filter(Boolean);
+              if (descriptions.length > 0) notes.push(h('p', { key: 'desc', className: 'tc-launch-note' }, descriptions.join(' · ')));
+            }
+            if (launchError) notes.push(h('p', { key: 'error', className: 'tc-inline-error', role: 'alert' }, launchError));
+            return h('div', { className: `tc-launch${showHeading ? ' tc-launch-compose' : ''}` },
+              showHeading
+                ? h('div', { className: 'tc-launch-head' },
+                    h('span', { className: 'tc-launch-title' }, text.launchSectionTitle),
+                    h('span', { className: 'tc-launch-hint' }, launchLoading ? text.launchLoading : text.launchSectionHint))
+                : null,
+              h('div', { className: `tc-launch-grid${isSubagent ? ' tc-launch-grid-subagent' : ''}` }, fields),
+              ...notes);
+          };
+
+          const describeCardLaunch = card => {
+            const config = cleanLaunchForm(card);
+            const mode = agentPresetLabel(launchCatalog, config.agentPreset, lang) || text.settingFollowDefault;
+            const parts = [];
+            if (config.launchTarget === 'subagent') {
+              const parent = launchCatalog.parentSessions.find(session => session.sessionId === config.parentSessionId);
+              parts.push(text.launchTargetSubagentBadge, `${text.launchModeLabel} ${mode}`, text.launchInheritPermission);
+              if (parent) parts.push(`${text.launchParentLabel} ${parent.title}`);
+            } else {
+              const permission = permissionPresetLabel(launchCatalog, config.permissionPreset, lang) || text.settingFollowDefault;
+              const workspace = config.workspaceId === 'auto'
+                ? text.launchWorkspaceAuto
+                : config.workspaceId === 'none'
+                  ? text.launchWorkspaceNone
+                  : (workspaceLabel(launchCatalog, config.workspaceId, lang) || fillTemplate(text.launchWorkspaceUnknown, { id: config.workspaceId }));
+              parts.push(text.launchTargetSession, `${text.launchModeLabel} ${mode}`, `${text.launchPermissionLabel} ${permission}`, `${text.launchWorkspaceLabel} ${workspace}`);
+            }
+            return h('div', { className: 'tc-card-launch' },
+              h('span', { className: 'tc-card-launch-label' }, text.launchConfigSummaryPrefix),
+              h('span', { className: 'tc-card-launch-value', title: parts.join(' · ') }, parts.join(' · ')));
+          };
+
+          function renderEmptyState() {
+            return h('div', { className: 'tc-empty' },
+              h('p', { className: 'tc-empty-title' }, text.emptyTitle),
+              h('p', { className: 'tc-empty-body' }, text.emptyBody),
+              h('ul', { className: 'tc-empty-steps' },
+                h('li', null, text.emptyStep1),
+                h('li', null, text.emptyStep2),
+                h('li', null, text.emptyStep3)));
+          }
+
+          /** 功课单可折叠块：来源与参考设计用真实外链，所有内容均来自服务端已校验字段。 */
+          function renderResearchBlock(research, open = false) {
+            if (!research || typeof research !== 'object') return null;
+            const dossier = research.dossier && typeof research.dossier === 'object' ? research.dossier : {};
+            const statusLabel = research.status === 'ok'
+              ? text.researchStatusOk
+              : research.status === 'error' ? text.researchStatusError : text.researchStatusSkipped;
+            const openByDefault = open === true || research.status === 'skipped' || research.status === 'error';
+            const list = (items, heading) => (Array.isArray(items) && items.length > 0
+              ? h('div', { className: 'tc-research-section' },
+                  h('span', { className: 'tc-label' }, heading),
+                  h('ul', { className: 'tc-research-list' }, items.map((item, index) => h('li', { key: index }, String(item)))))
+              : null);
+            const sources = Array.isArray(research.sources) ? research.sources : [];
+            const references = Array.isArray(dossier.referenceDesigns) ? dossier.referenceDesigns : [];
+            const linkFor = (url, label) => (/^https?:\/\//i.test(String(url || ''))
+              ? h('a', { href: url, target: '_blank', rel: 'noreferrer noopener', className: 'tc-source-link' }, label || url)
+              : null);
+            return h('details', { className: 'tc-research', open: openByDefault ? true : undefined },
+              h('summary', null, `${text.researchHeading} · ${statusLabel}`),
+              research.reason ? h('p', { className: 'tc-inline-note' }, research.reason) : null,
+              dossier.deliverable
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchDeliverable),
+                    h('p', { className: 'tc-research-text' }, dossier.deliverable))
+                : null,
+              dossier.howToRun
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchHowToRun),
+                    h('p', { className: 'tc-research-text' }, dossier.howToRun))
+                : null,
+              list(dossier.howItIsDone, text.researchHow),
+              list(dossier.acceptance, text.researchAcceptance),
+              list(dossier.openQuestions, text.researchOpenQuestions),
+              references.length > 0
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchRefs),
+                    h('ul', { className: 'tc-research-list' }, references.map((item, index) => h('li', { key: index },
+                      `${item.what} `,
+                      linkFor(item.sourceUrl, item.sourceUrl)))))
+                : null,
+              sources.length > 0
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchSources),
+                    h('ul', { className: 'tc-research-list' }, sources.map((source, index) => h('li', { key: source.url || index },
+                      linkFor(source.url, source.title || source.url)))))
+                : null);
+          }
+
+          function renderCard(card) {
+            // 列表摘要只驱动卡片头部、状态与筛选/搜索；展开区全部内容来自 detailCache 的完整详情。
+            const completed = card.completed === true;
+            const machineVerified = card.machineVerified === true;
+            const deleted = typeof card.deletedAt === 'number';
+            const pendingApproval = !deleted && !completed && machineVerified;
+            const overridden = !deleted && completed && !machineVerified;
+            const archived = !deleted && card.archived === true;
+            const sessionList = Array.isArray(card.sessions) ? card.sessions : [];
+            const reworkCount = Number(card.rejectedCount) || 0;
+            const notStarted = !completed && !pendingApproval && !deleted && reworkCount === 0 && sessionList.length === 0;
+            const statusKey = deleted
+              ? 'statusDeleted'
+              : (completed ? 'statusDone' : (pendingApproval ? 'statusPendingConfirm' : (reworkCount > 0 ? 'statusRework' : (notStarted ? 'statusNotStarted' : 'statusDoing'))));
+            const statusClass = deleted
+              ? 'tc-pill-trash'
+              : (completed ? 'tc-pill-done' : (pendingApproval ? 'tc-pill-pending' : (reworkCount > 0 ? 'tc-pill-rework' : 'tc-pill-doing')));
+            const busy = busyCardId === card.id;
+            const editing = editCardId === card.id;
+            const feedbackOpen = feedbackCardId === card.id;
+            const confirmDelete = confirmDeleteId === card.id && !deleted;
+            const confirmPurge = confirmPurgeId === card.id && deleted;
+            const confirmOverride = confirmOverrideId === card.id && !machineVerified && !completed && !archived && !deleted;
+            const expanded = Object.prototype.hasOwnProperty.call(cardExpanded, card.id)
+              ? cardExpanded[card.id] === true
+              : pendingApproval;
+            const forceDetail = expanded || editing || confirmOverride || feedbackOpen || confirmDelete || confirmPurge;
+            const menuOpen = cardMenuId === card.id;
+            const created = formatTime(card.createdAt, lang);
+            const priority = PRIORITY_VALUES.includes(card.priority) ? card.priority : 'normal';
+            const priorityText = priority === 'high' ? text.priorityHigh : (priority === 'low' ? text.priorityLow : text.priorityNormal);
+            const dueDate = typeof card.dueDate === 'string' ? card.dueDate : '';
+            const overdue = dueDate.length > 0 && !completed && !archived && !deleted && dueDate < localDateKey();
+            const summaryRevision = Number.isInteger(card.revision) && card.revision >= 1 ? card.revision : 1;
+            const cachedDetail = detailCache[`${card.id}:${summaryRevision}`] || null;
+            const detailCard = cachedDetail && cachedDetail.status === 'ready'
+              && cachedDetail.card && typeof cachedDetail.card === 'object'
+              ? cachedDetail.card
+              : null;
+            const titleShown = editing && editForm.title.trim() ? editForm.title.trim() : card.title;
+            const canToggleApproval = !archived && !deleted && !busy;
+            const checkboxHint = deleted
+              ? text.deletedCheckboxHint
+              : completed
+                ? text.unapproveHint
+                : archived ? text.archivedCheckboxHint : pendingApproval ? text.approveHint : text.awaitMachineHint;
+            const withTitle = label => `${label}：${card.title}`;
+
+            const handleMenuEscape = event => {
+              if (!event || event.key !== 'Escape') return;
+              event.preventDefault();
+              event.stopPropagation();
+              setCardMenuId(null);
+              focusLater(moreButtonRefs.current[card.id]);
+            };
+
+            const header = h('div', { className: 'tc-card-head' },
+              h('input', {
+                type: 'checkbox',
+                className: `tc-checkbox${canToggleApproval ? ' tc-checkbox-action' : ''}`,
+                checked: completed && !deleted,
+                readOnly: !canToggleApproval,
+                disabled: !canToggleApproval,
+                ref: bindControlRef(checkboxRefs, card.id),
+                'aria-label': withTitle(checkboxHint),
+                title: withTitle(checkboxHint),
+                onChange: () => {
+                  if (completed) void unapproveCard(card);
+                  else void approveCard(card);
+                },
+              }),
+              h('div', { className: 'tc-card-main' },
+                h('h2', { className: 'tc-card-title' }, titleShown),
+                h('div', { className: 'tc-card-meta' },
+                  created ? h('span', null, `${text.createdAtLabel} ${created}`) : null,
+                  overridden ? h('span', { className: 'tc-meta-override' }, text.overriddenBadge) : null,
+                  priority !== 'normal' ? h('span', { className: `tc-meta-priority-${priority}` }, priorityText) : null,
+                  dueDate.length > 0
+                    ? h('span', { className: `tc-meta-due${overdue ? ' tc-meta-due-overdue' : ''}` },
+                        `${fillTemplate(text.dueDateMeta, { date: dueDate })}${overdue ? ` · ${text.overdueLabel}` : ''}`)
+                    : null,
+                  reworkCount > 0 ? h('span', null, `${text.reworkCountLabel} ${reworkCount}`) : null,
+                  archived ? h('span', null, text.archivedBadge) : null),
+                h('p', { className: 'tc-card-summary-requirement' }, card.requirement)),
+              h('div', { className: 'tc-card-tools' },
+                h('span', { className: `tc-pill ${statusClass}` }, text[statusKey]),
+                h('button', {
+                  type: 'button',
+                  className: 'tc-btn tc-btn-ghost tc-more-btn',
+                  'aria-label': withTitle(text.moreActions),
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': menuOpen ? 'true' : 'false',
+                  ref: bindControlRef(moreButtonRefs, card.id),
+                  disabled: busy,
+                  onClick: () => setCardMenuId(menuOpen ? null : card.id),
+                  onKeyDown: event => { if (menuOpen) handleMenuEscape(event); },
+                }, '⋯')));
+
+            const menu = menuOpen ? h('div', {
+              className: 'tc-more-menu',
+              role: 'menu',
+              'aria-label': withTitle(text.moreActions),
+              onKeyDown: handleMenuEscape,
+            },
+              !deleted && !editing ? h('button', {
+                type: 'button', role: 'menuitem', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                'aria-label': withTitle(text.editCard),
+                onClick: () => { setCardMenuId(null); openEdit(card); },
+              }, text.editCard) : null,
+              !deleted ? h('button', {
+                type: 'button', role: 'menuitem', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                'aria-label': withTitle(archived ? text.unarchiveCard : text.archiveCard),
+                onClick: () => { setCardMenuId(null); void toggleArchive(card); },
+              }, archived ? text.unarchiveCard : text.archiveCard) : null,
+              !deleted ? h('button', {
+                type: 'button', role: 'menuitem', className: 'tc-btn tc-btn-danger', disabled: busy,
+                'aria-label': withTitle(text.deleteCard),
+                onClick: () => {
+                  setCardMenuId(null);
+                  setCardExpanded(previous => ({ ...previous, [card.id]: true }));
+                  requestDelete(card);
+                },
+              }, text.deleteCard) : null,
+              deleted ? h('button', {
+                type: 'button', role: 'menuitem', className: 'tc-btn tc-btn-primary', disabled: busy,
+                'aria-label': withTitle(text.restoreCard),
+                onClick: () => { setCardMenuId(null); void restoreDeletedCard(card); },
+              }, text.restoreCard) : null,
+              deleted ? h('button', {
+                type: 'button', role: 'menuitem', className: 'tc-btn tc-btn-danger', disabled: busy,
+                'aria-label': withTitle(text.purgeCard),
+                onClick: () => {
+                  setCardMenuId(null);
+                  setCardExpanded(previous => ({ ...previous, [card.id]: true }));
+                  requestPurge(card);
+                },
+              }, text.purgeCard) : null
+            ) : null;
+
+            if (editing) {
+              return h('article', {
+                key: card.id,
+                className: 'tc-card tc-card-editing',
+                'aria-label': card.title,
+                'aria-busy': busy ? 'true' : undefined,
+              },
+                header,
+                menu,
+                h('form', {
+                  className: 'tc-card-edit',
+                  noValidate: true,
+                  'aria-describedby': editError ? 'tc-edit-error' : undefined,
+                  onSubmit: event => {
+                    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+                    void saveEdit(card);
+                  },
+                },
+                  h('div', { className: 'tc-edit-grid' },
+                    h('div', { className: 'tc-field tc-edit-title-field' },
+                      h('label', { className: 'tc-label', htmlFor: `tc-edit-title-${card.id}` }, text.titleLabel),
+                      h('input', {
+                        id: `tc-edit-title-${card.id}`,
+                        className: 'tc-input',
+                        type: 'text',
+                        value: editForm.title,
+                        maxLength: 120,
+                        placeholder: text.titlePlaceholder,
+                        disabled: busy,
+                        'aria-invalid': editErrorField === 'title' ? 'true' : undefined,
+                        autoFocus: true,
+                        onChange: event => setEditField('title', event.target.value),
+                      })),
+                    h('div', { className: 'tc-field' },
+                      h('label', { className: 'tc-label', htmlFor: `tc-edit-priority-${card.id}` }, text.priorityLabel),
+                      wrappedSelect({
+                        id: `tc-edit-priority-${card.id}`,
+                        className: 'tc-input tc-settings-select',
+                        value: editForm.priority,
+                        disabled: busy,
+                        onChange: event => setEditField('priority', event.target.value),
+                      },
+                        h('option', { value: 'high' }, text.priorityHigh),
+                        h('option', { value: 'normal' }, text.priorityNormal),
+                        h('option', { value: 'low' }, text.priorityLow))),
+                    h('div', { className: 'tc-field' },
+                      h('label', { className: 'tc-label', htmlFor: `tc-edit-due-${card.id}` }, text.dueDateEditLabel),
+                      h('input', {
+                        id: `tc-edit-due-${card.id}`,
+                        className: 'tc-input',
+                        type: 'text',
+                        value: editForm.dueDate,
+                        placeholder: 'YYYY-MM-DD',
+                        disabled: busy,
+                        'aria-invalid': editErrorField === 'dueDate' ? 'true' : undefined,
+                        onChange: event => setEditField('dueDate', event.target.value),
+                      }))),
+                  h('div', { className: 'tc-field' },
+                    h('label', { className: 'tc-label', htmlFor: `tc-edit-requirement-${card.id}` }, text.editRequirementLabel),
+                    h('textarea', {
+                      id: `tc-edit-requirement-${card.id}`,
+                      className: 'tc-textarea',
+                      rows: 4,
+                      value: editForm.requirement,
+                      disabled: busy || completed,
+                      'aria-invalid': editErrorField === 'requirement' ? 'true' : undefined,
+                      onChange: event => setEditField('requirement', event.target.value),
+                    }),
+                    completed ? h('p', { className: 'tc-setting-hint' }, text.editRequirementCompletedHint) : null),
+                  renderLaunchFields({ value: editForm, onChange: setEditLaunchField, idPrefix: 'tc-edit', showHeading: true }),
+                  editError ? h('div', { id: 'tc-edit-error', className: 'tc-inline-error', role: 'alert' }, editError) : null,
+                  h('div', { className: 'tc-feedback-actions' },
+                    h('button', {
+                      type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                      'aria-label': withTitle(text.cancel), onClick: cancelEdit,
+                    }, text.cancel),
+                    h('button', {
+                      type: 'submit', className: 'tc-btn tc-btn-primary', disabled: busy,
+                      'aria-busy': busy ? 'true' : undefined,
+                      'aria-label': withTitle(busy ? text.savingEdit : text.saveEdit),
+                    }, busy ? text.savingEdit : text.saveEdit))));
+            }
+
+            let detailBody = null;
+            if (forceDetail && !editing) {
+              // 摘要先行：先渲染列表摘要里已有的字段；重字段等 detail 到达后补齐，不在整卡上换 loading。
+              const view = detailCard || card;
+              const heavyReady = Boolean(detailCard);
+              const detailCompleted = view.completed === true;
+              const detailDeleted = typeof view.deletedAt === 'number';
+              const detailArchived = !detailDeleted && view.archived === true;
+              const detailSessions = Array.isArray(view.sessions) ? view.sessions : [];
+              const detailHistory = Array.isArray(view.history) ? view.history : [];
+              const detailAuto = view.autoCheck && typeof view.autoCheck === 'object' ? view.autoCheck : null;
+              const detailPending = !detailDeleted && !detailCompleted && view.machineVerified === true;
+              const detailOverridden = !detailDeleted && detailCompleted && view.machineVerified !== true;
+              const historyKindLabel = kind => text[HISTORY_KIND_KEYS[kind]] || String(kind);
+              const historyActorLabel = by => text[HISTORY_ACTOR_KEYS[by]] || String(by);
+              let detailAutoCallout = null;
+              if (!detailCompleted && detailAuto) {
+                  if (detailAuto.status === 'evaluating') detailAutoCallout = { tone: 'info', label: text.perceiveLabel, body: text.perceiveEvaluating };
+                  else if (detailAuto.status === 'waiting') detailAutoCallout = { tone: 'info', label: text.perceiveLabel, body: detailAuto.reason || text.perceiveWaiting };
+                  else if (detailAuto.status === 'skipped') detailAutoCallout = { tone: 'info', label: text.perceiveLabel, body: detailAuto.reason || text.perceiveSkipped };
+                  else if (detailAuto.status === 'error') detailAutoCallout = { tone: 'error', label: text.perceiveLabel, body: `${text.perceiveError}${detailAuto.reason || ''}` };
+                  else if (detailAuto.status === 'incomplete') detailAutoCallout = { tone: 'warn', label: text.perceiveResultLabel, body: `${text.perceiveIncomplete}${detailAuto.reason || ''}` };
+                  else if (detailAuto.status === 'uncertain') detailAutoCallout = { tone: 'warn', label: text.perceiveResultLabel, body: `${text.perceiveUncertain}${detailAuto.reason || ''}` };
+                }
+                const detailAutoDissent = detailCompleted && detailAuto && (detailAuto.status === 'incomplete' || detailAuto.status === 'uncertain');
+                const detailPendingSummary = detailPending ? (view.completionSummary || detailAuto?.summary || '') : '';
+                const detailPendingReason = detailPending && detailAuto?.status === 'complete' ? (detailAuto.reason || '') : '';
+                const detailPendingModel = detailPending && detailAuto?.status === 'complete' ? (detailAuto.model || '') : '';
+                const detailPendingLines = [];
+                if (detailPendingSummary) detailPendingLines.push(detailPendingSummary);
+                if (detailPendingReason) detailPendingLines.push(`${text.judgeReasonLabel}：${detailPendingReason}`);
+                if (detailPendingModel) detailPendingLines.push(`${text.judgeModelLabel}：${detailPendingModel}`);
+                if (detailPending) detailPendingLines.push(text.machineVerifiedPending);
+                const detailPendingBody = detailPendingLines.join('\n');
+                const detailShowLiveNote = !detailCompleted && !detailDeleted
+                  && view.observation?.phase === 'running'
+                  && (!detailAuto || !['evaluating', 'waiting'].includes(detailAuto.status));
+                const detailSummaryLabel = view.completionSource === 'auto_judge' ? text.autoJudgeSummaryLabel : text.agentSummaryLabel;
+                const detailSummaryText = detailCompleted ? (view.completionSummary || detailAuto?.summary || '') : '';
+                const feedbackId = `tc-feedback-${card.id}`;
+
+                const checkboxRow = confirmOverride && !detailDeleted && !detailCompleted && !detailArchived
+                  ? h('div', { className: 'tc-callout tc-callout-pending' },
+                      h('div', { role: 'alert' },
+                        h('span', { className: 'tc-callout-label' }, text.overrideConfirmLabel),
+                        text.overrideConfirmPrompt),
+                      h('div', { className: 'tc-feedback-actions tc-override-confirm-actions' },
+                        h('button', {
+                          type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                          'aria-label': withTitle(text.cancel), onClick: cancelOverride,
+                        }, text.cancel),
+                        h('button', {
+                          type: 'button', className: 'tc-btn tc-btn-primary', disabled: busy,
+                          'aria-busy': busy ? 'true' : undefined,
+                          ref: bindControlRef(confirmOverrideButtonRefs, card.id),
+                          'aria-label': withTitle(busy ? text.confirmingOverride : text.confirmOverride),
+                          onClick: () => { void approveCard(card, { confirmedOverride: true }); },
+                        }, busy ? text.confirmingOverride : text.confirmOverride)))
+                  : null;
+
+                const feedbackBlock = feedbackOpen && !detailDeleted && !detailArchived
+                  ? h('div', { className: 'tc-feedback' },
+                      h('label', { className: 'tc-label', htmlFor: feedbackId }, detailCompleted ? text.feedbackPromptCompleted : text.feedbackPromptIncomplete),
+                      h('textarea', {
+                        id: feedbackId, ref: feedbackInputRef, className: 'tc-textarea', rows: 3, value: feedbackText,
+                        placeholder: text.feedbackPlaceholder, disabled: busy,
+                        'aria-invalid': feedbackError ? 'true' : undefined,
+                        'aria-describedby': feedbackError ? `tc-feedback-error-${card.id}` : undefined,
+                        onChange: event => { setFeedbackText(event.target.value); if (feedbackError) setFeedbackError(''); },
+                      }),
+                      feedbackError ? h('div', { id: `tc-feedback-error-${card.id}`, className: 'tc-inline-error', role: 'alert' }, feedbackError) : null,
+                      h('div', { className: 'tc-feedback-actions' },
+                        h('button', {
+                          type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                          'aria-label': withTitle(text.cancel), onClick: () => toggleFeedback(card),
+                        }, text.cancel),
+                        h('button', {
+                          type: 'button', className: 'tc-btn tc-btn-primary', disabled: busy,
+                          'aria-busy': busy ? 'true' : undefined,
+                          'aria-label': withTitle(busy ? text.submitting : text.submitFeedback),
+                          onClick: () => { void submitFeedback(card); },
+                        }, busy ? text.submitting : text.submitFeedback)))
+                  : null;
+
+                const actions = detailDeleted ? null : h('div', { className: 'tc-card-actions' },
+                  (!detailArchived && !detailCompleted && detailSessions.length === 0)
+                    ? h('button', {
+                        type: 'button', className: 'tc-btn tc-btn-primary', disabled: busy,
+                        'aria-busy': busy ? 'true' : undefined,
+                        'aria-label': withTitle(busy ? text.starting : text.startTask),
+                        onClick: () => { void startTask(card); },
+                      }, busy ? text.starting : text.startTask)
+                    : null,
+                  !detailArchived ? h('button', {
+                    type: 'button', className: 'tc-btn tc-btn-warn', disabled: busy,
+                    'aria-expanded': feedbackOpen ? 'true' : 'false',
+                    'aria-label': withTitle(detailCompleted ? text.rejectCompleted : text.rejectIncomplete),
+                    onClick: () => toggleFeedback(card),
+                  }, detailCompleted ? text.rejectCompleted : text.rejectIncomplete) : null);
+
+                const brief = view.reworkBrief && typeof view.reworkBrief === 'object' ? view.reworkBrief : null;
+                const briefBlock = brief && Array.isArray(brief.issues) && brief.issues.length > 0
+                  ? h('details', { className: 'tc-brief' },
+                      h('summary', null, text.reworkHeading),
+                      brief.scope ? h('p', { className: 'tc-research-text' }, `${text.reworkScope}：${brief.scope}`) : null,
+                      h('ol', { className: 'tc-brief-issues' }, brief.issues.map((issue, index) => {
+                        const sevKey = issue.severity === 'blocker' ? 'severityBlocker' : issue.severity === 'major' ? 'severityMajor' : 'severityMinor';
+                        return h('li', { key: index },
+                          h('span', { className: `tc-severity tc-severity-${issue.severity || 'major'}` }, text[sevKey]),
+                          h('strong', null, `${issue.title}：`), issue.detail);
+                      })),
+                      Array.isArray(brief.acceptance) && brief.acceptance.length > 0
+                        ? h('p', { className: 'tc-research-text' }, `${text.reworkAcceptance}：${brief.acceptance.join('；')}`)
+                        : null)
+                  : null;
+
+              const heavyBlock = heavyReady
+                ? [renderResearchBlock(view.research, false), briefBlock]
+                : [cachedDetail && cachedDetail.status === 'error'
+                    ? h('div', { className: 'tc-detail-error', role: 'alert' },
+                        h('span', { className: 'tc-inline-error' },
+                          `${text.detailLoadFailed}${cachedDetail.error ? `：${cachedDetail.error}` : ''}`),
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          disabled: busy,
+                          'aria-label': withTitle(text.retry),
+                          onClick: () => requestDetail(card.id, summaryRevision, { force: true, demand: true }),
+                        }, text.retry))
+                    : h('p', { className: 'tc-detail-loading tc-detail-more', role: 'status' }, text.detailMoreLoading)];
+
+              detailBody = h('div', { className: 'tc-card-detail' },
+                describeCardLaunch(view),
+                  !detailCompleted && !detailDeleted ? h('div', { className: 'tc-completion-rule' }, text.dualSignHint) : null,
+                  checkboxRow,
+                  detailPending
+                    ? h('div', { className: 'tc-callout tc-callout-pending' },
+                        h('span', { className: 'tc-callout-label' }, text.machineVerifiedLabel), detailPendingBody)
+                    : detailOverridden
+                      ? h('div', { className: 'tc-callout tc-callout-pending' },
+                          h('span', { className: 'tc-callout-label' }, text.overriddenLabel), text.overriddenHint)
+                      : null,
+                  h('div', { className: 'tc-section' },
+                    h('div', { className: 'tc-label' }, text.requirementHeading),
+                    h('p', { className: 'tc-requirement' }, view.requirement)),
+                  (!detailCompleted && !detailDeleted && view.lastFeedback)
+                    ? h('div', { className: 'tc-callout tc-callout-warn' },
+                        h('span', { className: 'tc-callout-label' }, text.lastFeedbackLabel), view.lastFeedback)
+                    : null,
+                  detailSummaryText ? h('div', { className: 'tc-callout tc-callout-success' },
+                    h('span', { className: 'tc-callout-label' }, detailSummaryLabel), detailSummaryText) : null,
+                  detailAutoCallout ? h('div', { className: `tc-callout tc-callout-${detailAutoCallout.tone}` },
+                    h('span', { className: 'tc-callout-label' }, detailAutoCallout.label), detailAutoCallout.body) : null,
+                  detailAutoDissent ? h('div', { className: 'tc-callout tc-callout-warn', role: 'status' },
+                    h('span', { className: 'tc-callout-label' }, text.dissentLabel),
+                    `${detailAuto.status === 'incomplete' ? text.perceiveIncomplete : text.perceiveUncertain}${detailAuto.reason || ''}\n${text.dissentFrozenNote}`) : null,
+                  detailShowLiveNote ? h('div', { className: 'tc-live-note', role: 'status' }, text.perceiveRunning) : null,
+                  h('div', { className: 'tc-sessions' },
+                    h('span', { className: 'tc-label' }, text.sessionsLabel),
+                    detailSessions.length === 0
+                      ? h('span', { className: 'tc-muted' }, text.noSessions)
+                      : detailSessions.map((sessionId, index) => h('button', {
+                          key: sessionId, type: 'button', className: 'tc-chip',
+                          'aria-label': `${text.openSessionHint}：${sessionId}`,
+                          title: `${text.openSessionHint}：${sessionId}`,
+                          onClick: () => { if (!openSessionById(ctx, sessionId)) setNotice(`${text.noticeOpenUnavailable}${sessionId}`); },
+                        }, `${text.sessionLabel} ${index + 1}`))),
+                  actions,
+                  feedbackBlock,
+                  ...heavyBlock,
+                  confirmDelete ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
+                    h('span', { className: 'tc-delete-prompt', role: 'alert' }, text.deleteConfirmPrompt),
+                    h('span', { className: 'tc-spacer' }),
+                    h('button', {
+                      type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                      'aria-label': withTitle(text.cancel), onClick: cancelDelete,
+                    }, text.cancel),
+                    h('button', {
+                      type: 'button', className: 'tc-btn tc-btn-danger-solid', disabled: busy,
+                      'aria-busy': busy ? 'true' : undefined,
+                      ref: bindControlRef(confirmDeleteButtonRefs, card.id),
+                      'aria-label': withTitle(busy ? text.deleting : text.deleteConfirm),
+                      onClick: () => { void deleteCard(card); },
+                    }, busy ? text.deleting : text.deleteConfirm)) : null,
+                  confirmPurge ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
+                    h('span', { className: 'tc-delete-prompt', role: 'alert' }, text.purgeConfirmPrompt),
+                    h('span', { className: 'tc-spacer' }),
+                    h('button', {
+                      type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                      'aria-label': withTitle(text.cancel), onClick: cancelPurge,
+                    }, text.cancel),
+                    h('button', {
+                      type: 'button', className: 'tc-btn tc-btn-danger-solid', disabled: busy,
+                      'aria-busy': busy ? 'true' : undefined,
+                      ref: bindControlRef(confirmPurgeButtonRefs, card.id),
+                      'aria-label': withTitle(busy ? text.purging : text.purgeConfirm),
+                      onClick: () => { void purgeCard(card); },
+                    }, busy ? text.purging : text.purgeConfirm)) : null,
+                  heavyReady && view.lastPrompt ? h('details', { className: 'tc-prompt' }, h('summary', null, text.lastPrompt), h('pre', null, view.lastPrompt)) : null,
+                  heavyReady && detailHistory.length > 0
+                    ? h('details', { className: 'tc-prompt tc-history' },
+                        h('summary', null, fillTemplate(text.cardHistory, { count: detailHistory.length })),
+                        h('ul', { className: 'tc-history-list' }, detailHistory.slice().reverse().map((entry, index) => h('li', {
+                          key: `${entry.at ?? 0}-${index}`, className: 'tc-history-item',
+                        },
+                          h('div', { className: 'tc-history-head' },
+                            h('span', { className: 'tc-history-kind' }, historyKindLabel(entry.kind)),
+                            formatTime(entry.at, lang) ? h('span', { className: 'tc-history-time' }, formatTime(entry.at, lang)) : null,
+                            entry.by ? h('span', { className: 'tc-history-by' }, historyActorLabel(entry.by)) : null),
+                          typeof entry.note === 'string' && entry.note.length > 0 ? h('p', { className: 'tc-history-note' }, entry.note) : null,
+                          typeof entry.sessionId === 'string' && entry.sessionId.length > 0
+                            ? h('p', { className: 'tc-history-session', title: entry.sessionId }, `${text.sessionLabel} ${entry.sessionId.slice(0, 8)}`)
+                            : null))))
+                    : null);
+            }
+
+            return h('article', {
+              key: card.id,
+              className: `tc-card${completed ? ' tc-card-done' : ''}${archived ? ' tc-card-archived' : ''}`,
+              'aria-label': card.title,
+              'aria-busy': busy ? 'true' : undefined,
+            },
+              header,
+              menu,
+              !forceDetail && !editing ? h('button', {
+                type: 'button', className: 'tc-btn tc-btn-ghost tc-detail-toggle',
+                'aria-expanded': 'false',
+                'aria-label': withTitle(text.cardDetailsShow),
+                onClick: () => setCardExpanded(previous => ({ ...previous, [card.id]: true })),
+              }, text.cardDetailsShow) : null,
+              detailBody,
+              forceDetail && !editing ? h('button', {
+                type: 'button', className: 'tc-btn tc-btn-ghost tc-detail-toggle',
+                'aria-expanded': 'true',
+                'aria-label': withTitle(text.cardDetailsHide),
+                onClick: () => setCardExpanded(previous => ({ ...previous, [card.id]: false })),
+              }, text.cardDetailsHide) : null);
+          }
+          const clarifyActive = Boolean(clarify);
+          // 有任务卡片时默认收起新建表单，先让任务列表进入首屏；无卡片或用户主动展开时显示完整表单。
+          const composeExpanded = composeOpen === null ? (!loading && cards.length === 0) : composeOpen;
+          const inputsLocked = creating || clarifyBusy || clarifyActive;
+          const startLocked = creating || clarifyBusy || (clarifyActive && clarify.stage !== 'review');
+          const roundText = round => (lang === 'en' ? `Round ${round}` : `第 ${round} 轮`);
+
+          let clarifyPanel = null;
+          if (clarify) {
+            if (clarify.stage === 'questions') {
+              const items = Array.isArray(clarify.items) && clarify.items.length > 0
+                ? clarify.items
+                : normalizeClarifyItems({ questions: clarify.questions });
+              const hasTyped = Object.values(clarifyAnswers).some(value => String(value || '').trim().length > 0)
+                || clarifyAnswer.trim().length > 0;
+              const hasRecommended = items.some(item => Number.isInteger(item.recommended)
+                && item.recommended >= 0
+                && Array.isArray(item.options)
+                && item.recommended < item.options.length
+                && item.options[item.recommended]
+                && typeof item.options[item.recommended].label === 'string'
+                && item.options[item.recommended].label.trim().length > 0);
+              clarifyPanel = h('div', { className: 'tc-clarify' },
+                h('div', { className: 'tc-clarify-head' },
+                  h('span', { className: 'tc-clarify-title' }, text.clarifyHeading),
+                  h('span', { className: 'tc-label' }, roundText(clarify.round))),
+                h('p', { className: 'tc-clarify-intro' }, text.clarifyIntro),
+                research ? renderResearchBlock(research, true) : null,
+                h('ol', { className: 'tc-questions' }, items.map(item => {
+                  const selected = String(clarifyAnswers[item.id] || '');
+                  return h('li', { key: item.id, className: 'tc-question-item' },
+                    h('div', { className: 'tc-question-text' }, item.question),
+                    item.why ? h('p', { className: 'tc-question-why' }, `${text.clarifyWhy}：${item.why}`) : null,
+                    Array.isArray(item.options) && item.options.length > 0
+                      ? h('div', { className: 'tc-option-list', role: 'group' }, item.options.map((option, index) => {
+                          const recommended = item.recommended === index;
+                          const selectedOption = selected === option.label;
+                          return h('button', {
+                            key: `${item.id}-${index}`,
+                            type: 'button',
+                            className: `tc-option-btn${selectedOption ? ' tc-option-selected' : ''}`,
+                            'aria-pressed': selectedOption ? 'true' : 'false',
+                            disabled: clarifyBusy || creating,
+                            onClick: () => {
+                              setClarifyAnswers(previous => ({ ...previous, [item.id]: option.label }));
+                              if (clarifyError) setClarifyError('');
+                            },
+                          }, option.label, recommended
+                            ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended)
+                            : null);
+                        }))
+                      : null);
+                })),
+                h('div', { className: 'tc-field' },
+                  h('label', { className: 'tc-label', htmlFor: 'tc-clarify-answer' }, text.clarifyAnswerLabel),
+                  h('textarea', {
+                    id: 'tc-clarify-answer',
+                    className: 'tc-textarea',
+                    rows: 3,
+                    value: clarifyAnswer,
+                    placeholder: text.clarifyAnswerPlaceholder,
+                    disabled: clarifyBusy || creating,
+                    onChange: event => {
+                      setClarifyAnswer(event.target.value);
+                      if (clarifyError) setClarifyError('');
+                    },
+                  })),
+                clarifyError ? h('div', { className: 'tc-inline-error', role: 'alert' }, clarifyError) : null,
+                h('div', { className: 'tc-clarify-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    disabled: clarifyBusy || creating,
+                    onClick: cancelClarify,
+                  }, text.clarifyCancel),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    disabled: clarifyBusy || creating,
+                    onClick: () => { void submitClarifyAnswer({ recommendedOnly: true, forceFinalize: true }); },
+                  }, text.clarifySkipRecommended),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    disabled: clarifyBusy || creating || !hasRecommended,
+                    onClick: () => { void submitClarifyAnswer({ recommendedOnly: true }); },
+                  }, text.clarifyUseRecommended),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-primary',
+                    disabled: clarifyBusy || creating || !hasTyped,
+                    'aria-busy': clarifyBusy ? 'true' : undefined,
+                    onClick: () => { void submitClarifyAnswer(); },
+                  }, clarifyBusy ? text.clarifySubmitting : text.clarifySubmit)));
+            } else {
+              clarifyPanel = h('div', { className: 'tc-clarify' },
+                h('div', { className: 'tc-clarify-head' },
+                  h('span', { className: 'tc-clarify-title' }, text.clarifyReviewHeading)),
+                h('p', { className: 'tc-clarify-intro' }, text.clarifyReviewIntro),
+                clarify.skipped
+                  ? h('p', { className: 'tc-inline-note' }, `${text.clarifySkipped}${clarify.note ? `（${clarify.note.slice(0, 160)}）` : ''}`)
+                  : null,
+                (clarify.summary && !clarify.skipped)
+                  ? h('p', { className: 'tc-clarify-intro' }, clarify.summary)
+                  : null,
+                h('div', { className: 'tc-field' },
+                  h('label', { className: 'tc-label', htmlFor: 'tc-clarified-input' }, text.clarifyReviewLabel),
+                  h('textarea', {
+                    id: 'tc-clarified-input',
+                    className: 'tc-textarea',
+                    rows: 5,
+                    value: clarify.refinedRequirement,
+                    disabled: creating || clarifyBusy,
+                    onChange: event => {
+                      const value = event.target.value;
+                      setClarify(previous => (previous && previous.stage === 'review' ? { ...previous, refinedRequirement: value } : previous));
+                      if (clarifyError) setClarifyError('');
+                    },
+                  })),
+                clarifyError ? h('div', { className: 'tc-inline-error', role: 'alert' }, clarifyError) : null,
+                h('div', { className: 'tc-clarify-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    disabled: clarifyBusy || creating,
+                    onClick: cancelClarify,
+                  }, text.clarifyCancel),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-primary',
+                    disabled: clarifyBusy || creating || !String(clarify.refinedRequirement || '').trim(),
+                    'aria-busy': creating ? 'true' : undefined,
+                    onClick: () => { void confirmClarify(); },
+                  }, creating ? text.creating : text.clarifyConfirm)));
+            }
+          }
+
+          const existingBusy = Boolean(importingId) || existingLoading;
+          const existingPageInfo = fillTemplate(text.existingPageInfo, {
+            page: existingPage,
+            totalPages: existingTotalPages,
+            total: existingTotal,
+          });
+          const existingEmptyText = existingAppliedQuery ? text.existingSearchEmpty : text.existingEmpty;
+          const existingPanel = h('section', {
+            className: `tc-existing${existingOpen ? '' : ' tc-panel-collapsed'}`,
+            'aria-label': text.existingHeading,
+          },
+            h('div', { className: 'tc-compose-head' },
+              h('div', { className: 'tc-compose-heading' },
+                h('h2', { className: 'tc-compose-title' }, text.existingHeading),
+                h('span', { className: 'tc-compose-hint' }, fillTemplate(text.existingHint, { pageSize: settings.existingPageSize }))),
+              h('button', {
+                type: 'button',
+                className: 'tc-btn tc-btn-ghost tc-panel-toggle',
+                'aria-expanded': existingOpen ? 'true' : 'false',
+                'aria-controls': 'tc-existing-body',
+                'aria-label': existingOpen ? text.existingHideAria : text.existingShowAria,
+                disabled: Boolean(importingId),
+                onClick: () => setExistingOpen(open => !open),
+              }, existingOpen ? text.existingHide : text.existingShow)),
+            existingOpen
+              ? h('div', { id: 'tc-existing-body', className: 'tc-existing-body' },
+                  h('div', { className: 'tc-existing-search-row' },
+                    h('input', {
+                      id: 'tc-existing-search',
+                      type: 'search',
+                      className: 'tc-input tc-existing-search',
+                      value: existingQueryInput,
+                      maxLength: 100,
+                      autoComplete: 'off',
+                      placeholder: text.existingSearchPlaceholder,
+                      'aria-label': text.existingSearchLabel,
+                      onChange: event => setExistingQueryInput(event.target.value),
+                    }),
+                    existingQueryInput.length > 0
+                      ? h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          onClick: () => setExistingQueryInput(''),
+                        }, text.existingSearchClear)
+                      : null),
+                  existingError
+                    ? h('div', { className: 'tc-inline-error', role: 'alert' }, `${text.existingFailed}：${existingError}`)
+                    : null,
+                  existingLoading && existingSessions.length === 0
+                    ? h('p', { className: 'tc-existing-loading' }, text.existingLoading)
+                    : existingSessions.length === 0
+                      ? (existingError ? null : h('p', { className: 'tc-existing-loading' }, existingEmptyText))
+                      : existingSessions.map(session => {
+                          const metaParts = [];
+                          if (session.running === true || session.phase === 'running') metaParts.push(text.existingRunning);
+                          else if (session.live === true) metaParts.push(text.existingLive);
+                          if (session.cwd) metaParts.push(session.cwd);
+                          return h('div', { key: session.sessionId, className: 'tc-session-row' },
+                            h('div', { className: 'tc-session-row-main' },
+                              h('span', {
+                                className: 'tc-session-title',
+                                title: session.title || session.sessionId,
+                              }, session.title || `${text.existingNoTitle} ${String(session.sessionId).slice(0, 8)}`),
+                              metaParts.length > 0
+                                ? h('span', { className: 'tc-session-meta', title: metaParts.join(' · ') }, metaParts.join(' · '))
+                                : null),
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-ghost',
+                              disabled: existingBusy,
+                              onClick: () => { void importExistingSession(session); },
+                            }, importingId === session.sessionId ? text.existingImporting : text.existingImport));
+                        }),
+                  existingTotal > 0 && existingSessions.length > 0
+                    ? h('nav', { className: 'tc-existing-pager', 'aria-label': text.existingPagerLabel },
+                        h('span', { className: 'tc-existing-page-info', 'aria-live': 'polite' },
+                          existingLoading ? text.existingLoading : existingPageInfo),
+                        h('div', { className: 'tc-existing-pager-actions' },
+                          h('button', {
+                            type: 'button',
+                            className: 'tc-btn tc-btn-ghost',
+                            disabled: existingBusy || existingPage <= 1,
+                            onClick: () => {
+                              const target = Math.max(1, existingPage - 1);
+                              if (target !== existingPage) void loadExistingSessions({ page: target, query: existingAppliedQuery });
+                            },
+                          }, text.existingPagePrev),
+                          h('button', {
+                            type: 'button',
+                            className: 'tc-btn tc-btn-ghost',
+                            disabled: existingBusy || existingPage >= existingTotalPages,
+                            onClick: () => {
+                              const target = Math.min(existingTotalPages, existingPage + 1);
+                              if (target !== existingPage) void loadExistingSessions({ page: target, query: existingAppliedQuery });
+                            },
+                          }, text.existingPageNext)))
+                    : null)
+              : null);
+
+          const settingsFieldDisabled = settingsSaving || (settingsLoaded && !settingsWritable);
+          const modelSelectDisabled = settingsFieldDisabled || !modelCatalogReady;
+          const settingsSaveDisabled = settingsFieldDisabled || !settingsWritable || !modelCatalogReady;
+          const toggleSettingField = (key, label, hint) => h('label', {
+            className: 'tc-setting-toggle',
+            htmlFor: `tc-setting-${key}`,
+          },
+            h('input', {
+              id: `tc-setting-${key}`,
+              type: 'checkbox',
+              checked: settingsForm[key] === true,
+              disabled: settingsFieldDisabled,
+              onChange: event => setSettingsField(key, event.target.checked),
+            }),
+            h('span', { className: 'tc-setting-toggle-copy' },
+              h('span', { className: 'tc-setting-toggle-label' }, label),
+              h('span', { className: 'tc-setting-hint' }, hint)));
+          const numberSettingField = (key, label, min, max) => h('div', { className: 'tc-setting' },
+            h('label', { className: 'tc-label', htmlFor: `tc-setting-${key}` }, label),
+            h('input', {
+              id: `tc-setting-${key}`,
+              className: 'tc-input',
+              type: 'number',
+              min,
+              max,
+              step: 1,
+              inputMode: 'numeric',
+              value: settingsForm[key],
+              disabled: settingsFieldDisabled,
+              onChange: event => setSettingsField(key, event.target.value),
+            }));
+
+          const providerTitle = provider => (
+            provider.name && provider.name !== provider.id ? `${provider.name} (${provider.id})` : provider.id
+          );
+          const modelTitle = model => (
+            model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id
+          );
+          const catalogProviders = modelCatalog.providers.filter(provider => provider.models.length > 0);
+          const findCatalogModel = (providerId, modelId) => {
+            const provider = modelCatalog.providers.find(item => item.id === providerId);
+            if (!provider) return null;
+            const model = provider.models.find(item => item.id === modelId);
+            return model ? { provider, model } : null;
+          };
+          const defaultModel = modelCatalog.defaultRoute
+            ? findCatalogModel(modelCatalog.defaultRoute.provider, modelCatalog.defaultRoute.model)
+            : null;
+          const defaultRouteLabel = modelCatalog.defaultRoute
+            ? fillTemplate(text.settingModelDefaultCurrent, {
+                route: defaultModel
+                  ? `${providerTitle(defaultModel.provider)} · ${modelTitle(defaultModel.model)}`
+                  : `${modelCatalog.defaultRoute.provider} / ${modelCatalog.defaultRoute.model}`,
+              })
+            : text.settingModelDefaultUnavailable;
+          /** 构造一个按用途独立的模型下拉；选项来自同一模型目录，选中值写回对应字段对。 */
+          const buildModelSelectField = ({ id, label, hint, providerKey, modelKey }) => {
+            const providerId = settingsForm[providerKey];
+            const modelId = settingsForm[modelKey];
+            const selectedValue = providerId && modelId ? encodeModelRoute(providerId, modelId) : '';
+            let missingOption = null;
+            if (selectedValue && !findCatalogModel(providerId, modelId)) {
+              const provider = modelCatalog.providers.find(item => item.id === providerId);
+              const route = `${provider ? providerTitle(provider) : providerId} · ${modelId}`;
+              missingOption = h('option', { value: selectedValue },
+                fillTemplate(text.settingModelUnavailableOption, { route }));
+            }
+            return h('div', { className: 'tc-setting' },
+              h('label', { className: 'tc-label', htmlFor: id }, label),
+              wrappedSelect({
+                id,
+                className: 'tc-input tc-settings-select',
+                value: selectedValue,
+                disabled: modelSelectDisabled,
+                title: !modelCatalogReady ? text.settingModelCatalogLoading : undefined,
+                onChange: event => selectModelRoute(providerKey, modelKey, event.target.value),
+              },
+                h('option', { value: '' }, defaultRouteLabel),
+                missingOption,
+                catalogProviders.map(provider => h('optgroup', {
+                  key: provider.id,
+                  label: providerTitle(provider),
+                }, provider.models.map(model => h('option', {
+                  key: `${provider.id}/${model.id}`,
+                  value: encodeModelRoute(provider.id, model.id),
+                }, modelTitle(model)))))),
+              h('span', { className: 'tc-setting-hint' }, hint));
+          };
+          const clarifyModelField = buildModelSelectField({
+            id: 'tc-setting-model',
+            label: text.settingModelLabel,
+            hint: text.settingModelHint,
+            providerKey: 'modelProvider',
+            modelKey: 'modelName',
+          });
+          const judgeModelField = buildModelSelectField({
+            id: 'tc-setting-judge-model',
+            label: text.settingJudgeModelLabel,
+            hint: text.settingJudgeModelHint,
+            providerKey: 'judgeModelProvider',
+            modelKey: 'judgeModelName',
+          });
+          const modelCatalogNotes = [
+            catalogProviders.length === 0
+              ? h('span', { key: 'no-options', className: 'tc-setting-hint' }, text.settingModelNoOptions)
+              : null,
+            modelCatalog.errors.length > 0
+              ? h('span', { key: 'errors', className: 'tc-inline-note' },
+                  `${text.settingModelCatalogError}${modelCatalog.errors.map(item => `${item.provider}：${item.message}`).join('；')}`)
+              : null,
+          ];
+          const entryLocationField = h('div', { className: 'tc-setting' },
+            h('label', { className: 'tc-label', htmlFor: 'tc-setting-entryLocation' }, text.settingEntryLocation),
+            wrappedSelect({
+              id: 'tc-setting-entryLocation',
+              className: 'tc-input tc-settings-select',
+              value: settingsForm.entryLocation,
+              disabled: settingsFieldDisabled,
+              onChange: event => setSettingsField('entryLocation', event.target.value),
+            },
+              h('option', { value: 'both' }, text.settingEntryBoth),
+              h('option', { value: 'sidebar' }, text.settingEntrySidebar),
+              h('option', { value: 'settings' }, text.settingEntrySettings)),
+            h('span', { className: 'tc-setting-hint' }, text.settingEntryLocationHint));
+
+          const selectSettingField = (key, label, options, hint) => h('div', { className: 'tc-setting' },
+            h('label', { className: 'tc-label', htmlFor: `tc-setting-${key}` }, label),
+            wrappedSelect({
+              id: `tc-setting-${key}`,
+              className: 'tc-input tc-settings-select',
+              value: settingsForm[key],
+              disabled: settingsFieldDisabled,
+              onChange: event => setSettingsField(key, event.target.value),
+            }, options),
+            hint ? h('span', { className: 'tc-setting-hint' }, hint) : null);
+
+          const defaultAgentId = (launchCatalog.agentPresets.find(preset => preset.isDefault) || {}).id || '';
+          const defaultAgentLabel = agentPresetLabel(launchCatalog, defaultAgentId, lang);
+          const defaultPermissionId = launchCatalog.permissionDefaultPreset;
+          const defaultPermissionLabel = permissionPresetLabel(launchCatalog, defaultPermissionId, lang);
+          const currentWorkspaceTitle = workspaceLabel(launchCatalog, launchCatalog.current?.workspaceId, lang);
+          const withCurrent = (label, current) => (current ? `${label} · ${current}` : label);
+          const settingAgentOptions = [
+            h('option', { key: 'default', value: '' }, withCurrent(text.settingFollowDefault, defaultAgentLabel)),
+            ...launchCatalog.agentPresets.map(preset =>
+              h('option', { key: preset.id, value: preset.id }, agentPresetLabel(launchCatalog, preset.id, lang))),
+          ];
+          if (settingsForm.defaultAgentPreset && !launchCatalog.agentPresets.some(preset => preset.id === settingsForm.defaultAgentPreset)) {
+            settingAgentOptions.push(h('option', { key: `missing-${settingsForm.defaultAgentPreset}`, value: settingsForm.defaultAgentPreset },
+              withCurrent(fillTemplate(text.launchModeUnknown, { id: settingsForm.defaultAgentPreset }), text.launchPresetUnavailable)));
+          }
+          const settingPermissionOptions = [
+            h('option', { key: 'default', value: '' }, withCurrent(text.settingFollowDefault, defaultPermissionLabel)),
+            ...launchCatalog.permissionPresets.map(option =>
+              h('option', { key: option.value, value: option.value }, permissionPresetLabel(launchCatalog, option.value, lang))),
+          ];
+          if (settingsForm.defaultPermissionPreset
+            && !launchCatalog.permissionPresets.some(option => option.value === settingsForm.defaultPermissionPreset)) {
+            settingPermissionOptions.push(h('option', { key: `missing-${settingsForm.defaultPermissionPreset}`, value: settingsForm.defaultPermissionPreset },
+              withCurrent(fillTemplate(text.launchPermissionUnknown, { id: settingsForm.defaultPermissionPreset }), text.launchPresetUnavailable)));
+          }
+          const settingWorkspaceOptions = [
+            h('option', { key: 'auto', value: 'auto' }, withCurrent(text.launchWorkspaceAuto, currentWorkspaceTitle)),
+            h('option', { key: 'none', value: 'none' }, text.launchWorkspaceNone),
+            ...launchCatalog.workspaces.map(workspace =>
+              h('option', { key: workspace.id, value: workspace.id }, workspace.title)),
+          ];
+          if (settingsForm.defaultWorkspaceId !== 'auto' && settingsForm.defaultWorkspaceId !== 'none'
+            && !launchCatalog.workspaces.some(workspace => workspace.id === settingsForm.defaultWorkspaceId)) {
+            settingWorkspaceOptions.push(h('option', { key: `missing-${settingsForm.defaultWorkspaceId}`, value: settingsForm.defaultWorkspaceId },
+              withCurrent(fillTemplate(text.launchWorkspaceUnknown, { id: settingsForm.defaultWorkspaceId }), text.launchPresetUnavailable)));
+          }
+
+          let settingsPanel = null;
+          if (settingsOpen) {
+            settingsPanel = h('section', {
+              id: 'tc-settings-panel',
+              className: 'tc-settings',
+              'aria-label': text.settingsTitle,
+            },
+              h('div', { className: 'tc-compose-head' },
+                h('h2', { className: 'tc-compose-title' }, text.settingsTitle),
+                h('span', { className: 'tc-compose-hint' }, text.settingsIntro)),
+              settingsLoading
+                ? h('p', { className: 'tc-existing-loading', role: 'status' }, text.settingsRefreshing)
+                : null,
+              settingsLoadError
+                ? h('div', { className: 'tc-inline-error tc-settings-error-row', role: 'alert' },
+                    h('span', null, `${text.settingsLoadFailed}：${settingsLoadError}`),
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost',
+                      onClick: () => { void loadSettings({ refresh: true }); },
+                    }, text.retry))
+                : null,
+              h('form', {
+                className: 'tc-settings-form',
+                onSubmit: saveSettings,
+                noValidate: true,
+                'aria-describedby': settingsFormError ? 'tc-settings-error' : undefined,
+              },
+                settingsLoaded && !settingsWritable
+                  ? h('p', { className: 'tc-inline-note', role: 'status' }, settingsUnavailable || text.settingsUnavailable)
+                  : null,
+                h('fieldset', { className: 'tc-settings-group' },
+                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionUi),
+                  entryLocationField),
+                h('fieldset', { className: 'tc-settings-group' },
+                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionClarify),
+                  toggleSettingField('clarifyEnabled', text.settingClarifyEnabled, text.settingClarifyEnabledHint),
+                  h('div', { className: 'tc-settings-grid' },
+                    numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 10),
+                    numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 10))),
+                h('fieldset', { className: 'tc-settings-group' },
+                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionModel),
+                  !modelCatalogReady
+                    ? h('p', { className: 'tc-setting-hint', role: 'status' }, text.settingModelCatalogLoading)
+                    : null,
+                  clarifyModelField,
+                  judgeModelField,
+                  modelCatalogNotes),
+                h('fieldset', { className: 'tc-settings-group' },
+                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionLaunch),
+                  h('span', { className: 'tc-setting-hint' }, text.settingLaunchHint),
+                  h('div', { className: 'tc-settings-grid tc-settings-grid-3' },
+                    selectSettingField('defaultWorkspaceId', text.settingDefaultWorkspaceId, settingWorkspaceOptions),
+                    selectSettingField('defaultAgentPreset', text.settingDefaultAgentPreset, settingAgentOptions),
+                    selectSettingField('defaultPermissionPreset', text.settingDefaultPermissionPreset, settingPermissionOptions)),
+                  launchError ? h('span', { className: 'tc-inline-note' }, launchError) : null),
+                h('fieldset', { className: 'tc-settings-group' },
+                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionPerceive),
+                  toggleSettingField('researchEnabled', text.settingResearchEnabled, text.settingResearchEnabledHint),
+                  h('div', { className: 'tc-settings-grid' },
+                    numberSettingField('researchMaxQueries', text.settingResearchMaxQueries, 1, 5),
+                    numberSettingField('researchMaxSources', text.settingResearchMaxSources, 1, 10)),
+                  toggleSettingField('autoJudgeEnabled', text.settingAutoJudge, text.settingAutoJudgeHint),
+                  h('div', { className: 'tc-settings-grid' },
+                    numberSettingField('existingPageSize', text.settingPageSize, 1, 50),
+                    numberSettingField('pollIntervalMs', text.settingPollMs, 1000, 60000),
+                    numberSettingField('modelTimeoutMs', text.settingTimeoutMs, 5000, 300000))),
+                h('fieldset', { className: 'tc-settings-group' },
+                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionGeneral),
+                  toggleSettingField('defaultStartNewSession', text.settingDefaultStart, text.settingDefaultStartHint),
+                  h('div', { className: 'tc-setting' },
+                    h('label', { className: 'tc-label', htmlFor: 'tc-setting-dataFile' }, text.settingDataFile),
+                    h('input', {
+                      id: 'tc-setting-dataFile',
+                      className: 'tc-input',
+                      type: 'text',
+                      value: settingsForm.dataFile,
+                      placeholder: text.settingDataFilePlaceholder,
+                      disabled: settingsFieldDisabled,
+                      autoComplete: 'off',
+                      spellCheck: false,
+                      onChange: event => setSettingsField('dataFile', event.target.value),
+                    }),
+                    h('span', { className: 'tc-setting-hint' }, text.settingDataFileHint))),
+                settingsResetNote
+                  ? h('p', { className: 'tc-inline-note', role: 'status' }, text.settingsResetNote)
+                  : null,
+                settingsFormError
+                  ? h('div', { id: 'tc-settings-error', className: 'tc-inline-error', role: 'alert' }, settingsFormError)
+                  : null,
+                !modelCatalogReady
+                  ? h('p', { className: 'tc-setting-hint', role: 'status' }, text.settingModelCatalogLoadingHint)
+                  : null,
+                h('div', { className: 'tc-settings-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    disabled: settingsSaving || !settingsWritable,
+                    onClick: resetSettingsForm,
+                  }, text.settingsReset),
+                  h('span', { className: 'tc-spacer' }),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    disabled: settingsSaving,
+                    onClick: toggleSettings,
+                  }, text.settingsCancel),
+                  h('button', {
+                    type: 'submit',
+                    className: 'tc-btn tc-btn-primary',
+                    disabled: settingsSaveDisabled,
+                    'aria-busy': settingsSaving ? 'true' : undefined,
+                  }, settingsSaving ? text.settingsSaving : text.settingsSave))));
+          }
+
+          const isDeletedCard = card => typeof card.deletedAt === 'number';
+          const activeCards = cards.filter(card => !isDeletedCard(card) && card.archived !== true);
+          const archivedCards = cards.filter(card => !isDeletedCard(card) && card.archived === true);
+          const deletedCards = cards.filter(isDeletedCard);
+          const doneCount = activeCards.filter(card => card.completed === true).length;
+          const pendingCount = activeCards.filter(card => card.completed !== true && card.machineVerified === true).length;
+          const reworkCount = activeCards.filter(card => card.completed !== true && card.machineVerified !== true && Number(card.rejectedCount) > 0).length;
+          const doingCount = activeCards.length - doneCount - pendingCount - reworkCount;
+          const progressPercent = activeCards.length > 0 ? Math.round((doneCount / activeCards.length) * 100) : 0;
+          const filterCounts = {
+            all: activeCards.length,
+            doing: doingCount,
+            pending: pendingCount,
+            rework: reworkCount,
+            done: doneCount,
+            archived: archivedCards.length,
+            trash: deletedCards.length,
+          };
+          const filterLabels = {
+            all: text.filterAll,
+            doing: text.filterDoing,
+            pending: text.filterPending,
+            rework: text.filterRework,
+            done: text.filterDone,
+            archived: text.filterArchived,
+            trash: text.filterTrash,
+          };
+          const normalizedQuery = cardQuery.trim().toLowerCase();
+          let visibleCards = cards.filter(card => {
+            if (statusFilter === 'trash') return isDeletedCard(card);
+            if (isDeletedCard(card)) return false;
+            if (statusFilter === 'archived') return card.archived === true;
+            if (card.archived === true) return false;
+            if (statusFilter === 'pending') return card.completed !== true && card.machineVerified === true;
+            if (statusFilter === 'doing') return card.completed !== true && card.machineVerified !== true && !(Number(card.rejectedCount) > 0);
+            if (statusFilter === 'rework') return card.completed !== true && card.machineVerified !== true && Number(card.rejectedCount) > 0;
+            if (statusFilter === 'done') return card.completed === true;
+            return true;
+          });
+          if (normalizedQuery.length > 0) {
+            visibleCards = visibleCards.filter(card => [
+              card.title,
+              card.requirement,
+              card.completionSummary,
+              card.lastFeedback,
+              card.id,
+            ].some(value => String(value ?? '').toLowerCase().includes(normalizedQuery)));
+          }
+          visibleCards = visibleCards.slice().sort((a, b) => {
+            if (sortBy === 'created') {
+              return (b.createdAt || 0) - (a.createdAt || 0) || (b.updatedAt || 0) - (a.updatedAt || 0);
+            }
+            if (sortBy === 'title') {
+              return String(a.title || '').localeCompare(String(b.title || ''), lang === 'en' ? 'en' : 'zh-CN');
+            }
+            if (sortBy === 'due') {
+              const left = typeof a.dueDate === 'string' ? a.dueDate : '';
+              const right = typeof b.dueDate === 'string' ? b.dueDate : '';
+              if (left === '' && right === '') return (b.updatedAt || 0) - (a.updatedAt || 0);
+              if (left === '') return 1;
+              if (right === '') return -1;
+              return left.localeCompare(right) || (b.updatedAt || 0) - (a.updatedAt || 0);
+            }
+            return (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0);
+          });
+
+          // 详情按 `${id}:${revision}` 缓存：清理过期缓存/在途请求，先满足当前展开/确认卡片，
+          // 再按「展开/确认 → 待确认 → 可见卡前 24 张(updatedAt)」优先级做后台预取（并发 3、去重、失败静默）。
+          useEffect(() => {
+            if (!aliveRef.current) return;
+            const revisions = new Map();
+            const activeKeys = new Set();
+            for (const card of cards) {
+              const revision = cardRevisionOf(card);
+              revisions.set(card.id, revision);
+              activeKeys.add(`${card.id}:${revision}`);
+            }
+            const previousCache = detailCacheRef.current;
+            let cacheChanged = false;
+            const nextCache = {};
+            for (const [key, entry] of Object.entries(previousCache)) {
+              if (activeKeys.has(key)) {
+                nextCache[key] = entry;
+              } else {
+                detailSeqRef.current.set(key, (detailSeqRef.current.get(key) || 0) + 1);
+                cacheChanged = true;
+              }
+            }
+            if (cacheChanged) {
+              detailCacheRef.current = nextCache;
+              setDetailCache(nextCache);
+            }
+            for (const key of [...detailRequestsRef.current.keys()]) {
+              if (activeKeys.has(key)) continue;
+              detailSeqRef.current.set(key, (detailSeqRef.current.get(key) || 0) + 1);
+              detailRequestsRef.current.delete(key);
+            }
+            for (const key of [...detailPrefetchFailuresRef.current]) {
+              if (!activeKeys.has(key)) detailPrefetchFailuresRef.current.delete(key);
+            }
+
+            const isDeleted = card => typeof card.deletedAt === 'number';
+            const isPendingApproval = card => !isDeleted(card)
+              && card.completed !== true && card.machineVerified === true;
+            const isForceDetail = card => {
+              const expanded = Object.prototype.hasOwnProperty.call(cardExpanded, card.id)
+                ? cardExpanded[card.id] === true
+                : isPendingApproval(card);
+              return expanded || editCardId === card.id || feedbackCardId === card.id
+                || confirmOverrideId === card.id || confirmDeleteId === card.id || confirmPurgeId === card.id;
+            };
+
+            // ① 当前可见且展开/就地确认的卡片：复用/升级在途预取并显示局部 loading。
+            for (const card of visibleCards) {
+              if (!isForceDetail(card)) continue;
+              requestDetail(card.id, revisions.get(card.id) || 1, { demand: true });
+            }
+
+            // 后台预取候选按优先级去重：展开/确认 → 待确认 → 当前筛选结果按 updatedAt 前 24 张。
+            const candidates = [];
+            const seen = new Set();
+            const addCandidate = card => {
+              if (!card || typeof card.id !== 'string') return;
+              const key = `${card.id}:${revisions.get(card.id) || 1}`;
+              if (seen.has(key)) return;
+              seen.add(key);
+              candidates.push(card);
+            };
+            for (const card of visibleCards) {
+              if (!isDeleted(card) && isForceDetail(card)) addCandidate(card);
+            }
+            for (const card of cards.filter(isPendingApproval)
+              .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))) addCandidate(card);
+            for (const card of visibleCards.filter(card => !isDeleted(card))
+              .slice()
+              .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+              .slice(0, PREFETCH_VISIBLE_LIMIT)) addCandidate(card);
+            for (const card of candidates) {
+              if (prefetchInFlightRef.current >= PREFETCH_CONCURRENCY) break;
+              if (isDeleted(card)) continue;
+              const revision = revisions.get(card.id) || 1;
+              const key = `${card.id}:${revision}`;
+              if (detailCacheRef.current[key]
+                || detailRequestsRef.current.has(key)
+                || detailPrefetchFailuresRef.current.has(key)) continue;
+              requestDetail(card.id, revision);
+            }
+          }, [cards, detailCache, visibleCards, cardExpanded, editCardId, feedbackCardId, confirmOverrideId, confirmDeleteId, confirmPurgeId, prefetchTick, requestDetail]);
+
+          const progressValueText = fillTemplate(text.progressValue, {
+            done: doneCount,
+            total: activeCards.length,
+            percent: progressPercent,
+          });
+          const overview = activeCards.length > 0
+            ? h('section', { className: 'tc-overview', 'aria-label': text.progressTitle },
+                h('div', { className: 'tc-overview-head' },
+                  h('h2', { className: 'tc-overview-title' }, text.progressTitle),
+                  h('span', { className: 'tc-overview-value' }, progressValueText)),
+                h('div', {
+                  className: 'tc-progress',
+                  role: 'progressbar',
+                  'aria-label': text.progressAria,
+                  'aria-valuemin': 0,
+                  'aria-valuemax': 100,
+                  'aria-valuenow': progressPercent,
+                  'aria-valuetext': progressValueText,
+                }, h('span', { className: 'tc-progress-fill', style: { width: `${progressPercent}%` } })),
+                h('p', { className: 'tc-overview-meta' },
+                  fillTemplate(text.progressMeta, { doing: doingCount, pending: pendingCount, rework: reworkCount, done: doneCount })))
+            : null;
+
+          const toolbar = cards.length > 0
+            ? h('div', { className: 'tc-toolbar' },
+                h('div', { className: 'tc-filters', role: 'group', 'aria-label': text.filterAria },
+                  STATUS_FILTERS.map(key => h('button', {
+                    key,
+                    type: 'button',
+                    className: `tc-filter-btn${statusFilter === key ? ' tc-filter-active' : ''}`,
+                    'aria-pressed': statusFilter === key ? 'true' : 'false',
+                    'data-filter': key,
+                    onClick: () => setStatusFilter(key),
+                  }, `${filterLabels[key]} (${filterCounts[key]})`))),
+                h('div', { className: 'tc-toolbar-controls' },
+                  h('div', { className: 'tc-card-search-row' },
+                    h('input', {
+                      id: 'tc-card-search',
+                      type: 'search',
+                      className: 'tc-input tc-card-search',
+                      value: cardQuery,
+                      maxLength: 100,
+                      autoComplete: 'off',
+                      placeholder: text.searchPlaceholder,
+                      'aria-label': text.searchLabel,
+                      onChange: event => setCardQuery(event.target.value),
+                    }),
+                    cardQuery.length > 0
+                      ? h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost tc-search-clear',
+                          onClick: () => setCardQuery(''),
+                        }, text.existingSearchClear)
+                      : null),
+                  wrappedSelect({
+                    id: 'tc-card-sort',
+                    className: 'tc-input tc-settings-select tc-card-sort',
+                    value: sortBy,
+                    'aria-label': text.sortLabel,
+                    onChange: event => setSortBy(event.target.value),
+                  },
+                    h('option', { value: 'updated' }, text.sortUpdated),
+                    h('option', { value: 'created' }, text.sortCreated),
+                    h('option', { value: 'due' }, text.sortDue),
+                    h('option', { value: 'title' }, text.sortTitle))))
+            : null;
+
+          return h('div', { className: 'tc-root' },
+            h('style', null, CSS),
+            h('div', { className: 'tc-shell' },
+              h('header', { className: 'tc-header' },
+                h('div', { className: 'tc-heading' },
+                  h('span', { className: 'tc-eyebrow' }, text.eyebrow),
+                  h('h1', { className: 'tc-title' }, text.title),
+                  h('p', { className: 'tc-subtitle' }, text.subtitle)),
+                h('div', { className: 'tc-header-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-primary',
+                    'aria-expanded': composeExpanded ? 'true' : 'false',
+                    'aria-controls': 'tc-compose-body',
+                    onClick: () => setComposeOpen(!composeExpanded),
+                  }, text.newTaskAction),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    'aria-expanded': existingOpen ? 'true' : 'false',
+                    'aria-controls': 'tc-existing-body',
+                    onClick: () => setExistingOpen(!existingOpen),
+                  }, text.observeAction),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    'aria-expanded': settingsOpen ? 'true' : 'false',
+                    'aria-controls': 'tc-settings-panel',
+                    onClick: toggleSettings,
+                  }, text.settings),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost',
+                    disabled: refreshing,
+                    'aria-busy': refreshing ? 'true' : undefined,
+                    title: text.refresh,
+                    onClick: () => { void refreshNow(); },
+                  }, refreshing ? text.refreshing : text.refresh))),
+              settingsPanel,
+              notice
+                ? h('div', { className: 'tc-banner tc-banner-info', role: 'status', 'aria-live': 'polite' },
+                    h('span', null, notice))
+                : null,
+              loadError
+                ? h('div', { className: 'tc-banner tc-banner-error', role: 'alert' },
+                    h('span', null, `${text.loadFailed}：${loadError}`),
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost',
+                      disabled: refreshing,
+                      onClick: () => { void refreshNow(); },
+                    }, text.retry))
+                : null,
+              actionError
+                ? h('div', { className: 'tc-banner tc-banner-error', role: 'alert' },
+                    h('span', null, `${text.actionFailed}：${actionError}`),
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost',
+                      onClick: () => setActionError(''),
+                    }, text.closeNotice))
+                : null,
+              overview,
+              composeExpanded ? h('form', {
+                className: `tc-compose${composeExpanded ? '' : ' tc-panel-collapsed'}`,
+                onSubmit: submitCreate,
+                noValidate: true,
+                'aria-describedby': formError ? 'tc-create-error' : undefined,
+              },
+                h('div', { className: 'tc-compose-head' },
+                  h('div', { className: 'tc-compose-heading' },
+                    h('h2', { className: 'tc-compose-title' }, text.composeTitle),
+                    h('span', { className: 'tc-compose-hint' }, text.composeHint)),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost tc-panel-toggle',
+                    'aria-expanded': composeExpanded ? 'true' : 'false',
+                    'aria-controls': 'tc-compose-body',
+                    'aria-label': composeExpanded ? text.composeHideAria : text.composeShowAria,
+                    disabled: inputsLocked,
+                    onClick: () => setComposeOpen(!composeExpanded),
+                  }, composeExpanded ? text.composeHide : text.composeShow)),
+                composeExpanded
+                  ? h('div', { id: 'tc-compose-body', className: 'tc-compose-body' },
+                      h('div', { className: 'tc-field' },
+                        h('label', { className: 'tc-label', htmlFor: 'tc-title-input' }, text.titleLabel),
+                        h('input', {
+                          id: 'tc-title-input',
+                          className: 'tc-input',
+                          type: 'text',
+                          value: form.title,
+                          maxLength: 120,
+                          placeholder: text.titlePlaceholder,
+                          disabled: inputsLocked,
+                          'aria-invalid': formErrorField === 'title' ? 'true' : undefined,
+                          onChange: event => {
+                            const value = event.target.value;
+                            setForm(previous => ({ ...previous, title: value }));
+                            if (formError) setFormError('');
+                            if (formErrorField) setFormErrorField('');
+                          },
+                        })),
+                      h('div', { className: 'tc-field' },
+                        h('label', { className: 'tc-label', htmlFor: 'tc-requirement-input' }, text.requirementLabel),
+                        h('textarea', {
+                          id: 'tc-requirement-input',
+                          ref: requirementInputRef,
+                          className: 'tc-textarea',
+                          rows: 4,
+                          value: form.requirement,
+                          placeholder: text.requirementPlaceholder,
+                          disabled: inputsLocked,
+                          'aria-invalid': formErrorField === 'requirement' ? 'true' : undefined,
+                          onChange: event => {
+                            const value = event.target.value;
+                            setForm(previous => ({ ...previous, requirement: value }));
+                            if (formError) setFormError('');
+                            if (formErrorField) setFormErrorField('');
+                          },
+                        })),
+                      (clarifyBusy && !research && !clarify)
+                        ? h('div', { className: 'tc-badge tc-badge-research', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, text.researchingBadge)
+                        : null,
+                      research && !(clarify && clarify.stage === 'questions') ? renderResearchBlock(research, false) : null,
+                      renderLaunchFields({
+                        value: launchForm,
+                        onChange: setLaunchField,
+                        idPrefix: 'tc-compose',
+                        showHeading: true,
+                      }),
+                      formError ? h('div', { id: 'tc-create-error', className: 'tc-inline-error', role: 'alert' }, formError) : null,
+                      clarifyPanel,
+                      h('div', { className: 'tc-compose-foot' },
+                        h('label', { className: 'tc-switch', title: text.startNowHint },
+                          h('input', {
+                            type: 'checkbox',
+                            checked: form.start,
+                            disabled: startLocked,
+                            onChange: event => {
+                              startTouchedRef.current = true;
+                              setForm(previous => ({ ...previous, start: event.target.checked }));
+                            },
+                          }),
+                          h('span', null, text.startNowLabel)),
+                        clarifyActive
+                          ? h('span', { className: 'tc-muted' }, text.clarifyContinueHint)
+                          : h('button', {
+                              type: 'submit',
+                              className: 'tc-btn tc-btn-primary',
+                              disabled: creating || clarifyBusy || form.requirement.trim().length === 0,
+                              'aria-busy': (creating || clarifyBusy) ? 'true' : undefined,
+                            }, (creating || clarifyBusy) ? text.analyzing : text.create)))
+                  : null)
+                : null,
+              existingOpen ? existingPanel : null,
+              h('section', { className: 'tc-list', 'aria-label': text.listLabel },
+                toolbar,
+                loading && cards.length === 0
+                  ? h('div', { className: 'tc-empty', role: 'status' }, text.loading)
+                  : cards.length === 0
+                    ? (loadError ? null : renderEmptyState())
+                    : visibleCards.length === 0
+                      ? h('div', { className: 'tc-empty tc-empty-compact', role: 'status' },
+                          h('p', { className: 'tc-empty-body' }, text.filterEmpty),
+                          h('div', { className: 'tc-empty-actions' },
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-ghost',
+                              onClick: resetCardFilters,
+                            }, text.filterReset),
+                            statusFilter !== 'archived' && statusFilter !== 'trash' && archivedCards.length > 0
+                              ? h('button', {
+                                  type: 'button',
+                                  className: 'tc-btn tc-btn-ghost',
+                                  onClick: () => {
+                                    setStatusFilter('archived');
+                                    setCardQuery('');
+                                  },
+                                }, `${text.filterArchived} (${archivedCards.length})`)
+                              : null))
+                      : visibleCards.map(renderCard))));
+        }
+
+        let disposeSidebar = null;
+        let disposeMain = null;
+        let disposeSettingsSection = null;
+        let currentLocation = null;
+        let mainMountCount = 0;
+        let placementClosed = false;
+
+        function MainTaskCardsView(props) {
+          useEffect(() => {
+            mainMountCount += 1;
+            return () => { mainMountCount = Math.max(0, mainMountCount - 1); };
+          }, []);
+          return h(TaskCardsPanel, { ...props, onEntryLocation: syncEntryLocation });
+        }
+
+        function SettingsTaskCardsView(props) {
+          return h(TaskCardsPanel, { ...props, onEntryLocation: syncEntryLocation });
+        }
+
+        /** 正在显示任务卡片主面板时切回会话区域，避免注销入口后留下空白页。 */
+        const resetOwnedMainPanel = () => {
+          if (mainMountCount <= 0) return;
+          try {
+            const layout = (typeof ctx.get === 'function' ? ctx.get('layout') : undefined) ?? ctx.layout;
+            if (layout && typeof layout.selectPanel === 'function') layout.selectPanel(null);
+          } catch {
+            // 宿主未暴露 layout 服务时由外壳自行处理失效面板。
+          }
+        };
+
+        /** 按设置挂载或注销侧栏、主面板与设置页入口；位置变更不需重载插件。 */
+        function syncEntryLocation(value) {
+          if (placementClosed) return;
+          const next = ENTRY_LOCATION_VALUES.includes(value) ? value : 'both';
+          if (currentLocation === next) return;
+          const previous = currentLocation;
+          currentLocation = next;
+          const wantSidebar = next === 'both' || next === 'sidebar';
+          const wantSettings = next === 'both' || next === 'settings';
+          if (wantSidebar && !disposeSidebar) {
+            disposeMain = ctx.slots.inject('main', () => ctx.slots.register({
+              name: 'main',
+              key: 'makeit',
+            }, MainTaskCardsView));
+            disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+              name: 'sidebar.panellist',
+              id: 'makeit',
+              order: 16,
+              label: slotLabel,
+            }, TaskCardsIcon));
+          } else if (!wantSidebar) {
+            if (previous === 'both' || previous === 'sidebar') resetOwnedMainPanel();
+            if (disposeSidebar) {
+              try { disposeSidebar(); } catch {}
+              disposeSidebar = null;
+            }
+            if (disposeMain) {
+              try { disposeMain(); } catch {}
+              disposeMain = null;
+            }
+          }
+          if (wantSettings && !disposeSettingsSection) {
+            try {
+              disposeSettingsSection = ctx.slots.inject('settings.section', () => ctx.slots.register({
+                name: 'settings.section',
+                id: 'dsh-makeit',
+                order: 40,
+                label: () => dictFor(locale).title,
+              }, SettingsTaskCardsView));
+            } catch {
+              disposeSettingsSection = null;
+            }
+          } else if (!wantSettings && disposeSettingsSection) {
+            try { disposeSettingsSection(); } catch {}
+            disposeSettingsSection = null;
+          }
+        }
+
+        ctx.effect(() => {
+          let stopped = false;
+          syncEntryLocation('both');
+          // 首屏读一次持久化位置，避免必须打开面板后才知道入口该出现在哪里。
+          void (async () => {
+            try {
+              const response = await fetch(API_URL, {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { accept: 'application/json', 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'settings' }),
+              });
+              if (!response.ok) return;
+              const data = await response.json();
+              if (!stopped && data && data.ok && data.settings) syncEntryLocation(data.settings.entryLocation);
+            } catch {
+              // API 暂不可用时保留默认双入口；面板内的设置加载会再次同步。
+            }
+          })();
+          return () => {
+            stopped = true;
+            placementClosed = true;
+            if (currentLocation === 'both' || currentLocation === 'sidebar') resetOwnedMainPanel();
+            if (disposeSidebar) {
+              try { disposeSidebar(); } catch {}
+              disposeSidebar = null;
+            }
+            if (disposeMain) {
+              try { disposeMain(); } catch {}
+              disposeMain = null;
+            }
+            if (disposeSettingsSection) {
+              try { disposeSettingsSection(); } catch {}
+              disposeSettingsSection = null;
+            }
+          };
+        }, 'dsh-makeit: entry placement');
+      },
+    };
+  },
+});

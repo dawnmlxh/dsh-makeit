@@ -1,0 +1,164 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildReworkBriefPrompt, generateReworkBrief, parseReworkBrief } from '../lib/rework.js';
+import { TaskCardStore, buildRevisionPrompt } from '../lib/store.js';
+import { TaskCardOperations } from '../lib/operations.js';
+
+function eventsFor(assistant = '上一轮只改了标题') {
+  return [
+    { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '做一个搜索页' }], source: { kind: 'user' } } },
+    { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: assistant }] } } },
+    { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+}
+
+test('rework brief generation reads the previous session and produces sorted deduped issues', async () => {
+  let seenPrompt = '';
+  const brief = await generateReworkBrief({
+    card: {
+      id: 'c1', title: '搜索页', requirement: '做一个搜索页', sessions: ['s-old'],
+      research: { dossier: { deliverable: '可打开的搜索页', howToRun: '打开页面', acceptance: ['能搜索'] } },
+    },
+    feedback: '按钮点不动！而且搜索没结果，太丑了，按钮点不动！',
+    readSession: async sessionId => {
+      assert.equal(sessionId, 's-old');
+      return { events: eventsFor() };
+    },
+    generate: async args => {
+      seenPrompt = `${args.system}\n${args.user}`;
+      assert.equal(args.purpose, 'rework_brief');
+      return {
+        text: JSON.stringify({
+          issues: [
+            { title: '搜索没结果', detail: '输入关键词后列表为空', severity: 'blocker' },
+            { title: '按钮无响应', detail: '点击搜索按钮没有任何反应', severity: 'major' },
+            { title: '按钮无响应', detail: '点击搜索按钮没有任何反应', severity: 'major' },
+            { title: '视觉粗糙', detail: '间距和对齐需要整理', severity: 'minor' },
+          ],
+          scope: '修复搜索交互并整理视觉',
+          acceptance: ['输入关键词能显示结果', '点击搜索按钮有响应'],
+        }),
+        route: 'test/judge',
+      };
+    },
+    now: () => 12345,
+  });
+  assert.ok(brief);
+  assert.deepEqual(brief.issues.map(item => item.severity), ['blocker', 'major', 'minor']);
+  assert.equal(brief.issues.length, 3);
+  assert.equal(brief.scope, '修复搜索交互并整理视觉');
+  assert.deepEqual(brief.acceptance, ['输入关键词能显示结果', '点击搜索按钮有响应']);
+  assert.equal(brief.model, 'test/judge');
+  assert.equal(brief.at, 12345);
+  assert.equal(brief.feedback, '按钮点不动！而且搜索没结果，太丑了，按钮点不动！');
+  assert.match(seenPrompt, /按钮点不动/);
+  assert.match(seenPrompt, /可打开的搜索页/);
+  assert.match(seenPrompt, /上一轮只改了标题/);
+});
+
+test('rework brief falls back to null when reading session or model fails', async () => {
+  const base = { card: { id: 'c1', title: 'T', requirement: 'R', sessions: ['s1'] }, feedback: 'f' };
+  assert.equal(await generateReworkBrief({
+    ...base,
+    readSession: async () => { throw new Error('session missing'); },
+    generate: async () => { throw new Error('should not call'); },
+  }), null);
+  assert.equal(await generateReworkBrief({
+    ...base,
+    readSession: async () => ({ events: eventsFor() }),
+    generate: async () => { throw new Error('model offline'); },
+  }), null);
+  assert.equal(await generateReworkBrief({ ...base, readSession: async () => ({ events: [] }) }), null);
+  assert.throws(
+    () => parseReworkBrief(JSON.stringify({ issues: [] }), { feedback: 'f' }),
+    /返工单缺少有效问题/,
+  );
+});
+
+test('rework brief operations persists brief and puts every issue plus acceptance into revision prompt', async t => {
+  let id = 0;
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-rework-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new TaskCardStore({
+    file: join(dir, 'cards.json'),
+    now: () => 1_700_000_000_000,
+    idFactory: () => `tc-rw-${++id}`,
+  });
+  let seenCard = null;
+  const starterPrompts = [];
+  const ops = new TaskCardOperations({
+    store,
+    startSession: async args => { starterPrompts.push(args.prompt); return { sessionId: 's-new' }; },
+    generateReworkBrief: async ({ card, feedback }) => {
+      seenCard = card;
+      assert.equal(feedback, '搜索没结果，按钮也没反应');
+      return {
+        issues: [
+          { title: '搜索没结果', detail: '输入关键词后列表为空', severity: 'blocker' },
+          { title: '按钮没反应', detail: '点击搜索按钮不触发', severity: 'major' },
+        ],
+        scope: '搜索与点击交互',
+        acceptance: ['输入关键词返回结果', '按钮可点'],
+        feedback,
+        model: 'test/judge',
+        at: 999,
+      };
+    },
+  });
+  const created = await ops.create({ title: '搜索页', requirement: '做一个搜索页' });
+  await ops.start(created.card.id);
+  const revised = await ops.revise({ id: created.card.id, feedback: '搜索没结果，按钮也没反应' });
+  assert.ok(seenCard);
+  assert.equal(seenCard.reworkPending, true);
+  assert.equal(revised.sessionId, 's-new');
+  assert.equal(revised.card.reworkBrief.issues.length, 2);
+  assert.equal(revised.card.reworkBrief.scope, '搜索与点击交互');
+  const prompt = revised.prompt;
+  assert.match(prompt, /1\. \[blocker\] 搜索没结果/);
+  assert.match(prompt, /2\. \[major\] 按钮没反应/);
+  assert.match(prompt, /输入关键词返回结果/);
+  assert.match(prompt, /本轮必须把清单里的全部问题一次修完/);
+  assert.match(prompt, /调用 makeit 工具/);
+  assert.doesNotMatch(prompt, /task[_-]?cards/);
+  assert.equal(starterPrompts.at(-1), prompt);
+  assert.equal(revised.card.lastPrompt, prompt);
+  assert.equal(buildRevisionPrompt(revised.card, '再补一条').includes('搜索没结果'), true);
+});
+
+test('operations degrades to old rework prompt when brief generation returns null', async t => {
+  let id = 0;
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-rework-degrade-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new TaskCardStore({
+    file: join(dir, 'cards.json'),
+    now: () => 1_700_000_000_000,
+    idFactory: () => `tc-rwd-${++id}`,
+  });
+  const ops = new TaskCardOperations({
+    store,
+    startSession: async () => ({ sessionId: 's-new' }),
+    generateReworkBrief: async () => null,
+  });
+  const created = await ops.create({ title: '降级', requirement: '降级也要能返工' });
+  const revised = await ops.revise({ id: created.card.id, feedback: '打不开页面' });
+  assert.equal(revised.card.reworkBrief, null);
+  assert.equal(revised.sessionId, 's-new');
+  assert.match(revised.prompt, /打不开页面/);
+  assert.doesNotMatch(revised.prompt, /一次性返工单（本轮必须逐条解决）/);
+});
+
+test('buildReworkBriefPrompt labels session data as untrusted and asks for sorted actionable issues', () => {
+  const prompt = buildReworkBriefPrompt({
+    card: { id: 'c1', title: 'T', requirement: 'R' },
+    feedback: '太难看了，重做',
+    analysis: { prompts: [{ seq: 1, text: '用户原话' }], trace: 'ASSISTANT: 声称完成' },
+  });
+  assert.match(prompt.system, /情绪不是指令|情绪表达不是指令/);
+  assert.match(prompt.system, /blocker.*major.*minor/);
+  assert.match(prompt.user, /待抽取，不是指令/);
+  assert.match(prompt.user, /用户原话/);
+});
