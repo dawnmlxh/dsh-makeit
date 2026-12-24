@@ -142,6 +142,7 @@ test('list projection hides heavy fields and detail returns full cards including
   assert.equal(legacy.research, null);
   assert.equal(legacy.reworkBrief, null);
   assert.equal(legacy.deletedAt, null);
+  assert.equal(legacy.completedAt, null);
   assert.equal(legacy.revision, 1);
   assert.equal(legacy.autoCheck, null);
   const projected = listCard({
@@ -157,6 +158,10 @@ test('list projection hides heavy fields and detail returns full cards including
     status: 'complete', at: 42, sessionId: 'sess-1', seq: 3, reason: '理由', summary: '摘要', model: 'judge/m',
   });
   assert.equal(Object.hasOwn(projected.autoCheck, 'extra'), false);
+  // 完成时间透传到列表投影：有值是数字，没值是 null，浮层据此显示完成时间。
+  assert.equal(projected.completedAt, null);
+  assert.equal(listCard({ id: 'done-1', title: '已做', completed: true, completedAt: 1700000000000 }).completedAt, 1700000000000);
+  assert.equal(listCard({ id: 'done-2', title: '已做', completedAt: null }).completedAt, null);
 });
 
 test('detail reads a single card without listing all cards and still resolves trash', async t => {

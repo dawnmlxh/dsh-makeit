@@ -122,6 +122,7 @@ const PUBLIC_CARD_SCHEMA = {
     completionSource: { type: 'string' },
     revision: { type: 'integer' },
     deletedAt: { type: 'json' },
+    completedAt: { type: 'json' },
     observation: { type: 'json' },
     autoCheck: { type: 'json' },
   },

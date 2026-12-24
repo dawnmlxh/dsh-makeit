@@ -424,7 +424,7 @@ window.__ModuleLoader__.load({
         composeShowAria: '展开新建任务表单',
         composeHideAria: '收起新建任务表单',
         titleLabel: '标题（可选）',
-        titlePlaceholder: '例如：修复移动端导航栏遮挡',
+        titlePlaceholder: '例如：给爸妈做一个记账小网页',
         requirementLabel: '原始需求',
         requirementPlaceholder: '例如：做一个能拖入 Excel 自动汇总的报销表网页，打开就能看到汇总表。越具体越准。',
         startNowLabel: '创建后立即开始做',
@@ -751,6 +751,8 @@ window.__ModuleLoader__.load({
         floatConfirmAria: '确认完成：{title}',
         floatWaiting: '待确认',
         floatRework: '待返工',
+        floatWaitingCount: '待确认 {count}',
+        floatReworkCount: '待返工 {count}',
         floatInProgress: '进行中',
         floatCompleted: '已完成',
         floatDoneCount: '{done}/{total} 完成',
@@ -762,6 +764,35 @@ window.__ModuleLoader__.load({
         floatActionFailed: '操作失败：{message}',
         floatExpandAria: '展开任务进度浮层',
         floatPopoverAria: '任务进度浮层',
+        floatAttention: '需要你处理：{parts}',
+        floatSummaryLabel: '完成说明',
+        floatReasonLabel: '判定依据',
+        floatJudgeModel: '判定模型 {model}',
+        floatSourceAuto: '自动判定',
+        floatSourceAgent: 'Agent 自报',
+        floatFeedbackLabel: '最近反馈',
+        floatBriefIssues: '返工单：{count} 个问题',
+        floatGoDetail: '看详情',
+        floatGoRework: '去返工',
+        floatGoStart: '去开始',
+        floatNotStarted: '还没开始',
+        floatPhaseRunning: '运行中',
+        floatPhaseIdle: '空闲',
+        floatPhaseFailed: '失败',
+        floatCompletedBy: '完成方式',
+        floatCompletedAuto: '模型验收 + 你已确认',
+        floatCompletedAgent: 'Agent 验收 + 你已确认',
+        floatCompletedOverride: '人工覆写（模型未验收）',
+        floatCompletedAt: '完成时间：{time}',
+        floatUpdatedAt: '更新于 {time}',
+        floatOnlyAction: '只看需要我处理的',
+        floatNoAction: '没有需要你处理的',
+        floatMoreCards: '还有 {count} 张 · 打开完整面板查看',
+        floatRetry: '重试',
+        floatNewIdea: '新建想法',
+        floatCurrentSession: '当前会话',
+        floatDueShort: '截止 {date}',
+        floatOverdueShort: '已逾期',
         cardHistory: '任务历史（{count}）',
         historyCreated: '创建',
         historyCompleted: '完成',
@@ -798,7 +829,7 @@ window.__ModuleLoader__.load({
         composeShowAria: 'Expand new task form',
         composeHideAria: 'Collapse new task form',
         titleLabel: 'Title (optional)',
-        titlePlaceholder: 'e.g. Fix the mobile navigation overlap',
+        titlePlaceholder: 'e.g. A small expense page for my parents',
         requirementLabel: 'Original requirement',
         requirementPlaceholder: 'e.g. Build a web page that sums up an expense sheet when I drag an Excel file onto it, and shows the totals right away. More specific means more accurate.',
         startNowLabel: 'Start building right after creating',
@@ -1125,6 +1156,8 @@ window.__ModuleLoader__.load({
         floatConfirmAria: 'Confirm done: {title}',
         floatWaiting: 'Pending',
         floatRework: 'Rework',
+        floatWaitingCount: 'Pending {count}',
+        floatReworkCount: 'Rework {count}',
         floatInProgress: 'In progress',
         floatCompleted: 'Completed',
         floatDoneCount: '{done}/{total} done',
@@ -1136,6 +1169,35 @@ window.__ModuleLoader__.load({
         floatActionFailed: 'Action failed: {message}',
         floatExpandAria: 'Open task progress popover',
         floatPopoverAria: 'Task progress popover',
+        floatAttention: 'Needs you: {parts}',
+        floatSummaryLabel: 'Completion note',
+        floatReasonLabel: 'Reason',
+        floatJudgeModel: 'Judge model {model}',
+        floatSourceAuto: 'Automatic',
+        floatSourceAgent: 'Reported by agent',
+        floatFeedbackLabel: 'Latest feedback',
+        floatBriefIssues: 'Rework brief: {count} issue(s)',
+        floatGoDetail: 'Details',
+        floatGoRework: 'Start rework',
+        floatGoStart: 'Start it',
+        floatNotStarted: 'Not started yet',
+        floatPhaseRunning: 'Running',
+        floatPhaseIdle: 'Idle',
+        floatPhaseFailed: 'Failed',
+        floatCompletedBy: 'Completed by',
+        floatCompletedAuto: 'Model verified + you confirmed',
+        floatCompletedAgent: 'Agent verified + you confirmed',
+        floatCompletedOverride: 'Human override (not machine-verified)',
+        floatCompletedAt: 'Completed {time}',
+        floatUpdatedAt: 'Updated {time}',
+        floatOnlyAction: 'Only what needs me',
+        floatNoAction: 'Nothing waiting on you',
+        floatMoreCards: '{count} more · open the full panel',
+        floatRetry: 'Retry',
+        floatNewIdea: 'New idea',
+        floatCurrentSession: 'Current session',
+        floatDueShort: 'Due {date}',
+        floatOverdueShort: 'Overdue',
         cardHistory: 'History ({count})',
         historyCreated: 'Created',
         historyCompleted: 'Completed',
@@ -1441,7 +1503,7 @@ window.__ModuleLoader__.load({
       ".tc-float-trigger:focus-visible{outline:2px solid var(--tc-brand);outline-offset:2px;}",
       ".tc-float-top{display:flex;align-items:center;gap:6px;min-width:0;}",
       ".tc-float-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;line-height:1.3;color:var(--tc-text);}",
-      ".tc-float-badge{flex:0 0 auto;font-size:11px;line-height:1.2;padding:1px 5px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:6px;color:var(--tc-text);white-space:nowrap;}",
+      ".tc-float-badge{flex:0 0 auto;font-size:11px;line-height:1.2;padding:1px 5px;border:1px solid var(--tc-line);border-radius:6px;color:var(--tc-text);white-space:nowrap;}",
       ".tc-float-bottom{display:flex;align-items:center;gap:6px;min-width:0;}",
       ".tc-float-bar{flex:0 0 42px;height:4px;border-radius:4px;background:color-mix(in srgb,var(--tc-sub) 18%,transparent);overflow:hidden;}",
       ".tc-float-bar-fill{display:block;height:100%;border-radius:inherit;background:var(--tc-brand);}",
@@ -1476,6 +1538,27 @@ window.__ModuleLoader__.load({
       ".tc-float-row-selected{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
       ".tc-float-row-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
       ".tc-float-row-status{flex:0 0 auto;font-size:11px;color:var(--tc-sub);white-space:nowrap;}",
+      ".tc-float-row{flex-direction:column;align-items:stretch;gap:2px;}",
+      ".tc-float-row-main{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;}",
+      ".tc-float-row-meta{display:block;font-size:10px;line-height:1.4;color:var(--tc-sub);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}",
+      ".tc-float-attention{display:flex;align-items:center;gap:6px;width:100%;min-height:26px;padding:4px 8px;border:1px solid var(--tc-line-strong);border-radius:7px;background:transparent;color:var(--tc-text);font:inherit;font-size:11px;font-weight:600;line-height:1.3;text-align:left;cursor:pointer;white-space:normal;overflow-wrap:anywhere;}",
+      ".tc-float-attention:hover{background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-float-attention:focus-visible{outline:2px solid var(--tc-brand);outline-offset:2px;}",
+      ".tc-float-cardmeta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:10px;line-height:1.4;color:var(--tc-sub);font-variant-numeric:tabular-nums;}",
+      ".tc-float-cardmeta-overdue{color:var(--dsw-alias-state-error-primary);font-weight:600;}",
+      ".tc-float-block{display:flex;flex-direction:column;gap:2px;min-width:0;}",
+      ".tc-float-block-label{font-size:10px;font-weight:600;line-height:1.4;color:var(--tc-sub);}",
+      ".tc-float-block-text{margin:0;font-size:12px;line-height:1.5;color:var(--tc-text);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;}",
+      ".tc-float-block-text-2{-webkit-line-clamp:2;}",
+      ".tc-float-block-text-3{-webkit-line-clamp:3;}",
+      ".tc-float-source{display:inline-flex;align-items:center;font-size:10px;line-height:1.3;padding:0 4px;border:1px solid var(--tc-line);border-radius:5px;color:var(--tc-sub);white-space:nowrap;}",
+      ".tc-float-inline-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:10px;line-height:1.4;color:var(--tc-sub);overflow-wrap:anywhere;}",
+      ".tc-float-list-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}",
+      ".tc-float-filter{display:inline-flex;align-items:center;gap:5px;min-height:22px;padding:0 7px;border:1px solid var(--tc-line);border-radius:6px;background:transparent;color:var(--tc-sub);font:inherit;font-size:10px;line-height:1.3;cursor:pointer;white-space:nowrap;}",
+      ".tc-float-filter:hover{border-color:var(--tc-line-strong);color:var(--tc-text);}",
+      ".tc-float-filter[aria-pressed='true']{border-color:var(--tc-brand);color:var(--tc-text);font-weight:600;}",
+      ".tc-float-more{display:flex;width:100%;justify-content:center;min-height:24px;padding:2px 8px;border:1px dashed var(--tc-line);border-radius:6px;background:transparent;color:var(--tc-sub);font:inherit;font-size:10px;line-height:1.3;cursor:pointer;white-space:normal;}",
+      ".tc-float-more:hover{border-color:var(--tc-line-strong);color:var(--tc-text);}",
       ".tc-float-error{margin:0;padding:4px 0 4px 8px;border-left:2px solid var(--dsw-alias-state-error-primary);font-size:11px;line-height:1.45;color:var(--tc-text);overflow-wrap:anywhere;}",
       "@media (max-width:900px){.tc-float-trigger{width:180px;max-width:40vw;}.tc-float-meta{font-size:10px;}}",
       "@media (prefers-reduced-motion:reduce){.tc-float-root *{transition:none !important;animation:none !important;}}",
@@ -1752,6 +1835,18 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             if (typeof onEntryLocation === 'function') onEntryLocation(settings.entryLocation);
           }, [onEntryLocation, settings.entryLocation]);
+
+          // 浮层点了「看详情 / 去返工 / 去开始」：等卡片到位后切回「全部」、清空搜索并展开目标卡。
+          useEffect(() => {
+            if (!pendingFocusCardId) return;
+            if (!Array.isArray(cards) || cards.length === 0) return;
+            const target = cards.find(card => card && card.id === pendingFocusCardId);
+            pendingFocusCardId = '';
+            if (!target) return;
+            setStatusFilter('all');
+            setCardQuery('');
+            setCardExpanded(previous => ({ ...previous, [target.id]: true }));
+          }, [cards]);
 
           // 功课/澄清输出出现或进入下一轮时，自动滚到输出区，避免长表单下用户手动找。
           const clarifyScrollKey = !clarify
@@ -4823,7 +4918,6 @@ window.__ModuleLoader__.load({
                       h('details', {
                         className: 'tc-session-options',
                         'data-launch-collapse': 'true',
-                        'aria-expanded': launchOptionsOpen ? 'true' : 'false',
                         onToggle: event => {
                           const next = event?.currentTarget?.open === true;
                           if (next !== launchOptionsOpen) setLaunchOptionsOpen(next);
@@ -4903,6 +4997,35 @@ window.__ModuleLoader__.load({
           return { key: 'progress', label: text.floatInProgress };
         }
 
+        /** 浮层跳转时记下要定位的卡片；完整面板挂载后据此把筛选切回「全部」并展开该卡。 */
+        let pendingFocusCardId = '';
+
+        /** 会话观察阶段的可读文案；没有 observation 或未知阶段时返回空串。 */
+        function floatPhaseLabel(card, text) {
+          const phase = card && card.observation && typeof card.observation === 'object' ? card.observation.phase : '';
+          if (phase === 'running') return text.floatPhaseRunning;
+          if (phase === 'idle') return text.floatPhaseIdle;
+          if (phase === 'failed') return text.floatPhaseFailed;
+          return '';
+        }
+
+        /** 卡片头部元信息：优先级、截止（含逾期）、更新时间；没有内容时返回空数组。 */
+        function floatCardMetaParts(card, text, lang) {
+          const parts = [];
+          if (card.priority === 'high') parts.push(text.priorityHigh);
+          else if (card.priority === 'low') parts.push(text.priorityLow);
+          const due = typeof card.dueDate === 'string' ? card.dueDate.trim() : '';
+          if (due) {
+            parts.push(fillTemplate(text.floatDueShort, { date: due }));
+            if (due < localDateKey() && card.completed !== true && card.archived !== true) {
+              parts.push(text.floatOverdueShort);
+            }
+          }
+          const updated = formatTime(card.updatedAt, lang);
+          if (updated) parts.push(fillTemplate(text.floatUpdatedAt, { time: updated }));
+          return parts;
+        }
+
         /** 对话页右上角悬浮的紧凑进度卡；点击在右上角展开浮层，不离开当前对话。 */
         function FloatProgressCard({ sessionId } = {}) {
           const [, setLocaleTick] = useState(0);
@@ -4919,6 +5042,7 @@ window.__ModuleLoader__.load({
           const [open, setOpen] = useState(false);
           const [selectedId, setSelectedId] = useState('');
           const [busyId, setBusyId] = useState('');
+          const [onlyAction, setOnlyAction] = useState(false);
           const aliveRef = useRef(true);
           const rootRef = useRef(null);
 
@@ -4981,7 +5105,9 @@ window.__ModuleLoader__.load({
             return undefined;
           }, [open]);
 
-          const openFullPanel = () => {
+          /** 打开完整面板；带 cardId 时记下来，等面板挂载后定位并展开那张卡。 */
+          const openFullPanel = cardId => {
+            pendingFocusCardId = typeof cardId === 'string' && cardId ? cardId : '';
             try {
               const layout = (typeof ctx.get === 'function' ? ctx.get('layout') : undefined) ?? ctx.layout;
               if (layout && typeof layout.selectPanel === 'function') layout.selectPanel('makeit');
@@ -5022,20 +5148,143 @@ window.__ModuleLoader__.load({
 
           const activeCards = cards.filter(card => card && card.archived !== true && typeof card.deletedAt !== 'number');
           const total = activeCards.length;
+          const isWaiting = card => card.completed !== true && card.machineVerified === true;
+          const isRework = card => card.completed !== true && card.machineVerified !== true && Number(card.rejectedCount) > 0;
+          const isDoing = card => card.completed !== true && card.machineVerified !== true && Number(card.rejectedCount) === 0;
           const done = activeCards.filter(card => card.completed === true).length;
-          const waiting = activeCards.filter(card => card.completed !== true && card.machineVerified === true).length;
-          const rework = activeCards.filter(card => card.completed !== true && card.machineVerified !== true && Number(card.rejectedCount) > 0).length;
+          const waiting = activeCards.filter(isWaiting).length;
+          const rework = activeCards.filter(isRework).length;
+          const doing = activeCards.filter(isDoing).length;
           const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+          const firstWaiting = activeCards.find(isWaiting) || null;
+          const firstRework = activeCards.find(isRework) || null;
           const currentCard = activeCards.find(card => Array.isArray(card.sessions) && sessionId && card.sessions.includes(sessionId)) || null;
-          const selectedCard = activeCards.find(card => card.id === selectedId) || currentCard || activeCards[0] || null;
+          // 默认选中顺序：上次选中 → 当前会话关联卡 → 第一张待确认 → 第一张待返工 → 第一张进行中。
+          const selectedCard = activeCards.find(card => card.id === selectedId)
+            || currentCard
+            || firstWaiting
+            || firstRework
+            || activeCards[0]
+            || null;
           const selectedStatus = selectedCard ? floatStatusInfo(selectedCard, text) : null;
           const triggerTitle = !loaded ? text.floatLoading : currentCard ? currentCard.title : total > 0 ? text.floatOverallTitle : text.floatEmpty;
-          const triggerBadge = currentCard
-            ? floatStatusInfo(currentCard, text).label
-            : total > 0 ? `${percent}%` : '—';
+          // 徽章优先级：待确认 > 待返工 > 当前卡状态 > 百分比。
+          const triggerBadge = waiting > 0
+            ? fillTemplate(text.floatWaitingCount, { count: waiting })
+            : rework > 0
+              ? fillTemplate(text.floatReworkCount, { count: rework })
+              : currentCard
+                ? floatStatusInfo(currentCard, text).label
+                : total > 0 ? `${percent}%` : '—';
           const triggerMeta = fillTemplate(text.floatDoneCount, { done, total })
             + (waiting > 0 ? ` · ${text.floatWaiting} ${waiting}` : '')
             + (rework > 0 ? ` · ${text.floatRework} ${rework}` : '');
+          // 「需要你处理」只列非零项；两项都是 0 时整行不显示。
+          const attentionParts = [];
+          if (waiting > 0) attentionParts.push(`${text.floatWaiting} ${waiting}`);
+          if (rework > 0) attentionParts.push(`${text.floatRework} ${rework}`);
+          const needsAction = card => isWaiting(card) || isRework(card);
+          const listedCards = onlyAction ? activeCards.filter(needsAction) : activeCards;
+
+          /** 完成方式：人工覆写 / Agent 验收 / 模型验收，都需你已确认。 */
+          const completionSourceText = card => {
+            if (card.overridden === true) return text.floatCompletedOverride;
+            return card.completionSource === 'agent_tool' ? text.floatCompletedAgent : text.floatCompletedAuto;
+          };
+
+          /** 判定来源标签：Agent 自报 或 自动判定。 */
+          const judgeSourceText = card => (card.completionSource === 'agent_tool' ? text.floatSourceAgent : text.floatSourceAuto);
+
+          /** 渲染一行「标签 + 文本」块；文本为空时整块不输出。 */
+          const floatBlock = (label, value, clamp) => {
+            const body = typeof value === 'string' ? value.trim() : '';
+            if (!body) return null;
+            return h('div', { className: 'tc-float-block' },
+              h('span', { className: 'tc-float-block-label' }, label),
+              h('p', { className: `tc-float-block-text tc-float-block-text-${clamp}` }, body));
+          };
+
+          /** 选中卡片的详情块：按状态只显示「要不要动手」相关的信息。 */
+          const renderSelectedCard = card => {
+            const status = floatStatusInfo(card, text);
+            const sessions = Array.isArray(card.sessions) ? card.sessions : [];
+            const phase = floatPhaseLabel(card, text);
+            const auto = card.autoCheck && typeof card.autoCheck === 'object' ? card.autoCheck : null;
+            const briefIssues = card.reworkBrief && typeof card.reworkBrief === 'object' ? Number(card.reworkBrief.issueCount) || 0 : 0;
+            // 标题通常由需求截取而来，重复时不再渲染需求，避免同一句话出现两遍。
+            const requirement = typeof card.requirement === 'string' ? card.requirement.trim() : '';
+            const title = typeof card.title === 'string' ? card.title.trim() : '';
+            const showRequirement = requirement.length > 0
+              && requirement !== title
+              && !(title && requirement.startsWith(title));
+            const metaParts = floatCardMetaParts(card, text, lang);
+            const detailButton = h('button', {
+              type: 'button',
+              className: 'tc-float-btn',
+              onClick: () => openFullPanel(card.id),
+            }, text.floatGoDetail);
+
+            const body = [];
+            if (isWaiting(card)) {
+              body.push(floatBlock(text.floatSummaryLabel, card.completionSummary, 3));
+              body.push(floatBlock(text.floatReasonLabel, auto && auto.reason, 2));
+              const sourceBits = [];
+              if (auto && auto.model) sourceBits.push(fillTemplate(text.floatJudgeModel, { model: auto.model }));
+              sourceBits.push(judgeSourceText(card));
+              body.push(h('div', { className: 'tc-float-inline-meta' }, sourceBits.map((bit, index) => h('span', { key: index }, bit))));
+              body.push(h('div', { className: 'tc-float-card-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'tc-float-btn tc-float-btn-primary',
+                  disabled: busyId === card.id,
+                  'aria-label': fillTemplate(text.floatConfirmAria, { title: card.title }),
+                  onClick: () => { void confirmCard(card); },
+                }, busyId === card.id ? text.floatConfirming : text.floatConfirm),
+                detailButton));
+            } else if (isRework(card)) {
+              body.push(floatBlock(text.floatFeedbackLabel, card.lastFeedback, 2));
+              if (briefIssues > 0) {
+                body.push(h('p', { className: 'tc-float-note' }, fillTemplate(text.floatBriefIssues, { count: briefIssues })));
+              }
+              body.push(h('div', { className: 'tc-float-card-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'tc-float-btn tc-float-btn-primary',
+                  onClick: () => openFullPanel(card.id),
+                }, text.floatGoRework)));
+            } else if (card.completed === true) {
+              body.push(floatBlock(text.floatSummaryLabel, card.completionSummary, 3));
+              body.push(h('div', { className: 'tc-float-inline-meta' },
+                h('span', null, `${text.floatCompletedBy}：${completionSourceText(card)}`)));
+              const finishedAt = typeof card.completedAt === 'number' && card.completedAt > 0 ? card.completedAt : card.updatedAt;
+              const finishedText = formatTime(finishedAt, lang);
+              if (finishedText) {
+                body.push(h('p', { className: 'tc-float-note' }, fillTemplate(text.floatCompletedAt, { time: finishedText })));
+              }
+              body.push(h('div', { className: 'tc-float-card-actions' }, detailButton));
+            } else if (sessions.length > 0) {
+              if (phase) body.push(h('p', { className: 'tc-float-note' }, `${text.floatInProgress} · ${phase}`));
+            } else {
+              body.push(h('p', { className: 'tc-float-note' }, text.floatNotStarted));
+              body.push(h('div', { className: 'tc-float-card-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'tc-float-btn',
+                  onClick: () => openFullPanel(card.id),
+                }, text.floatGoStart)));
+            }
+
+            return h('div', { className: 'tc-float-card' },
+              h('div', { className: 'tc-float-card-head' },
+                h('span', { className: 'tc-float-card-title' }, card.title),
+                h('span', { className: 'tc-float-badge' }, status.label)),
+              metaParts.length > 0 ? h('div', { className: 'tc-float-cardmeta' }, metaParts.map((part, index) => h('span', { key: index }, part))) : null,
+              showRequirement ? h('p', { className: 'tc-float-req' }, requirement) : null,
+              sessions.length > 0
+                ? h('div', { className: 'tc-float-meta' }, fillTemplate(text.floatSessions, { count: sessions.length }) + (phase ? ` · ${phase}` : ''))
+                : null,
+              ...body);
+          };
 
           const popover = open ? h('div', {
             id: 'tc-float-popover',
@@ -5069,51 +5318,81 @@ window.__ModuleLoader__.load({
                 'aria-valuenow': done,
                 'aria-label': text.floatOverallTitle,
               }, h('span', { className: 'tc-float-bar-fill', style: { width: `${percent}%` } })),
-              h('div', { className: 'tc-float-meta' }, `${text.floatWaiting} ${waiting} · ${text.floatRework} ${rework}`)),
-            selectedCard
-              ? h('div', { className: 'tc-float-card' },
-                  h('div', { className: 'tc-float-card-head' },
-                    h('span', { className: 'tc-float-card-title' }, selectedCard.title),
-                    h('span', { className: 'tc-float-badge' }, selectedStatus.label)),
-                  selectedCard.requirement ? h('p', { className: 'tc-float-req' }, selectedCard.requirement) : null,
-                  h('div', { className: 'tc-float-meta' }, fillTemplate(text.floatSessions, {
-                    count: Array.isArray(selectedCard.sessions) ? selectedCard.sessions.length : 0,
-                  })),
-                  selectedCard.machineVerified === true && selectedCard.completed !== true
-                    ? h('div', { className: 'tc-float-card-actions' },
-                        h('button', {
-                          type: 'button',
-                          className: 'tc-float-btn tc-float-btn-primary',
-                          disabled: busyId === selectedCard.id,
-                          'aria-label': fillTemplate(text.floatConfirmAria, { title: selectedCard.title }),
-                          onClick: () => { void confirmCard(selectedCard); },
-                        }, busyId === selectedCard.id ? text.floatConfirming : text.floatConfirm))
-                    : null,
-                  selectedCard.completed !== true && selectedCard.machineVerified !== true
-                    ? h('p', { className: 'tc-float-note' }, text.floatNeedPanel)
-                    : null,
-                  selectedCard.completed === true
-                    ? h('p', { className: 'tc-float-note' }, text.floatCompletedNote)
-                    : null)
-              : h('p', { className: 'tc-float-note' }, text.floatEmpty),
-            activeCards.length > 1
-              ? h('div', { className: 'tc-float-list-wrap' },
-                  h('div', { className: 'tc-float-list-heading' }, text.floatListHeading),
-                  h('div', { className: 'tc-float-list' }, activeCards.slice(0, 24).map(card => {
-                    const status = floatStatusInfo(card, text);
-                    const selected = Boolean(selectedCard && selectedCard.id === card.id);
-                    return h('button', {
-                      key: card.id,
-                      type: 'button',
-                      className: `tc-float-row${selected ? ' tc-float-row-selected' : ''}`,
-                      'aria-pressed': selected ? 'true' : 'false',
-                      onClick: () => setSelectedId(card.id),
+              h('div', { className: 'tc-float-meta' },
+                `${text.floatInProgress} ${doing} · ${text.floatWaiting} ${waiting} · ${text.floatRework} ${rework} · ${text.floatCompleted} ${done}`),
+              attentionParts.length > 0
+                ? h('button', {
+                    type: 'button',
+                    className: 'tc-float-attention',
+                    onClick: () => {
+                      const target = firstWaiting || firstRework;
+                      if (target) setSelectedId(target.id);
+                      setOpen(true);
                     },
-                      h('span', { className: 'tc-float-row-title' }, card.title),
-                      h('span', { className: 'tc-float-row-status' }, status.label));
-                  })))
+                  }, fillTemplate(text.floatAttention, { parts: attentionParts.join(' · ') }))
+                : null),
+            selectedCard
+              ? renderSelectedCard(selectedCard)
+              : h('div', { className: 'tc-float-block' },
+                  h('p', { className: 'tc-float-note' }, text.floatEmpty),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-float-btn',
+                    onClick: () => openFullPanel(),
+                  }, text.floatNewIdea)),
+            activeCards.length > 1 || onlyAction
+              ? h('div', { className: 'tc-float-list-wrap' },
+                  h('div', { className: 'tc-float-list-head' },
+                    h('span', { className: 'tc-float-list-heading' }, text.floatListHeading),
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-float-filter',
+                      'aria-pressed': onlyAction ? 'true' : 'false',
+                      onClick: () => setOnlyAction(value => !value),
+                    }, text.floatOnlyAction)),
+                  listedCards.length > 0
+                    ? h('div', { className: 'tc-float-list' }, listedCards.slice(0, 24).map(card => {
+                        const status = floatStatusInfo(card, text);
+                        const selected = Boolean(selectedCard && selectedCard.id === card.id);
+                        const rowMeta = [];
+                        const updated = formatTime(card.updatedAt, lang);
+                        if (updated) rowMeta.push(fillTemplate(text.floatUpdatedAt, { time: updated }));
+                        const due = typeof card.dueDate === 'string' ? card.dueDate.trim() : '';
+                        if (due) rowMeta.push(fillTemplate(text.floatDueShort, { date: due }));
+                        if (card.priority === 'high') rowMeta.push(text.priorityHigh);
+                        if (sessionId && Array.isArray(card.sessions) && card.sessions.includes(sessionId)) {
+                          rowMeta.push(text.floatCurrentSession);
+                        }
+                        return h('button', {
+                          key: card.id,
+                          type: 'button',
+                          className: `tc-float-row${selected ? ' tc-float-row-selected' : ''}`,
+                          'aria-pressed': selected ? 'true' : 'false',
+                          onClick: () => setSelectedId(card.id),
+                        },
+                          h('span', { className: 'tc-float-row-main' },
+                            h('span', { className: 'tc-float-row-title' }, card.title),
+                            h('span', { className: 'tc-float-row-status' }, status.label)),
+                          rowMeta.length > 0 ? h('span', { className: 'tc-float-row-meta' }, rowMeta.join(' · ')) : null);
+                      }))
+                    : h('p', { className: 'tc-float-note' }, text.floatNoAction),
+                  listedCards.length > 24
+                    ? h('button', {
+                        type: 'button',
+                        className: 'tc-float-more',
+                        onClick: () => openFullPanel(),
+                      }, fillTemplate(text.floatMoreCards, { count: listedCards.length - 24 }))
+                    : null)
               : null,
-            error ? h('p', { className: 'tc-float-error', role: 'alert' }, error) : null)
+            error
+              ? h('div', { className: 'tc-float-error-wrap' },
+                  h('p', { className: 'tc-float-error', role: 'alert' }, error),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-float-btn',
+                    onClick: () => { void refresh(); },
+                  }, text.floatRetry))
+              : null)
             : null;
 
           return h('div', { className: 'tc-float-root', ref: rootRef },

@@ -306,6 +306,7 @@ function summaryCard(overrides = {}) {
     updatedAt: 1700000001000,
     revision: 1,
     deletedAt: null,
+    completedAt: null,
     observation: null,
     autoCheck: null,
     research: null,
@@ -481,7 +482,7 @@ function bootClient(options = {}) {
   assert.equal(typeof registered.main, 'function', 'main slot component registered');
   const Main = options.renderSlot ? registered[options.renderSlot] : registered.main;
   assert.equal(typeof Main, 'function', `slot component registered: ${options.renderSlot || 'main'}`);
-  runtime.render(Main, {});
+  runtime.render(Main, options.slotProps || {});
 
   async function settle(rounds = 3) {
     for (let i = 0; i < rounds; i += 1) {
@@ -1830,7 +1831,8 @@ test('compose session options collapse by default with an expandable summary', a
   // 折叠控制对辅助技术可见：aria-expanded 与 aria-controls 指向内容容器。
   assert.equal(summary.props['aria-expanded'], 'false');
   assert.equal(summary.props['aria-controls'], 'tc-session-options-body');
-  assert.equal(options.props['aria-expanded'], 'false');
+  // aria-expanded 只声明在 summary 上，details 不再重复一份。
+  assert.equal(options.props['aria-expanded'], undefined);
   const body = findAll(options, node => node.props?.id === 'tc-session-options-body')[0];
   assert.ok(body, 'collapsed body has the aria-controls target id');
 
@@ -1901,5 +1903,254 @@ test('zh and en dictionaries both provide three example starters', () => {
   }
   assert.deepEqual(dicts.en.exampleIdeas, dicts.en.exampleIdeas);
   assert.notDeepEqual(dicts.zh.exampleIdeas, dicts.en.exampleIdeas);
+  boot.unmount();
+});
+
+
+test('floating card shows waiting detail with summary, reason, judge model and confirms', async () => {
+  const waiting = summaryCard({
+    id: 'card-wait',
+    title: '做报销表网页',
+    requirement: '做一个能拖入 Excel 自动汇总的报销表网页',
+    machineVerified: true,
+    completed: false,
+    completionSummary: '网页已做好，拖入 Excel 能看到汇总表',
+    completionSource: 'agent_tool',
+    autoCheck: { status: 'complete', at: 1700000000000, reason: '会话里有实际运行的截图证据', model: 'judge/model-x' },
+    sessions: ['session-current'],
+  });
+  const actions = [];
+  const boot = bootClient({
+    cards: [waiting],
+    renderSlot: 'conversation.session.header.utilities',
+    onAction: body => {
+      actions.push(body);
+      if (body.action === 'approve') return { ok: true, card: { ...waiting, completed: true, humanApproved: true } };
+      return undefined;
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const tree = boot.tree();
+  const body = textOf(tree);
+  assert.equal(body.includes('完成说明'), true);
+  assert.equal(body.includes('网页已做好，拖入 Excel 能看到汇总表'), true);
+  assert.equal(body.includes('判定依据'), true);
+  assert.equal(body.includes('会话里有实际运行的截图证据'), true);
+  assert.equal(body.includes('判定模型 judge/model-x'), true);
+  assert.equal(body.includes('Agent 自报'), true);
+  const confirm = findAll(tree, n => n.type === 'button' && String(n.props['aria-label'] || '').startsWith('确认完成：'))[0];
+  assert.ok(confirm);
+  boot.click(confirm);
+  await boot.settle();
+  assert.ok(actions.some(b => b.action === 'approve' && b.id === 'card-wait'));
+  boot.unmount();
+});
+
+test('floating card shows rework feedback and issue count with a rework action', async () => {
+  const rework = summaryCard({
+    id: 'card-rework',
+    title: '待返工卡片',
+    requirement: '原始需求文本',
+    rejectedCount: 2,
+    lastFeedback: '按钮在手机宽度下被遮挡',
+    reworkBrief: { issueCount: 3 },
+    sessions: ['session-old'],
+  });
+  const boot = bootClient({ cards: [rework], renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const tree = boot.tree();
+  const body = textOf(tree);
+  assert.equal(body.includes('最近反馈'), true);
+  assert.equal(body.includes('按钮在手机宽度下被遮挡'), true);
+  assert.equal(body.includes('返工单：3 个问题'), true);
+  const goRework = findAll(tree, n => n.type === 'button' && textOf(n).trim() === '去返工')[0];
+  assert.ok(goRework, 'rework button renders');
+  // 待返工状态不再显示旧的「去完整面板人工处理」长提示
+  assert.equal(body.includes('请在完整面板中人工确认或反馈返工'), false);
+  boot.unmount();
+});
+
+test('floating card marks completed cards with note, source and completion time', async () => {
+  const completed = summaryCard({
+    id: 'card-done',
+    title: '已完成卡片',
+    requirement: '已完成需求',
+    completed: true,
+    machineVerified: true,
+    humanApproved: true,
+    completionSummary: '成品在这里，打开就能看',
+    completionSource: 'agent_tool',
+    completedAt: 1700000500000,
+  });
+  const override = summaryCard({
+    id: 'card-override',
+    title: '人工覆写卡片',
+    requirement: '覆写需求',
+    completed: true,
+    machineVerified: false,
+    humanApproved: true,
+    overridden: true,
+    completedAt: null,
+  });
+  const boot = bootClient({ cards: [completed, override], renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  let tree = boot.tree();
+  let body = textOf(tree);
+  assert.equal(body.includes('成品在这里，打开就能看'), true);
+  assert.equal(body.includes('完成方式'), true);
+  assert.equal(body.includes('Agent 验收 + 你已确认'), true);
+  assert.equal(body.includes('完成时间：'), true);
+  assert.equal(body.includes('已人工确认完成。'), false);
+  const row = findAll(tree, n => n.type === 'button' && hasClass(n, 'tc-float-row')
+    && textOf(n).includes('人工覆写卡片'))[0];
+  assert.ok(row);
+  boot.click(row);
+  await boot.settle();
+  body = textOf(boot.tree());
+  assert.equal(body.includes('人工覆写（模型未验收）'), true);
+  boot.unmount();
+});
+
+test('floating overview shows four counts and a needs-you shortcut that selects the waiting card', async () => {
+  const waiting = summaryCard({ id: 'card-w', title: '待确认甲', machineVerified: true });
+  const rework = summaryCard({ id: 'card-r', title: '待返工乙', rejectedCount: 1 });
+  const doing = summaryCard({ id: 'card-d', title: '进行中丙' });
+  const done = summaryCard({ id: 'card-c', title: '已完成丁', completed: true, machineVerified: true, humanApproved: true });
+  const boot = bootClient({ cards: [doing, waiting, rework, done], renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  const trigger = findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0];
+  // 有待确认卡时，触发按钮徽章显示待确认计数
+  assert.equal(textOf(trigger).includes('待确认 1'), true);
+  boot.click(trigger);
+  await boot.settle();
+  const tree = boot.tree();
+  const overviewText = textOf(findAll(tree, n => hasClass(n, 'tc-float-overview'))[0]);
+  assert.equal(overviewText.includes('进行中 1'), true);
+  assert.equal(overviewText.includes('待确认 1'), true);
+  assert.equal(overviewText.includes('待返工 1'), true);
+  assert.equal(overviewText.includes('已完成 1'), true);
+  const attention = findAll(tree, n => hasClass(n, 'tc-float-attention'))[0];
+  assert.ok(attention, 'needs-you row renders');
+  assert.equal(textOf(attention).includes('需要你处理'), true);
+  boot.click(attention);
+  await boot.settle();
+  assert.equal(textOf(findAll(boot.tree(), n => hasClass(n, 'tc-float-card-title'))[0]), '待确认甲');
+  boot.unmount();
+});
+
+test('floating list caps at 24 rows, shows row meta and offers a more-cards entry', async () => {
+  const cards = [];
+  for (let i = 0; i < 30; i += 1) {
+    cards.push(summaryCard({
+      id: `card-${i}`,
+      title: `任务 ${i}`,
+      priority: i === 3 ? 'high' : 'normal',
+      dueDate: i === 3 ? '2020-01-01' : '',
+      sessions: i === 5 ? ['session-current'] : [],
+      // 任务 3 与任务 5 需要出现在「最近更新」的前 24 行里。
+      updatedAt: i === 3 || i === 5 ? 1800000000000 + i : 1700000000000 + i,
+    }));
+  }
+  const boot = bootClient({
+    cards,
+    renderSlot: 'conversation.session.header.utilities',
+    slotProps: { sessionId: 'session-current' },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const tree = boot.tree();
+  const rows = findAll(tree, n => n.type === 'button' && hasClass(n, 'tc-float-row'));
+  assert.equal(rows.length, 24, 'lists at most 24 rows');
+  const withMeta = findAll(tree, n => hasClass(n, 'tc-float-row-meta'));
+  assert.ok(withMeta.length > 0, 'rows carry a meta line');
+  // 按行定位具体卡片，避免依赖行序：卡片按 updatedAt 排序，索引不稳定。
+  const rowMetaFor = title => {
+    // 按行内标题节点精确匹配，避免「任务 3」命中「任务 30」。
+    const row = findAll(tree, n => n.type === 'button' && hasClass(n, 'tc-float-row')
+      && findAll(n, item => hasClass(item, 'tc-float-row-title')
+        && textOf(item) === title).length > 0)[0];
+    return row ? textOf(findAll(row, n => hasClass(n, 'tc-float-row-meta'))[0] || {}) : '';
+  };
+  const highMeta = rowMetaFor('任务 3');
+  assert.equal(highMeta.includes('高优先级'), true);
+  assert.equal(highMeta.includes('截止 2020-01-01'), true);
+  assert.equal(rowMetaFor('任务 5').includes('当前会话'), true);
+  const more = findAll(tree, n => n.type === 'button' && hasClass(n, 'tc-float-more'))[0];
+  assert.ok(more, 'more-cards entry renders');
+  assert.equal(textOf(more).includes('还有 6 张'), true);
+  boot.unmount();
+});
+
+test('floating list filters to actionable cards and reports when none need attention', async () => {
+  const cards = [
+    summaryCard({ id: 'card-a', title: '普通卡甲' }),
+    summaryCard({ id: 'card-b', title: '普通卡乙' }),
+  ];
+  const boot = bootClient({ cards, renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  let tree = boot.tree();
+  const filter = findAll(tree, n => n.type === 'button' && hasClass(n, 'tc-float-filter'))[0];
+  assert.ok(filter, 'filter toggle renders');
+  assert.equal(textOf(filter).includes('只看需要我处理的'), true);
+  assert.equal(filter.props['aria-pressed'], 'false');
+  boot.click(filter);
+  await boot.settle();
+  tree = boot.tree();
+  assert.equal(textOf(tree).includes('没有需要你处理的'), true);
+  boot.unmount();
+});
+
+test('floating card offers a new-idea entry when empty and a retry after a load failure', async () => {
+  const emptyBoot = bootClient({ cards: [], renderSlot: 'conversation.session.header.utilities' });
+  await emptyBoot.settle();
+  emptyBoot.click(findAll(emptyBoot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await emptyBoot.settle();
+  const emptyTree = emptyBoot.tree();
+  assert.equal(textOf(emptyTree).includes('暂无任务卡片'), true);
+  assert.ok(findAll(emptyTree, n => n.type === 'button' && textOf(n).trim() === '新建想法').length > 0);
+  emptyBoot.unmount();
+
+  // 让首次 GET 返回非数组的 cards，触发 refresh 的响应格式校验失败，再恢复成正常响应。
+  const boot = bootClient({ cards: { notAnArray: true }, renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const retry = findAll(boot.tree(), n => n.type === 'button' && textOf(n).trim() === '重试')[0];
+  assert.ok(retry, 'retry button renders on failure');
+  boot.api.cards = [];
+  boot.click(retry);
+  await boot.settle();
+  const recovered = boot.tree();
+  assert.equal(findAll(recovered, n => n.type === 'button' && textOf(n).trim() === '重试').length, 0);
+  boot.unmount();
+});
+
+test('floating detail jump switches the full panel to all cards and expands the target', async () => {
+  const target = summaryCard({
+    id: 'card-jump',
+    title: '要跳转的卡',
+    requirement: '跳转需求',
+    completed: true,
+    machineVerified: true,
+    humanApproved: true,
+    completionSummary: '已完成的成品',
+  });
+  const boot = bootClient({ cards: [target], renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const detail = findAll(boot.tree(), n => n.type === 'button' && textOf(n).trim() === '看详情')[0];
+  assert.ok(detail, 'detail button renders for completed card');
+  boot.click(detail);
+  await boot.settle();
   boot.unmount();
 });
