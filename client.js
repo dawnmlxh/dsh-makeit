@@ -738,6 +738,28 @@ window.__ModuleLoader__.load({
         noticeRestoredDeleted: '已从回收站恢复任务卡片。',
         noticePurged: '已永久删除任务卡片。',
         noticePurgedSessions: '已永久删除任务卡片及其 {count} 个关联会话。',
+        floatTitle: '做出来 · 任务进度',
+        floatOverallTitle: '任务总进度',
+        floatEmpty: '暂无任务卡片',
+        floatLoading: '正在加载任务进度…',
+        floatOpenFull: '打开完整面板',
+        floatClose: '关闭任务进度浮层',
+        floatConfirm: '确认完成',
+        floatConfirming: '确认中…',
+        floatConfirmAria: '确认完成：{title}',
+        floatWaiting: '待确认',
+        floatRework: '待返工',
+        floatInProgress: '进行中',
+        floatCompleted: '已完成',
+        floatDoneCount: '{done}/{total} 完成',
+        floatSessions: '关联会话 {count} 个',
+        floatNeedPanel: '未通过机器验收；请在完整面板中人工确认或反馈返工。',
+        floatCompletedNote: '已人工确认完成。',
+        floatListHeading: '切换任务',
+        floatLoadFailed: '任务进度加载失败：{message}',
+        floatActionFailed: '操作失败：{message}',
+        floatExpandAria: '展开任务进度浮层',
+        floatPopoverAria: '任务进度浮层',
         cardHistory: '任务历史（{count}）',
         historyCreated: '创建',
         historyCompleted: '完成',
@@ -1088,6 +1110,28 @@ window.__ModuleLoader__.load({
         noticeRestoredDeleted: 'Task card restored from Trash.',
         noticePurged: 'Task card permanently deleted.',
         noticePurgedSessions: 'Task card and {count} linked session(s) permanently deleted.',
+        floatTitle: 'MakeIt · Task progress',
+        floatOverallTitle: 'Overall progress',
+        floatEmpty: 'No task cards yet',
+        floatLoading: 'Loading task progress…',
+        floatOpenFull: 'Open full panel',
+        floatClose: 'Close task progress popover',
+        floatConfirm: 'Confirm done',
+        floatConfirming: 'Confirming…',
+        floatConfirmAria: 'Confirm done: {title}',
+        floatWaiting: 'Pending',
+        floatRework: 'Rework',
+        floatInProgress: 'In progress',
+        floatCompleted: 'Completed',
+        floatDoneCount: '{done}/{total} done',
+        floatSessions: '{count} linked session(s)',
+        floatNeedPanel: 'Not machine-verified; confirm manually or request rework in the full panel.',
+        floatCompletedNote: 'Confirmed done by a human.',
+        floatListHeading: 'Switch task',
+        floatLoadFailed: 'Failed to load task progress: {message}',
+        floatActionFailed: 'Action failed: {message}',
+        floatExpandAria: 'Open task progress popover',
+        floatPopoverAria: 'Task progress popover',
         cardHistory: 'History ({count})',
         historyCreated: 'Created',
         historyCompleted: 'Completed',
@@ -1373,6 +1417,53 @@ window.__ModuleLoader__.load({
       ".tc-root-rightbar .tc-other-input{font-size:12px;}",
       ".tc-root-rightbar .tc-clarify-actions,.tc-root-rightbar .tc-feedback-actions{justify-content:flex-start;}",
       "@media (prefers-reduced-motion:reduce){.tc-root *,.tc-root *::before,.tc-root *::after{transition:none !important;animation:none !important;}}",
+    ].join('\n');
+
+    const FLOAT_CSS = [
+      ".tc-float-root{--tc-line:var(--dsw-alias-border-l1);--tc-line-strong:var(--dsw-alias-border-l2);--tc-text:var(--dsw-alias-label-primary);--tc-sub:var(--dsw-alias-label-secondary);--tc-surface:var(--dsw-alias-bg-layer-1);--tc-brand:var(--dsw-alias-brand-primary);position:relative;display:inline-flex;font:inherit;color:var(--tc-text);text-align:left;min-width:0;}",
+      ".tc-float-trigger{display:flex;flex-direction:column;gap:4px;width:248px;max-width:min(30vw,280px);padding:5px 8px;border:1px solid var(--tc-line);border-radius:10px;background:var(--tc-surface);color:var(--tc-text);font:inherit;text-align:left;cursor:pointer;}",
+      ".tc-float-trigger:hover{border-color:var(--tc-line-strong);}",
+      ".tc-float-trigger:focus-visible{outline:2px solid var(--tc-brand);outline-offset:2px;}",
+      ".tc-float-top{display:flex;align-items:center;gap:6px;min-width:0;}",
+      ".tc-float-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;line-height:1.3;color:var(--tc-text);}",
+      ".tc-float-badge{flex:0 0 auto;font-size:11px;line-height:1.2;padding:1px 5px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:6px;color:var(--tc-text);white-space:nowrap;}",
+      ".tc-float-bottom{display:flex;align-items:center;gap:6px;min-width:0;}",
+      ".tc-float-bar{flex:0 0 42px;height:4px;border-radius:4px;background:color-mix(in srgb,var(--tc-sub) 18%,transparent);overflow:hidden;}",
+      ".tc-float-bar-fill{display:block;height:100%;border-radius:inherit;background:var(--tc-brand);}",
+      ".tc-float-meta{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:1.3;color:var(--tc-sub);font-variant-numeric:tabular-nums;}",
+      ".tc-float-chevron{flex:0 0 auto;width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid var(--tc-sub);transform:translateY(1px);}",
+      ".tc-float-chevron-open{transform:translateY(-2px) rotate(180deg);}",
+      ".tc-float-popover{position:fixed;top:62px;right:16px;z-index:1200;display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 24px));max-height:calc(100vh - 86px);overflow:auto;padding:12px;border:1px solid var(--tc-line-strong);border-radius:12px;background:var(--tc-surface);color:var(--tc-text);font:inherit;font-size:12px;line-height:1.45;text-align:left;box-sizing:border-box;}",
+      ".tc-float-popover-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}",
+      ".tc-float-popover-title{font-size:13px;font-weight:600;line-height:1.4;color:var(--tc-text);}",
+      ".tc-float-head-actions{display:flex;align-items:center;gap:4px;flex:0 0 auto;}",
+      ".tc-float-btn{display:inline-flex;align-items:center;justify-content:center;min-height:26px;padding:0 8px;border:1px solid var(--tc-line);border-radius:7px;background:transparent;color:var(--tc-text);font:inherit;font-size:11px;font-weight:500;line-height:1.2;cursor:pointer;white-space:nowrap;}",
+      ".tc-float-btn:hover:not(:disabled){border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-float-btn:disabled{color:var(--tc-sub);cursor:not-allowed;}",
+      ".tc-float-btn-primary{border-color:var(--tc-brand);background:var(--tc-brand);color:var(--dsw-alias-bg-base);font-weight:600;}",
+      ".tc-float-btn-primary:hover:not(:disabled){background:color-mix(in srgb,var(--tc-brand) 88%,var(--tc-sub));border-color:color-mix(in srgb,var(--tc-brand) 88%,var(--tc-sub));}",
+      ".tc-float-close{width:24px;height:24px;min-height:24px;padding:0;font-size:15px;line-height:1;color:var(--tc-sub);}",
+      ".tc-float-overview{display:flex;flex-direction:column;gap:5px;padding:8px 10px;border:1px solid var(--tc-line);border-radius:9px;background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-float-overview-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;}",
+      ".tc-float-overview-title{font-size:12px;font-weight:600;color:var(--tc-text);}",
+      ".tc-float-overview-meta{font-size:11px;color:var(--tc-sub);font-variant-numeric:tabular-nums;white-space:nowrap;}",
+      ".tc-float-overview .tc-float-bar{flex:1 1 auto;width:100%;height:5px;}",
+      ".tc-float-card{display:flex;flex-direction:column;gap:6px;padding:9px 10px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:9px;background:var(--tc-surface);min-width:0;}",
+      ".tc-float-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;}",
+      ".tc-float-card-title{flex:1 1 auto;min-width:0;font-size:12px;font-weight:600;line-height:1.4;color:var(--tc-text);overflow-wrap:anywhere;}",
+      ".tc-float-req{margin:0;font-size:12px;line-height:1.5;color:var(--tc-sub);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}",
+      ".tc-float-note{margin:0;font-size:11px;line-height:1.45;color:var(--tc-sub);overflow-wrap:anywhere;}",
+      ".tc-float-card-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}",
+      ".tc-float-list-heading{font-size:11px;font-weight:600;color:var(--tc-sub);line-height:1.4;}",
+      ".tc-float-list{display:flex;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-float-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--tc-text);font:inherit;font-size:12px;line-height:1.35;text-align:left;cursor:pointer;}",
+      ".tc-float-row:hover{border-color:var(--tc-line);background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-float-row-selected{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-float-row-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+      ".tc-float-row-status{flex:0 0 auto;font-size:11px;color:var(--tc-sub);white-space:nowrap;}",
+      ".tc-float-error{margin:0;padding:4px 0 4px 8px;border-left:2px solid var(--dsw-alias-state-error-primary);font-size:11px;line-height:1.45;color:var(--tc-text);overflow-wrap:anywhere;}",
+      "@media (max-width:900px){.tc-float-trigger{width:180px;max-width:40vw;}.tc-float-meta{font-size:10px;}}",
+      "@media (prefers-reduced-motion:reduce){.tc-float-root *{transition:none !important;animation:none !important;}}",
     ].join('\n');
 
     function errorMessage(error) {
@@ -4741,6 +4832,249 @@ window.__ModuleLoader__.load({
                       : visibleCards.map(renderCard))));
         }
 
+        const FLOAT_POLL_MS = 5000;
+
+        function floatStatusInfo(card, text) {
+          if (card.completed === true) return { key: 'completed', label: text.floatCompleted };
+          if (card.machineVerified === true) return { key: 'waiting', label: text.floatWaiting };
+          if (Number(card.rejectedCount) > 0) return { key: 'rework', label: text.floatRework };
+          return { key: 'progress', label: text.floatInProgress };
+        }
+
+        /** 对话页右上角悬浮的紧凑进度卡；点击在右上角展开浮层，不离开当前对话。 */
+        function FloatProgressCard({ sessionId } = {}) {
+          const [, setLocaleTick] = useState(0);
+          useEffect(() => {
+            if (!locale || typeof locale.subscribe !== 'function') return undefined;
+            const off = locale.subscribe(() => setLocaleTick(tick => tick + 1));
+            return typeof off === 'function' ? off : undefined;
+          }, []);
+          const lang = activeLocaleId(locale).startsWith('en') ? 'en' : 'zh';
+          const text = DICTS[lang];
+          const [cards, setCards] = useState([]);
+          const [loaded, setLoaded] = useState(false);
+          const [error, setError] = useState('');
+          const [open, setOpen] = useState(false);
+          const [selectedId, setSelectedId] = useState('');
+          const [busyId, setBusyId] = useState('');
+          const aliveRef = useRef(true);
+          const rootRef = useRef(null);
+
+          const refresh = useCallback(async () => {
+            try {
+              const response = await fetch(API_URL, {
+                method: 'GET',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { accept: 'application/json' },
+              });
+              if (!response.ok) throw new Error(`HTTP ${response.status}`);
+              const data = await response.json();
+              if (!aliveRef.current) return;
+              if (!data || data.ok !== true || !Array.isArray(data.cards)) throw new Error('响应格式异常');
+              setCards(data.cards);
+              setLoaded(true);
+              setError('');
+            } catch (failure) {
+              if (!aliveRef.current) return;
+              setLoaded(true);
+              setError(fillTemplate(text.floatLoadFailed, { message: errorMessage(failure) }));
+            }
+          }, [text.floatLoadFailed]);
+
+          useEffect(() => {
+            aliveRef.current = true;
+            void refresh();
+            const timer = setInterval(() => {
+              if (typeof document === 'undefined' || !document.hidden) void refresh();
+            }, FLOAT_POLL_MS);
+            return () => {
+              aliveRef.current = false;
+              clearInterval(timer);
+            };
+          }, [refresh]);
+
+          useEffect(() => {
+            setSelectedId('');
+          }, [sessionId]);
+
+          useEffect(() => {
+            if (!open) return undefined;
+            const onKeyDown = event => {
+              if (event && event.key === 'Escape') setOpen(false);
+            };
+            const onPointerDown = event => {
+              const root = rootRef.current;
+              if (!root || !event || !event.target) return;
+              if (typeof root.contains === 'function' && !root.contains(event.target)) setOpen(false);
+            };
+            if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+              document.addEventListener('keydown', onKeyDown);
+              document.addEventListener('pointerdown', onPointerDown);
+              return () => {
+                document.removeEventListener('keydown', onKeyDown);
+                document.removeEventListener('pointerdown', onPointerDown);
+              };
+            }
+            return undefined;
+          }, [open]);
+
+          const openFullPanel = () => {
+            try {
+              const layout = (typeof ctx.get === 'function' ? ctx.get('layout') : undefined) ?? ctx.layout;
+              if (layout && typeof layout.selectPanel === 'function') layout.selectPanel('makeit');
+            } catch {
+              // 宿主未暴露 layout 服务时由入口按钮负责导航
+            }
+            setOpen(false);
+          };
+
+          const confirmCard = async card => {
+            if (!card || busyId) return;
+            setBusyId(card.id);
+            setError('');
+            try {
+              const response = await fetch(API_URL, {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { accept: 'application/json', 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'approve', id: card.id }),
+              });
+              const data = await response.json().catch(() => ({}));
+              if (!response.ok || !data || data.ok !== true) {
+                throw new Error(data && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`);
+              }
+              if (!aliveRef.current) return;
+              setCards(previous => previous.map(item => (item.id === card.id
+                ? { ...item, ...(data.card && typeof data.card === 'object' ? data.card : {}), completed: true, humanApproved: true }
+                : item)));
+              setBusyId('');
+              void refresh();
+            } catch (failure) {
+              if (!aliveRef.current) return;
+              setBusyId('');
+              setError(fillTemplate(text.floatActionFailed, { message: errorMessage(failure) }));
+            }
+          };
+
+          const activeCards = cards.filter(card => card && card.archived !== true && typeof card.deletedAt !== 'number');
+          const total = activeCards.length;
+          const done = activeCards.filter(card => card.completed === true).length;
+          const waiting = activeCards.filter(card => card.completed !== true && card.machineVerified === true).length;
+          const rework = activeCards.filter(card => card.completed !== true && card.machineVerified !== true && Number(card.rejectedCount) > 0).length;
+          const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+          const currentCard = activeCards.find(card => Array.isArray(card.sessions) && sessionId && card.sessions.includes(sessionId)) || null;
+          const selectedCard = activeCards.find(card => card.id === selectedId) || currentCard || activeCards[0] || null;
+          const selectedStatus = selectedCard ? floatStatusInfo(selectedCard, text) : null;
+          const triggerTitle = !loaded ? text.floatLoading : currentCard ? currentCard.title : total > 0 ? text.floatOverallTitle : text.floatEmpty;
+          const triggerBadge = currentCard
+            ? floatStatusInfo(currentCard, text).label
+            : total > 0 ? `${percent}%` : '—';
+          const triggerMeta = fillTemplate(text.floatDoneCount, { done, total })
+            + (waiting > 0 ? ` · ${text.floatWaiting} ${waiting}` : '')
+            + (rework > 0 ? ` · ${text.floatRework} ${rework}` : '');
+
+          const popover = open ? h('div', {
+            id: 'tc-float-popover',
+            className: 'tc-float-popover',
+            role: 'dialog',
+            'aria-label': text.floatPopoverAria,
+          },
+            h('div', { className: 'tc-float-popover-head' },
+              h('span', { className: 'tc-float-popover-title' }, text.floatTitle),
+              h('div', { className: 'tc-float-head-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'tc-float-btn',
+                  onClick: openFullPanel,
+                }, text.floatOpenFull),
+                h('button', {
+                  type: 'button',
+                  className: 'tc-float-btn tc-float-close',
+                  'aria-label': text.floatClose,
+                  onClick: () => setOpen(false),
+                }, '×'))),
+            h('div', { className: 'tc-float-overview' },
+              h('div', { className: 'tc-float-overview-head' },
+                h('span', { className: 'tc-float-overview-title' }, text.floatOverallTitle),
+                h('span', { className: 'tc-float-overview-meta' }, fillTemplate(text.floatDoneCount, { done, total }))),
+              h('div', {
+                className: 'tc-float-bar',
+                role: 'progressbar',
+                'aria-valuemin': 0,
+                'aria-valuemax': total || 1,
+                'aria-valuenow': done,
+                'aria-label': text.floatOverallTitle,
+              }, h('span', { className: 'tc-float-bar-fill', style: { width: `${percent}%` } })),
+              h('div', { className: 'tc-float-meta' }, `${text.floatWaiting} ${waiting} · ${text.floatRework} ${rework}`)),
+            selectedCard
+              ? h('div', { className: 'tc-float-card' },
+                  h('div', { className: 'tc-float-card-head' },
+                    h('span', { className: 'tc-float-card-title' }, selectedCard.title),
+                    h('span', { className: 'tc-float-badge' }, selectedStatus.label)),
+                  selectedCard.requirement ? h('p', { className: 'tc-float-req' }, selectedCard.requirement) : null,
+                  h('div', { className: 'tc-float-meta' }, fillTemplate(text.floatSessions, {
+                    count: Array.isArray(selectedCard.sessions) ? selectedCard.sessions.length : 0,
+                  })),
+                  selectedCard.machineVerified === true && selectedCard.completed !== true
+                    ? h('div', { className: 'tc-float-card-actions' },
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-float-btn tc-float-btn-primary',
+                          disabled: busyId === selectedCard.id,
+                          'aria-label': fillTemplate(text.floatConfirmAria, { title: selectedCard.title }),
+                          onClick: () => { void confirmCard(selectedCard); },
+                        }, busyId === selectedCard.id ? text.floatConfirming : text.floatConfirm))
+                    : null,
+                  selectedCard.completed !== true && selectedCard.machineVerified !== true
+                    ? h('p', { className: 'tc-float-note' }, text.floatNeedPanel)
+                    : null,
+                  selectedCard.completed === true
+                    ? h('p', { className: 'tc-float-note' }, text.floatCompletedNote)
+                    : null)
+              : h('p', { className: 'tc-float-note' }, text.floatEmpty),
+            activeCards.length > 1
+              ? h('div', { className: 'tc-float-list-wrap' },
+                  h('div', { className: 'tc-float-list-heading' }, text.floatListHeading),
+                  h('div', { className: 'tc-float-list' }, activeCards.slice(0, 24).map(card => {
+                    const status = floatStatusInfo(card, text);
+                    const selected = Boolean(selectedCard && selectedCard.id === card.id);
+                    return h('button', {
+                      key: card.id,
+                      type: 'button',
+                      className: `tc-float-row${selected ? ' tc-float-row-selected' : ''}`,
+                      'aria-pressed': selected ? 'true' : 'false',
+                      onClick: () => setSelectedId(card.id),
+                    },
+                      h('span', { className: 'tc-float-row-title' }, card.title),
+                      h('span', { className: 'tc-float-row-status' }, status.label));
+                  })))
+              : null,
+            error ? h('p', { className: 'tc-float-error', role: 'alert' }, error) : null)
+            : null;
+
+          return h('div', { className: 'tc-float-root', ref: rootRef },
+            h('style', null, FLOAT_CSS),
+            h('button', {
+              type: 'button',
+              className: 'tc-float-trigger',
+              'aria-expanded': open ? 'true' : 'false',
+              'aria-controls': 'tc-float-popover',
+              'aria-label': text.floatExpandAria,
+              onClick: () => setOpen(previous => !previous),
+            },
+              h('span', { className: 'tc-float-top' },
+                h('span', { className: 'tc-float-title' }, triggerTitle),
+                h('span', { className: 'tc-float-badge' }, triggerBadge)),
+              h('span', { className: 'tc-float-bottom' },
+                h('span', { className: 'tc-float-bar', 'aria-hidden': 'true' },
+                  h('span', { className: 'tc-float-bar-fill', style: { width: `${percent}%` } })),
+                h('span', { className: 'tc-float-meta' }, triggerMeta),
+                h('span', { className: `tc-float-chevron${open ? ' tc-float-chevron-open' : ''}` }))),
+            popover);
+        }
+
         let disposeSidebar = null;
         let disposeMain = null;
         let disposeSettingsSection = null;
@@ -4904,7 +5238,23 @@ window.__ModuleLoader__.load({
           };
         }, 'dsh-makeit: entry placement');
 
+        /** 在对话页头部右上角注册悬浮进度卡；旧宿主没有该槽位时静默跳过。 */
+        function registerFloatProgressCard() {
+          if (!ctx.slots || typeof ctx.slots.inject !== 'function' || typeof ctx.slots.register !== 'function') return;
+          try {
+            ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+              name: 'conversation.session.header.utilities',
+              id: 'dsh-makeit/float-progress',
+              order: 15,
+              inject: sessionId => ({ sessionId }),
+            }, FloatProgressCard));
+          } catch {
+            // 同上：不支持的宿主只失去悬浮卡，不影响其他入口。
+          }
+        }
+
         registerRightbarTab();
+        registerFloatProgressCard();
       },
     };
   },

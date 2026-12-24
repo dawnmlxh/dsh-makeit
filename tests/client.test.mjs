@@ -1297,6 +1297,67 @@ test('client registers native rightbar guide card and renders compact panel', as
   boot.unmount();
 });
 
+test('client floating progress card shows overall progress and expands to confirm pending cards', async () => {
+  const pending = summaryCard({
+    id: 'card-float',
+    title: '搜索机器学习',
+    requirement: '做一个机器学习实战项目',
+    sessions: ['session-current'],
+    machineVerified: true,
+    completed: false,
+    humanApproved: false,
+    revision: 2,
+  });
+  const other = summaryCard({
+    id: 'card-other',
+    title: '另一个任务',
+    sessions: [],
+    machineVerified: false,
+    completed: false,
+    rejectedCount: 1,
+    revision: 1,
+  });
+  let boot;
+  const actions = [];
+  boot = bootClient({
+    cards: [pending, other],
+    renderSlot: 'conversation.session.header.utilities',
+    onAction: body => {
+      actions.push(body);
+      if (body.action === 'approve' && body.id === pending.id) {
+        const updated = { ...pending, completed: true, humanApproved: true, revision: 3 };
+        boot.api.cards = [updated, other];
+        return { ok: true, card: updated };
+      }
+      return undefined;
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  const trigger = findAll(tree, node => hasClass(node, 'tc-float-trigger'))[0];
+  assert.ok(trigger);
+  assert.equal(textOf(trigger).includes('任务总进度'), true);
+  assert.equal(textOf(trigger).includes('0/2 完成'), true);
+  assert.equal(textOf(trigger).includes('待确认 1'), true);
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-float-popover')).length, 0);
+
+  boot.click(trigger);
+  await boot.settle();
+  tree = boot.tree();
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-float-popover')).length, 1);
+  assert.equal(textOf(tree).includes('做出来 · 任务进度'), true);
+  const confirm = findAll(tree, node => node.type === 'button'
+    && String(node.props['aria-label'] || '').startsWith('确认完成：'))[0];
+  assert.ok(confirm);
+  boot.click(confirm);
+  await boot.settle();
+  assert.ok(actions.some(body => body.action === 'approve' && body.id === pending.id));
+  tree = boot.tree();
+  assert.equal(textOf(tree).includes('1/2 完成'), true);
+  assert.equal(textOf(tree).includes('已完成'), true);
+  boot.unmount();
+});
+
 test('client launch model selector sends selected provider and model', async () => {
   const catalog = {
     providers: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2' }] }],
