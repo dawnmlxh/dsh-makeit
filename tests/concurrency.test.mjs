@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { TaskCardStore } from '../lib/store.js';
 import { TaskCardOperations } from '../lib/operations.js';
-import { withFileLock } from '../lib/file-lock.js';
+import { restoreMovedLock, withFileLock } from '../lib/file-lock.js';
 
 const execFileAsync = promisify(execFile);
 const storeUrl = new URL('../lib/store.js', import.meta.url).href;
@@ -170,4 +170,34 @@ test('heartbeat keeps a long-held lock alive past lockStaleMs', async t => {
   assert.equal(await holder, 'held');
   assert.equal(await contender, 'contender');
   assert.equal(contenderAcquired, true);
+});
+
+test('restoreMovedLock refuses to overwrite a lock another process just recreated', async t => {
+  // 回归：过期锁回收的回滚分支曾用 rename，会静默覆盖第三个进程刚建立的活跃锁。
+  // 这里直接调用真实导出函数，断言它不得覆盖已有锁。
+  const { writeFile, readFile } = await import('node:fs/promises');
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-restore-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const stalePath = join(dir, 'moved.stale');
+  const lockPath = join(dir, 'cards.json.lock');
+
+  // 场景1：搬走的内容与搬走前读到的不同（说明期间锁被换过），
+  // 且此时第三个进程已建立新锁 —— 回滚必须放弃，不能覆盖。
+  await writeFile(stalePath, 'LOCK-OF-B', 'utf8');
+  await writeFile(lockPath, 'LOCK-OF-C-ACTIVE', 'utf8');
+  const outcome = await restoreMovedLock(stalePath, lockPath, 'LOCK-OF-ORIGINAL');
+  assert.equal(outcome, 'kept', '目标被占用时应放弃回滚');
+  assert.equal(await readFile(lockPath, 'utf8'), 'LOCK-OF-C-ACTIVE',
+    '活跃锁必须保持原样，不得被过期锁覆盖');
+
+  // 场景2：目标为空（无人重建）时回滚应成功，回收流程本身不受影响。
+  await rm(lockPath, { force: true });
+  const restored = await restoreMovedLock(stalePath, lockPath, 'LOCK-OF-ORIGINAL');
+  assert.equal(restored, 'restored');
+  assert.equal(await readFile(lockPath, 'utf8'), 'LOCK-OF-B');
+
+  // 场景3：内容与搬走前一致，说明就是同一个锁，无需回滚。
+  await writeFile(stalePath, 'SAME', 'utf8');
+  const skipped = await restoreMovedLock(stalePath, lockPath, 'SAME');
+  assert.equal(skipped, 'skipped');
 });

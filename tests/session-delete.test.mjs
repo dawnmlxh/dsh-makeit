@@ -158,3 +158,46 @@ test('deleteDshSessions rejects unsafe ids and verifies persistence removal', as
   );
   assert.equal(await exists(root.dir), false);
 });
+
+test('deleteDshSessions refuses to delete when the write lease cannot be confirmed', async t => {
+  const home = await makeHome(t);
+  // 宿主改了报错文案（不再是 busy/lock 等已知词）时，旧实现会静默放行并删掉会话文件。
+  const root = await putSession(home, '--project--', 'session-unknown-error');
+  const { ctx } = makeCtx({ busyError: 'SESSION_IN_USE' });
+  await assert.rejects(
+    () => deleteDshSessions(ctx, ['session-unknown-error'], { home, busyRetries: 1, busyBaseMs: 0 }),
+    /无法确认会话写租约是否空闲/,
+  );
+  assert.equal(await exists(root.dir), true, '无法确认写租约时必须保留会话目录');
+  assert.equal(await exists(root.cache), true, '无法确认写租约时必须保留会话缓存');
+});
+
+test('deleteDshSessions refuses to delete on an unexpected persistence I/O error', async t => {
+  const home = await makeHome(t);
+  const root = await putSession(home, '--project--', 'session-io-error');
+  const { ctx } = makeCtx({ busyError: 'EACCES: permission denied, open lease' });
+  await assert.rejects(
+    () => deleteDshSessions(ctx, ['session-io-error'], { home, busyRetries: 1, busyBaseMs: 0 }),
+    /无法确认会话写租约是否空闲/,
+  );
+  assert.equal(await exists(root.dir), true, '意外 I/O 错误时必须保留会话目录');
+});
+
+test('deleteDshSessions reports when the host cannot confirm a write lease', async t => {
+  const home = await makeHome(t);
+  const root = await putSession(home, '--project--', 'session-no-persistence');
+  // 宿主完全没有 sessionPersistence：旧环境兼容路径，仍允许删除，但结果里标明未验证。
+  const ctx = {
+    get(name) {
+      if (name === 'agents') return { get: () => undefined };
+      if (name === 'sessions') return { get: () => undefined, flush: async () => {}, store: { get: () => undefined } };
+      if (name === 'sessionQuery') return { listSessions: async () => [] };
+      if (name === 'workspaceRegistry') return { list: async () => [] };
+      return undefined;
+    },
+  };
+  const result = await deleteDshSessions(ctx, ['session-no-persistence'], { home });
+  assert.deepEqual(result.deleted, ['session-no-persistence']);
+  assert.equal(result.writerStates['session-no-persistence'], 'unavailable');
+  assert.equal(await exists(root.dir), false);
+});
