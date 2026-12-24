@@ -11,7 +11,8 @@ import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_C
 import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
 import { createTaskCardsHandler } from './lib/http.js';
 import { createModelRunner, resolveDefaultRoute } from './lib/llm.js';
-import { configureAndPromptCreatedSession } from './lib/session-start.js';
+import { configureAndPromptCreatedSession, waitForAgent, applyDirectiveMode } from './lib/session-start.js';
+import { scanSkills } from './lib/skills-scan.js';
 import { clarifyRequirement, combineAnswersIntoRequirement, normalizeClarifyHistory } from './lib/clarify.js';
 import { researchRequirement, normalizeResearch, researchCacheKey } from './lib/research.js';
 import { generateReworkBrief } from './lib/rework.js';
@@ -432,7 +433,7 @@ async function validateSessionModelSelection(ctx, controller, { modelProvider, m
  * 启动任务的新执行载体：普通新会话（可选择工作区、模式、权限），
  * 或在当前会话之下派发子智能体（模式可选，权限由宿主按父会话继承）。
  */
-async function startSession(ctx, { prompt, target = 'session', sessionId: contextSessionId, workspaceId, cwd, agentPreset, permissionPreset, modelProvider, modelName, title }) {
+async function startSession(ctx, { prompt, target = 'session', sessionId: contextSessionId, workspaceId, cwd, agentPreset, permissionPreset, modelProvider, modelName, title, directiveMode = 'none', directiveText = '' }) {
   if (target === 'subagent') {
     return startSubagent(ctx, {
       prompt,
@@ -464,7 +465,7 @@ async function startSession(ctx, { prompt, target = 'session', sessionId: contex
   if (typeof newSessionId !== 'string' || newSessionId.length === 0) {
     throw new Error('创建新会话失败：未返回会话 ID');
   }
-  return configureAndPromptCreatedSession({
+  const configured = await configureAndPromptCreatedSession({
     sessionId: newSessionId,
     prompt,
     controller,
@@ -473,6 +474,26 @@ async function startSession(ctx, { prompt, target = 'session', sessionId: contex
     modelProvider: typeof modelProvider === 'string' ? modelProvider : '',
     modelName: typeof modelName === 'string' ? modelName : '',
   });
+
+  // 提示词发出后再设置执行模式：目标/计划都是「已开始的会话」上的状态。
+  let directive = { ok: false, reason: '' };
+  if (directiveMode === 'goal' || directiveMode === 'plan') {
+    const agent = await waitForAgent({ agents: getOptionalService(ctx, 'agents'), sessionId: newSessionId });
+    directive = await applyDirectiveMode({
+      agent,
+      mode: directiveMode,
+      text: directiveText,
+      services: {
+        goals: getOptionalService(ctx, 'goals'),
+        planMode: getOptionalService(ctx, 'planMode'),
+        commands: getOptionalService(ctx, 'commands'),
+      },
+    });
+    if (!directive.ok) {
+      ctx.logger?.warn?.(`dsh-makeit: 未能进入 ${directiveMode} 模式（${directive.reason || '未知原因'}），已降级为提示词说明`);
+    }
+  }
+  return { ...configured, directive };
 }
 
 /** 在当前会话的 Agent 之下启动本地子智能体；权限由宿主从父会话继承（子无法自行提权）。 */
@@ -875,9 +896,17 @@ export function apply(ctx, config = {}) {
         research,
       };
     }
+    // 技能清单只给名字：让模型从真实存在的技能里挑，避免编造。
+    let skillNames = [];
+    try {
+      skillNames = (await scanSkills()).map(skill => skill.name);
+    } catch {
+      skillNames = [];
+    }
     const result = await clarifyRequirement({
       ...input,
       research,
+      availableSkills: skillNames,
       ...(input?.forceFinalize === true ? { forceFinalize: true } : {}),
       maxRounds: active.clarifyMaxRounds,
       maxQuestions: active.clarifyMaxQuestions,
@@ -1032,6 +1061,7 @@ export function apply(ctx, config = {}) {
     settings: settingsService,
     launchOptions: ({ sessionId }) => launchOptionsFor(ctx, currentSettings(), sessionId),
     researchResolver: input => resolveResearch(input, { cacheOnly: true }),
+    skillCatalog: async () => ({ skills: await scanSkills() }),
   });
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/makeit/api', handler }), 'dsh-makeit: HTTP API');
   ctx.effect(() => ctx.tools.register(createTaskCardsTool(operations)), 'dsh-makeit: makeit tool');

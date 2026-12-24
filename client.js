@@ -522,6 +522,21 @@ window.__ModuleLoader__.load({
         clarifyReviewIntro: '请确认下面的完整需求；确认后才会创建任务卡片。你可以直接修改文字。',
         clarifyReviewLabel: '确认后的需求（可继续修改）',
         clarifyConfirm: '确认并创建任务卡片',
+        skillPickerLabel: '本次执行优先参考的技能',
+        skillRecommendedTitle: '模型推荐（依据澄清后的需求）',
+        skillOthersTitle: '全部技能（{count} 个）',
+        skillSearchPlaceholder: '搜索技能名或说明…',
+        skillChosenHint: '已选 {count} 个；不确定就留空。',
+        directiveLabel: '执行模式',
+        directiveNone: '不需要',
+        directiveNoneHint: '按普通任务执行，不额外进入目标或计划模式。',
+        directiveGoal: '目标',
+        directiveGoalHint: '让执行会话建立一个跨轮持续的目标，适合多轮才能做完的长任务。',
+        directivePlan: '计划',
+        directivePlanHint: '让执行会话先进入计划模式，出计划后再动手。',
+        directiveGoalPlaceholder: '例如：把报销表网页做到能拖入 Excel 并显示汇总表',
+        directivePlanPlaceholder: '例如：先列出要改的文件与验证方式，等我确认再动手',
+        directiveFailedNote: '上次未能进入所选模式，本次已按提示词要求执行。',
         clarifySkipped: '澄清模型暂不可用，已保留当前需求；你可以直接修改并确认创建。',
         clarifyWhy: '为什么问',
         clarifyRecommended: '推荐',
@@ -931,6 +946,21 @@ window.__ModuleLoader__.load({
         clarifyReviewIntro: 'Review the complete requirement below. The task card is created only after you confirm; you can edit the text directly.',
         clarifyReviewLabel: 'Confirmed requirement (editable)',
         clarifyConfirm: 'Confirm and create task card',
+        skillPickerLabel: 'Skills to prefer for this run',
+        skillRecommendedTitle: 'Recommended by the model (from the clarified requirement)',
+        skillOthersTitle: 'All skills ({count})',
+        skillSearchPlaceholder: 'Search a skill name or description…',
+        skillChosenHint: '{count} selected; leave empty if unsure.',
+        directiveLabel: 'Execution mode',
+        directiveNone: 'None',
+        directiveNoneHint: 'Run as an ordinary task without an extra goal or plan mode.',
+        directiveGoal: 'Goal',
+        directiveGoalHint: 'Have the run establish a goal that persists across turns; suited to long tasks.',
+        directivePlan: 'Plan',
+        directivePlanHint: 'Have the run enter plan mode and produce a plan before acting.',
+        directiveGoalPlaceholder: 'e.g. Get the expense page to accept an Excel drop and show totals',
+        directivePlanPlaceholder: 'e.g. List the files to change and how to verify, wait for my OK',
+        directiveFailedNote: 'The selected mode could not be entered last time; this run follows the prompt instead.',
         clarifySkipped: 'The clarification model is unavailable, so the current requirement was kept. You can edit it and confirm creation.',
         clarifyWhy: 'Why ask',
         clarifyRecommended: 'Recommended',
@@ -1400,6 +1430,15 @@ window.__ModuleLoader__.load({
       ".tc-empty-actions{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:8px;margin-top:4px;}",
       ".tc-examples{display:flex;flex-direction:column;gap:8px;min-width:0;margin-top:4px;}",
       ".tc-examples-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;min-width:0;}",
+      ".tc-skill-picker{gap:8px;}",
+      ".tc-skill-group{display:flex;flex-direction:column;gap:4px;min-width:0;max-height:220px;overflow:auto;}",
+      ".tc-skill-group-title{font-size:12px;font-weight:600;line-height:1.4;color:var(--tc-sub);}",
+      ".tc-skill-row{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:4px 8px;border:1px solid var(--tc-line);border-radius:8px;cursor:pointer;}",
+      ".tc-skill-row:hover{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-skill-row input{margin-top:2px;flex:0 0 auto;}",
+      ".tc-skill-copy{display:flex;flex-direction:column;gap:2px;min-width:0;}",
+      ".tc-skill-name{font-size:13px;font-weight:600;line-height:1.4;color:var(--tc-text);overflow-wrap:anywhere;}",
+      ".tc-skill-desc{font-size:12px;line-height:1.45;color:var(--tc-sub);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}",
       ".tc-example{align-self:auto;max-width:100%;min-height:32px;padding:4px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
       ".tc-example:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);}",
       ".tc-example:active:not(:disabled){transform:translateY(1px);}",
@@ -1840,6 +1879,12 @@ window.__ModuleLoader__.load({
           const [composeOpen, setComposeOpen] = useState(null);
           // 新建表单里的会话选项折叠区：默认收起，展开状态由 details 的 toggle 同步。
           const [launchOptionsOpen, setLaunchOptionsOpen] = useState(false);
+          // 确认页的技能与执行模式草稿：只在澄清完成后使用，创建成功后清空。
+          const [skillCatalog, setSkillCatalog] = useState([]);
+          const [skillDraft, setSkillDraft] = useState([]);
+          const [skillQuery, setSkillQuery] = useState('');
+          const [directiveDraft, setDirectiveDraft] = useState('none');
+          const [directiveTextDraft, setDirectiveTextDraft] = useState('');
           const [cardExpanded, setCardExpanded] = useState({});
           const [cardMenuId, setCardMenuId] = useState(null);
           const [editCardId, setEditCardId] = useState(null);
@@ -1922,6 +1967,26 @@ window.__ModuleLoader__.load({
               if (typeof cancel === 'function') cancel(handle);
             };
           }, [clarifyScrollKey]);
+
+          // 技能目录：进入澄清确认页时拉一次；已拉过就不重复请求。
+          const skillCatalogLoadedRef = useRef(false);
+          const ensureSkillCatalog = useCallback(async () => {
+            if (skillCatalogLoadedRef.current) return;
+            skillCatalogLoadedRef.current = true;
+            try {
+              const data = await apiRequest('POST', { action: 'skillCatalog' });
+              if (!aliveRef.current) return;
+              if (data && Array.isArray(data.skills)) setSkillCatalog(data.skills);
+            } catch {
+              // 拉不到清单时只失去可勾选列表，不影响创建。
+              skillCatalogLoadedRef.current = false;
+            }
+          }, []);
+
+          // 进入澄清确认页时把技能清单拉起来；失败静默，不阻塞确认。
+          useEffect(() => {
+            if (clarify && clarify.stage === 'review') void ensureSkillCatalog();
+          }, [clarify, ensureSkillCatalog]);
 
           const loadCards = useCallback(async () => {
             const requestId = cardRequestRef.current + 1;
@@ -2551,6 +2616,15 @@ window.__ModuleLoader__.load({
                 clarified: options.clarified === true,
                 start: form.start,
                 ...launchConfig,
+                ...(Array.isArray(skillDraft) && skillDraft.length > 0 ? { skills: skillDraft } : {}),
+                ...(directiveDraft !== 'none'
+                  ? {
+                      directiveMode: directiveDraft,
+                      ...(String(directiveTextDraft || '').trim()
+                        ? { directiveText: String(directiveTextDraft).trim() }
+                        : {}),
+                    }
+                  : {}),
                 ...(context.sessionId ? { sessionId: context.sessionId } : {}),
               };
               if (title) payload.title = title;
@@ -2578,6 +2652,10 @@ window.__ModuleLoader__.load({
               setClarifyOtherAnswers({});
               setResearch(null);
               setClarifyError('');
+              setSkillDraft([]);
+              setSkillQuery('');
+              setDirectiveDraft('none');
+              setDirectiveTextDraft('');
               if (typeof data.sessionId === 'string' && data.sessionId) {
                 if (data.startError) setNotice(`${text.noticeStartFailed}${data.startError}`);
                 else showOpenResult(text.noticeCreatedStarted, data.sessionId);
@@ -4031,6 +4109,98 @@ window.__ModuleLoader__.load({
           const startLocked = creating || clarifyBusy || (clarifyActive && clarify.stage !== 'review');
           const roundText = round => (lang === 'en' ? `Round ${round}` : `第 ${round} 轮`);
 
+          /**
+           * 技能选择：全量清单来自只读扫盘（确认页发生在新会话创建之前，拿不到 agent），
+           * 澄清模型的推荐高亮置顶，其余可按关键词过滤。
+           */
+          const renderSkillPicker = () => {
+            const all = Array.isArray(skillCatalog) ? skillCatalog : [];
+            if (all.length === 0) return null;
+            const chosen = new Set(Array.isArray(skillDraft) ? skillDraft : []);
+            const recommended = new Set(Array.isArray(clarify?.recommendedSkills) ? clarify.recommendedSkills : []);
+            const query = String(skillQuery || '').trim().toLowerCase();
+            const matchesQuery = skill => !query
+              || skill.name.toLowerCase().includes(query)
+              || String(skill.description || '').toLowerCase().includes(query);
+            const recommendedList = all.filter(skill => recommended.has(skill.name) && matchesQuery(skill));
+            const others = all.filter(skill => !recommended.has(skill.name) && matchesQuery(skill));
+            const toggle = name => setSkillDraft(previous => {
+              const next = new Set(Array.isArray(previous) ? previous : []);
+              if (next.has(name)) next.delete(name); else next.add(name);
+              return [...next];
+            });
+            const row = skill => h('label', { key: skill.name, className: 'tc-skill-row' },
+              h('input', {
+                type: 'checkbox',
+                checked: chosen.has(skill.name),
+                disabled: creating || clarifyBusy,
+                onChange: () => toggle(skill.name),
+              }),
+              h('span', { className: 'tc-skill-copy' },
+                h('span', { className: 'tc-skill-name' }, skill.name),
+                skill.description ? h('span', { className: 'tc-skill-desc' }, skill.description) : null));
+            const limit = query ? 40 : 8;
+            return h('div', { className: 'tc-field tc-skill-picker' },
+              h('span', { className: 'tc-label' }, text.skillPickerLabel),
+              recommendedList.length > 0
+                ? h('div', { className: 'tc-skill-group' },
+                    h('span', { className: 'tc-skill-group-title' }, text.skillRecommendedTitle),
+                    ...recommendedList.map(row))
+                : null,
+              h('input', {
+                id: 'tc-skill-search',
+                className: 'tc-input',
+                type: 'text',
+                value: skillQuery,
+                placeholder: text.skillSearchPlaceholder,
+                disabled: creating || clarifyBusy,
+                onChange: event => setSkillQuery(event.target.value),
+              }),
+              others.length > 0
+                ? h('div', { className: 'tc-skill-group' },
+                    h('span', { className: 'tc-skill-group-title' },
+                      fillTemplate(text.skillOthersTitle, { count: others.length })),
+                    ...others.slice(0, limit).map(row))
+                : null,
+              chosen.size > 0
+                ? h('span', { className: 'tc-setting-hint' }, fillTemplate(text.skillChosenHint, { count: chosen.size }))
+                : null);
+          };
+
+          /** 执行模式：目标与计划二选一，参数写进同一个输入框。 */
+          const renderDirectivePicker = () => {
+            const mode = directiveDraft;
+            const options = [
+              { value: 'none', label: text.directiveNone, hint: text.directiveNoneHint },
+              { value: 'goal', label: text.directiveGoal, hint: text.directiveGoalHint },
+              { value: 'plan', label: text.directivePlan, hint: text.directivePlanHint },
+            ];
+            const current = options.find(item => item.value === mode) || options[0];
+            return h('div', { className: 'tc-field' },
+              h('span', { className: 'tc-label' }, text.directiveLabel),
+              h('div', { className: 'tc-option-list' },
+                ...options.map(item => h('button', {
+                  key: item.value,
+                  type: 'button',
+                  className: `tc-option-btn${mode === item.value ? ' tc-option-selected' : ''}`,
+                  'aria-pressed': mode === item.value ? 'true' : 'false',
+                  disabled: creating || clarifyBusy,
+                  onClick: () => setDirectiveDraft(item.value),
+                }, item.label))),
+              h('span', { className: 'tc-setting-hint' }, current.hint),
+              mode !== 'none'
+                ? h('input', {
+                    id: 'tc-directive-text',
+                    className: 'tc-input',
+                    type: 'text',
+                    value: directiveTextDraft,
+                    placeholder: mode === 'goal' ? text.directiveGoalPlaceholder : text.directivePlanPlaceholder,
+                    disabled: creating || clarifyBusy,
+                    onChange: event => setDirectiveTextDraft(event.target.value),
+                  })
+                : null);
+          };
+
           let clarifyPanel = null;
           if (clarify) {
             if (clarify.stage === 'questions') {
@@ -4168,6 +4338,8 @@ window.__ModuleLoader__.load({
                 (clarify.summary && !clarify.skipped)
                   ? h('p', { className: 'tc-clarify-intro' }, clarify.summary)
                   : null,
+                renderSkillPicker(),
+                renderDirectivePicker(),
                 h('div', { className: 'tc-field' },
                   h('label', { className: 'tc-label', htmlFor: 'tc-clarified-input' }, text.clarifyReviewLabel),
                   h('textarea', {
