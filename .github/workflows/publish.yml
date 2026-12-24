@@ -1,0 +1,83 @@
+name: publish
+
+# 推送 v* tag 时自动：跑测试 → npm publish → 建 GitHub Release 并挂 tarball。
+# 手动触发也可（workflow_dispatch），用于补发漏掉的版本。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # tag 名（v1.2.0）与 package.json 的 version（1.2.0）必须一致，否则发错版本号。
+      - name: Check tag matches package.json version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./package.json').version")"
+          echo "tag=$TAG pkg=$PKG"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $PKG"
+            exit 1
+          fi
+
+      - name: Run tests
+        run: node --test
+
+      - name: Pack
+        id: pack
+        run: |
+          npm pack --pack-destination .
+          TARBALL="$(ls -1 dsh-makeit-*.tgz | head -1)"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "packed $TARBALL"
+
+      # 已发布的版本直接跳过，让 workflow_dispatch 可以安全重跑。
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if npm view "dsh-makeit@$VERSION" version >/dev/null 2>&1; then
+            echo "dsh-makeit@$VERSION already on npm, skipping publish"
+          else
+            npm publish "${{ steps.pack.outputs.tarball }}" --provenance --access public
+          fi
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG exists, uploading asset if missing"
+            ASSET="${{ steps.pack.outputs.tarball }}"
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+                 --jq '.assets[].name' | grep -qx "$ASSET"; then
+              echo "asset $ASSET already attached"
+            else
+              gh release upload "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" \
+              --notes "npm: \`dsh-makeit@$(node -p "require('./package.json').version")\`" \
+              --latest \
+              "${{ steps.pack.outputs.tarball }}"
+          fi
