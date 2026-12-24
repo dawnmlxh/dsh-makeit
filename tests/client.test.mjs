@@ -855,6 +855,94 @@ test('client permanent delete warns about linked sessions and reports how many w
   boot.unmount();
 });
 
+test('client trash bulk delete purges only the selected cards and reports the session total', async () => {
+  const cards = [
+    summaryCard({ id: 'trash-a', title: '回收站甲', deletedAt: 1700000002000, sessions: ['session-a'] }),
+    summaryCard({ id: 'trash-b', title: '回收站乙', deletedAt: 1700000002000, sessions: [] }),
+    summaryCard({ id: 'trash-c', title: '回收站丙', deletedAt: 1700000002000, sessions: ['session-c'] }),
+  ];
+  const purgeBodies = [];
+  const boot = bootClient({
+    cards,
+    onDetail: id => ({ ok: true, card: { ...cards.find(card => card.id === id), requirement: '需求', history: [] } }),
+    onAction: body => {
+      if (body.action !== 'purge') return undefined;
+      purgeBodies.push(body.id);
+      return {
+        ok: true,
+        deleted: true,
+        purged: true,
+        id: body.id,
+        sessionDeletion: { deleted: body.id === 'trash-a' ? ['session-a'] : [], missing: [], skipped: [] },
+      };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'trash')[0]);
+  await boot.settle();
+
+  let tree = boot.tree();
+  const bulkBar = findAll(tree, node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.ok(bulkBar, 'trash bulk bar renders in the trash view');
+  assert.equal(textOf(bulkBar).includes('已选 0 张'), true);
+
+  // 只勾选三张里的两张：批量删除范围必须与勾选严格一致。
+  const checkboxes = findAll(tree, node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(checkboxes.length, 3);
+  boot.change(checkboxes[0], true);
+  await boot.settle();
+  boot.change(checkboxes[2], true);
+  await boot.settle();
+
+  tree = boot.tree();
+  assert.equal(textOf(findAll(tree, node => hasClass(node, 'tc-trash-bulk'))[0]).includes('已选 2 张'), true);
+
+  const bulkPurge = findAll(tree, node => node.type === 'button'
+    && String(node.props['aria-label'] || '').includes('批量永久删除'))[0];
+  assert.ok(bulkPurge, 'bulk purge button present');
+  assert.equal(bulkPurge.props.disabled, false);
+  boot.click(bulkPurge);
+  await boot.settle();
+
+  tree = boot.tree();
+  const confirmBar = findAll(tree, node => hasClass(node, 'tc-trash-bulk-confirm'))[0];
+  assert.ok(confirmBar);
+  assert.equal(textOf(confirmBar).includes('2 张'), true);
+  const confirmButton = findAll(tree, node => node.type === 'button'
+    && String(node.props['aria-label'] || '') === '确认删除 2 张')[0];
+  assert.ok(confirmButton, 'bulk confirm button present');
+  boot.click(confirmButton);
+  await boot.settle(6);
+
+  assert.deepEqual(purgeBodies, ['trash-a', 'trash-c'], 'only the selected cards are purged');
+  const after = textOf(boot.tree());
+  assert.equal(after.includes('已永久删除 2 张卡片及其 1 个关联会话'), true);
+  boot.unmount();
+});
+
+test('client trash bulk selection clears when leaving the trash filter', async () => {
+  const cards = [summaryCard({ id: 'trash-only', title: '回收站卡', deletedAt: 1700000002000 })];
+  const boot = bootClient({
+    cards,
+    onDetail: () => ({ ok: true, card: { ...cards[0], requirement: '需求', history: [] } }),
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'trash')[0]);
+  await boot.settle();
+  const checkbox = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox')[0];
+  boot.change(checkbox, true);
+  await boot.settle();
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 1);
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'all')[0]);
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'trash')[0]);
+  await boot.settle();
+  const bar = findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.ok(bar);
+  assert.equal(textOf(bar).includes('已选 0 张'), true, 'selection resets after leaving trash view');
+  boot.unmount();
+});
+
 test('client write success invalidates cached detail and refetches for the new revision', async t => {
   const summary = summaryCard({ id: 'card-write', title: '原题', revision: 1, requirement: '原始需求' });
   let detailCalls = 0;

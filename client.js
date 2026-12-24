@@ -757,6 +757,20 @@ window.__ModuleLoader__.load({
         noticeRestoredDeleted: '已从回收站恢复任务卡片。',
         noticePurged: '已永久删除任务卡片。',
         noticePurgedSessions: '已永久删除任务卡片及其 {count} 个关联会话。',
+        trashBulkSelect: '选择',
+        trashBulkSelectAll: '全选本页',
+        trashBulkSelectAllAria: '全选当前可见的回收站卡片',
+        trashBulkClear: '取消选择',
+        trashBulkSelected: '已选 {count} 张',
+        trashBulkPurge: '删除所选',
+        trashBulkPurgeAria: '批量永久删除，已选 {count} 张卡片',
+        trashBulkConfirmPrompt: '将永久删除所选 {count} 张卡片及其关联会话，无法恢复。确认继续？',
+        trashBulkConfirm: '确认删除 {count} 张',
+        trashBulkPurging: '删除中 {done}/{total}…',
+        trashBulkCancel: '取消',
+        noticeBulkPurged: '已永久删除 {count} 张卡片。',
+        noticeBulkPurgedSessions: '已永久删除 {count} 张卡片及其 {sessions} 个关联会话。',
+        noticeBulkPurgePartial: '已永久删除 {done} 张，{failed} 张失败：{reason}',
         floatTitle: '做出来 · 任务进度',
         floatOverallTitle: '任务总进度',
         floatEmpty: '暂无任务卡片',
@@ -1181,6 +1195,20 @@ window.__ModuleLoader__.load({
         noticeRestoredDeleted: 'Task card restored from Trash.',
         noticePurged: 'Task card permanently deleted.',
         noticePurgedSessions: 'Task card and {count} linked session(s) permanently deleted.',
+        trashBulkSelect: 'Select',
+        trashBulkSelectAll: 'Select all',
+        trashBulkSelectAllAria: 'Select all visible trash cards',
+        trashBulkClear: 'Clear selection',
+        trashBulkSelected: '{count} selected',
+        trashBulkPurge: 'Delete selected',
+        trashBulkPurgeAria: 'Bulk permanent delete, {count} card(s) selected',
+        trashBulkConfirmPrompt: 'This will permanently delete {count} selected card(s) and their linked sessions. This cannot be undone. Continue?',
+        trashBulkConfirm: 'Delete {count}',
+        trashBulkPurging: 'Deleting {done}/{total}…',
+        trashBulkCancel: 'Cancel',
+        noticeBulkPurged: 'Permanently deleted {count} card(s).',
+        noticeBulkPurgedSessions: 'Permanently deleted {count} card(s) and {sessions} linked session(s).',
+        noticeBulkPurgePartial: 'Permanently deleted {done}; {failed} failed: {reason}',
         floatTitle: 'MakeIt · Task progress',
         floatOverallTitle: 'Overall progress',
         floatEmpty: 'No task cards yet',
@@ -1383,6 +1411,9 @@ window.__ModuleLoader__.load({
       ".tc-chip:hover{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
       ".tc-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
       ".tc-delete-prompt{padding-left:8px;border-left:2px solid var(--dsw-alias-state-error-primary);color:var(--tc-text);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-trash-bulk{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);min-width:0;}",
+      ".tc-trash-bulk-count{color:var(--tc-sub);font-size:12px;line-height:1.4;white-space:nowrap;}",
+      ".tc-trash-bulk-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
       ".tc-feedback{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
       ".tc-feedback-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
       ".tc-override-confirm-actions{margin-top:4px;}",
@@ -1851,6 +1882,7 @@ window.__ModuleLoader__.load({
           const settingsRequestRef = useRef(0);
           const modelCatalogRequestRef = useRef(0);
           const modelCatalogBusyRef = useRef(false);
+          const bulkPurgingRef = useRef(false);
           const existingViewRef = useRef({ page: 1, query: '' });
           const feedbackInputRef = useRef(null);
           const requirementInputRef = useRef(null);
@@ -1899,10 +1931,30 @@ window.__ModuleLoader__.load({
           const [editErrorField, setEditErrorField] = useState('');
           const [confirmDeleteId, setConfirmDeleteId] = useState(null);
           const [confirmPurgeId, setConfirmPurgeId] = useState(null);
+          // 回收站多选：选中集合与批量删除确认/进度。
+          const [trashSelection, setTrashSelection] = useState([]);
+          const [trashBulkConfirming, setTrashBulkConfirming] = useState(false);
+          const [trashBulkProgress, setTrashBulkProgress] = useState(null);
           const [confirmOverrideId, setConfirmOverrideId] = useState(null);
 
           // 列表最新快照同步到 ref，供详情响应校验 revision/卡片是否仍在列表中。
           cardsRef.current = cards;
+
+          // 回收站多选只在回收站视图内有意义：离开视图或卡片已不在回收站时，剪掉过期选中项。
+          useEffect(() => {
+            if (statusFilter !== 'trash') {
+              setTrashSelection(previous => (previous.length > 0 ? [] : previous));
+              setTrashBulkConfirming(false);
+              return;
+            }
+            const alive = new Set(cards
+              .filter(card => card && typeof card.deletedAt === 'number')
+              .map(card => card.id));
+            setTrashSelection(previous => {
+              const next = previous.filter(id => alive.has(id));
+              return next.length === previous.length ? previous : next;
+            });
+          }, [statusFilter, cards]);
 
           // 设置在首次加载或保存后同步入口槽位；本面板在“设置页”位置也复用。
           useEffect(() => {
@@ -3251,6 +3303,105 @@ window.__ModuleLoader__.load({
             }
           };
 
+          /**
+           * 切换一张卡片的多选状态（仅回收站视图使用）。
+           */
+          const toggleTrashSelection = id => {
+            if (typeof id !== 'string' || id.length === 0) return;
+            setTrashSelection(previous => (previous.includes(id)
+              ? previous.filter(item => item !== id)
+              : [...previous, id]));
+          };
+
+          /**
+           * 批量永久删除回收站卡片。
+           * 逐张复用单卡 purge 接口，因此「会话被其他卡片引用时跳过」的保护逻辑天然一致；
+           * 单张失败不中断整批，最后汇总成功/失败数与关联会话数。
+           */
+          const bulkPurgeCards = async ids => {
+            if (bulkPurgingRef.current) return;
+            const targets = Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id.length > 0) : [];
+            if (targets.length === 0) return;
+            bulkPurgingRef.current = true;
+            setNotice('');
+            setActionError('');
+            setTrashBulkProgress({ done: 0, total: targets.length });
+            const removedIds = [];
+            let sessionCount = 0;
+            let firstError = '';
+            try {
+              for (let index = 0; index < targets.length; index += 1) {
+                const id = targets[index];
+                try {
+                  const result = await apiRequest('POST', { action: 'purge', id });
+                  if (!aliveRef.current) return;
+                  removedIds.push(id);
+                  if (Array.isArray(result?.sessionDeletion?.deleted)) {
+                    sessionCount += result.sessionDeletion.deleted.length;
+                  }
+                } catch (error) {
+                  if (!firstError) firstError = errorMessage(error);
+                }
+                if (!aliveRef.current) return;
+                setTrashBulkProgress({ done: index + 1, total: targets.length });
+              }
+            } finally {
+              bulkPurgingRef.current = false;
+            }
+            if (!aliveRef.current) return;
+            setTrashBulkProgress(null);
+            setTrashBulkConfirming(false);
+            if (removedIds.length > 0) {
+              const removedSet = new Set(removedIds);
+              setCards(previous => {
+                const next = previous.filter(item => !removedSet.has(item.id));
+                cardsRef.current = next;
+                return next;
+              });
+              setTrashSelection(previous => previous.filter(id => !removedSet.has(id)));
+              setCardExpanded(previous => {
+                let changed = false;
+                const next = { ...previous };
+                for (const id of removedIds) {
+                  if (Object.prototype.hasOwnProperty.call(next, id)) {
+                    delete next[id];
+                    changed = true;
+                  }
+                }
+                return changed ? next : previous;
+              });
+              for (const id of removedIds) invalidateCardDetail(id);
+              if (removedIds.includes(confirmPurgeId)) setConfirmPurgeId(null);
+              if (removedIds.includes(editCardId)) {
+                setEditCardId(null);
+                setEditError('');
+                setEditErrorField('');
+              }
+              if (removedIds.includes(feedbackCardId)) {
+                setFeedbackCardId(null);
+                setFeedbackText('');
+                setFeedbackError('');
+              }
+            }
+            const failedCount = targets.length - removedIds.length;
+            if (failedCount > 0) {
+              setNotice('');
+              setActionError(fillTemplate(text.noticeBulkPurgePartial, {
+                done: removedIds.length,
+                failed: failedCount,
+                reason: firstError,
+              }));
+            } else if (sessionCount > 0) {
+              setNotice(fillTemplate(text.noticeBulkPurgedSessions, {
+                count: removedIds.length,
+                sessions: sessionCount,
+              }));
+            } else {
+              setNotice(fillTemplate(text.noticeBulkPurged, { count: removedIds.length }));
+            }
+            void loadCards();
+          };
+
           /** 模型未验收时，复选框不直接提交，先在卡片内展开就地确认。 */
           const requestOverride = card => {
             if (busyCardId) return;
@@ -3680,8 +3831,11 @@ window.__ModuleLoader__.load({
               : null;
             const titleShown = editing && editForm.title.trim() ? editForm.title.trim() : card.title;
             const canToggleApproval = !archived && !deleted && !busy;
+            // 回收站视图下，卡片的勾选框改为多选：选中后由上方批量操作条统一永久删除。
+            const selectable = deleted && statusFilter === 'trash' && !busy && trashBulkProgress === null;
+            const selected = selectable && trashSelection.includes(card.id);
             const checkboxHint = deleted
-              ? text.deletedCheckboxHint
+              ? (statusFilter === 'trash' ? `${text.trashBulkSelect}：${card.title}` : text.deletedCheckboxHint)
               : completed
                 ? text.unapproveHint
                 : archived ? text.archivedCheckboxHint : pendingApproval ? text.approveHint : text.awaitMachineHint;
@@ -3699,13 +3853,17 @@ window.__ModuleLoader__.load({
               h('input', {
                 type: 'checkbox',
                 className: `tc-checkbox${canToggleApproval ? ' tc-checkbox-action' : ''}`,
-                checked: completed && !deleted,
-                readOnly: !canToggleApproval,
-                disabled: !canToggleApproval,
+                checked: selectable ? selected : (completed && !deleted),
+                readOnly: selectable ? false : !canToggleApproval,
+                disabled: selectable ? false : !canToggleApproval,
                 ref: bindControlRef(checkboxRefs, card.id),
                 'aria-label': withTitle(checkboxHint),
                 title: withTitle(checkboxHint),
                 onChange: () => {
+                  if (selectable) {
+                    toggleTrashSelection(card.id);
+                    return;
+                  }
                   if (completed) void unapproveCard(card);
                   else void approveCard(card);
                 },
@@ -5007,6 +5165,58 @@ window.__ModuleLoader__.load({
                     h('option', { value: 'title' }, text.sortTitle))))
             : null;
 
+          /**
+           * 回收站批量操作条：只在回收站视图且存在可删卡片时出现。
+           * 选择与删除都走这套条，卡片上只负责切换勾选，避免把危险动作分散到每张卡里。
+           */
+          const trashBulkIds = statusFilter === 'trash' ? visibleCards.map(card => card.id) : [];
+          const selectedTrashIds = trashBulkIds.filter(id => trashSelection.includes(id));
+          const bulkBusy = trashBulkProgress !== null;
+          const bulkBar = statusFilter === 'trash' && trashBulkIds.length > 0
+            ? h('div', { className: 'tc-trash-bulk', role: 'group', 'aria-label': text.trashBulkSelect },
+                bulkBusy
+                  ? h('span', { className: 'tc-trash-bulk-count', role: 'status' },
+                      fillTemplate(text.trashBulkPurging, {
+                        done: trashBulkProgress.done,
+                        total: trashBulkProgress.total,
+                      }))
+                  : h('span', { className: 'tc-trash-bulk-count' },
+                      fillTemplate(text.trashBulkSelected, { count: selectedTrashIds.length })),
+                h('span', { className: 'tc-spacer' }),
+                trashBulkConfirming && !bulkBusy
+                  ? h('div', { className: 'tc-trash-bulk-confirm' },
+                      h('span', { className: 'tc-trash-bulk-count', role: 'alert' },
+                        fillTemplate(text.trashBulkConfirmPrompt, { count: selectedTrashIds.length })),
+                      h('button', {
+                        type: 'button', className: 'tc-btn tc-btn-ghost',
+                        onClick: () => setTrashBulkConfirming(false),
+                      }, text.trashBulkCancel),
+                      h('button', {
+                        type: 'button', className: 'tc-btn tc-btn-danger-solid',
+                        'aria-label': fillTemplate(text.trashBulkConfirm, { count: selectedTrashIds.length }),
+                        onClick: () => { void bulkPurgeCards(selectedTrashIds); },
+                      }, fillTemplate(text.trashBulkConfirm, { count: selectedTrashIds.length })))
+                  : h('div', { className: 'tc-trash-bulk-confirm' },
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost',
+                        disabled: bulkBusy,
+                        'aria-label': text.trashBulkSelectAllAria,
+                        onClick: () => setTrashSelection(previous => (
+                          trashBulkIds.every(id => previous.includes(id)) ? [] : trashBulkIds.slice()
+                        )),
+                      }, trashBulkIds.every(id => selectedTrashIds.includes(id))
+                        ? text.trashBulkClear
+                        : text.trashBulkSelectAll),
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-danger',
+                        disabled: bulkBusy || selectedTrashIds.length === 0,
+                        'aria-label': fillTemplate(text.trashBulkPurgeAria, { count: selectedTrashIds.length }),
+                        onClick: () => setTrashBulkConfirming(true),
+                      }, text.trashBulkPurge)))
+            : null;
+
           return h('div', { className: compact ? 'tc-root tc-root-rightbar' : 'tc-root', ref: rootRef },
             h('style', null, CSS),
             h('div', { className: 'tc-shell' },
@@ -5180,6 +5390,7 @@ window.__ModuleLoader__.load({
               existingOpen ? existingPanel : null,
               h('section', { className: 'tc-list', 'aria-label': text.listLabel },
                 toolbar,
+                bulkBar,
                 loading && cards.length === 0
                   ? h('div', { className: 'tc-empty', role: 'status' }, text.loading)
                   : cards.length === 0
