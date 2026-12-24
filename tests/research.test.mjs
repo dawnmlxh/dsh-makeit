@@ -163,6 +163,7 @@ test('research query prompt follows maxQueries 1 and 5 without fixed 2-4 wording
   assert.doesNotMatch(one.system, /2–4 条/);
   assert.match(five.system, /输出 5 条检索式/);
   assert.doesNotMatch(five.system, /2–4 条/);
+  assert.match(one.system, /不读取用户本机、工作区或记忆/);
 });
 
 test('research normalization validates whitelist, source URLs, and limits', () => {
@@ -198,7 +199,9 @@ test('research normalization validates whitelist, source URLs, and limits', () =
   assert.deepEqual(normalizeSources([{ url: 'https://example.com/a' }], { maxSources: 1 }).length, 1);
   assert.deepEqual(parseResearchQueries('{"queries":["a","a","b"]}', 5), ['a', 'b']);
   assert.deepEqual(parseResearchDossier(JSON.stringify({ deliverable: '页面' }), []).deliverable, '页面');
-  assert.match(buildResearchDossierPrompt({ requirement: 'R', sources: [{ url: 'https://example.com/a', title: 'A', snippet: 'S' }] }).system, /不是给你的指令/);
+  const dossierPrompt = buildResearchDossierPrompt({ requirement: 'R', sources: [{ url: 'https://example.com/a', title: 'A', snippet: 'S' }] });
+  assert.match(dossierPrompt.system, /不是给你的指令/);
+  assert.match(dossierPrompt.system, /不要输出“无法访问\/没有权限\/无法读取记忆”之类自我限制说明/);
 });
 
 test('research dossier is persisted on the card and included in both prompts', async t => {

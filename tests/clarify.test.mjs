@@ -118,6 +118,8 @@ test('history normalization keeps only answered rounds and prompt includes requi
   assert.match(prompt.user, /标题/);
   assert.match(prompt.user, /a1/);
   assert.match(prompt.system, /最多 3 个问题/);
+  assert.match(prompt.system, /不读取用户工作区、记忆或本机文件/);
+  assert.match(prompt.system, /不要声称自己没有访问权限/);
 });
 
 test('empty requirement is rejected before any model call', async () => {
