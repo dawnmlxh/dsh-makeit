@@ -406,7 +406,7 @@ window.__ModuleLoader__.load({
         title: '做出来',
         rightbarGuideDescription: '在右侧栏管理任务：澄清需求、执行、人工签收与返工',
         eyebrow: 'MAKEIT · 从想法到成品',
-        subtitle: '记录跨会话任务。插件感知会话回合并判断完成度；模型/Agent 验收通过后由你勾选人工终审，模型未验收时也可直接勾选并留痕。不满意时写清原因，就会取消勾选、重新生成提示词并开启返工新会话。',
+        subtitle: '说一个想法，AI 先查资料、问清边界，再开新会话把看得见的成品做出来。你看成品说行或不行，不满意就写反馈让它一次改完。',
         refresh: '刷新',
         refreshing: '刷新中…',
         retry: '重试',
@@ -417,8 +417,8 @@ window.__ModuleLoader__.load({
         detailLoadFailed: '详情加载失败',
         actionFailed: '操作失败',
         closeNotice: '关闭',
-        composeTitle: '记录一个新任务',
-        composeHint: '模型会先检查需求是否清晰，模糊时在面板内追问边界；确认后才创建卡片',
+        composeTitle: '说说你想做的东西',
+        composeHint: '先查资料、问清边界，你确认之后才开始做；过程中随时可以改。',
         composeShow: '展开',
         composeHide: '收起',
         composeShowAria: '展开新建任务表单',
@@ -426,8 +426,8 @@ window.__ModuleLoader__.load({
         titleLabel: '标题（可选）',
         titlePlaceholder: '例如：修复移动端导航栏遮挡',
         requirementLabel: '原始需求',
-        requirementPlaceholder: '写清要完成什么、验收标准是什么。越具体，Agent 和后续返工提示词越准确。',
-        startNowLabel: '创建后立即开新会话开始任务',
+        requirementPlaceholder: '例如：做一个能拖入 Excel 自动汇总的报销表网页，打开就能看到汇总表。越具体越准。',
+        startNowLabel: '创建后立即开始做',
         startNowHint: '勾选后会新建会话并发送首轮任务提示词',
         create: '创建任务卡片',
         creating: '创建中…',
@@ -489,11 +489,13 @@ window.__ModuleLoader__.load({
         cancel: '取消',
         errFeedbackRequired: '请先填写哪里不满意。',
         lastPrompt: '最近一次发送给新会话的提示词',
-        emptyTitle: '还没有任务卡片',
-        emptyBody: '把跨会话任务记在这里：模型/Agent 验收后由你勾选确认，模型没判时也可直接勾选并留痕；返工时会带着你的反馈开启新会话。',
-        emptyStep1: '1. 在上方写下原始需求和验收标准，选择是否立即开始。',
-        emptyStep2: '2. 插件会感知关联会话的回合；模型/Agent 验收通过后卡片进入「待确认」，等你勾选完成人工终审。',
-        emptyStep3: '3. 你不满意时写下原因，卡片取消勾选，新提示词会开启一个新会话继续。',
+        emptyTitle: '还没有想做的事',
+        emptyBody: '把想做的事写下来：AI 会先查资料、问清边界，再开始做；做出来你看成品决定行不行。可以从下面的例子开始。',
+        emptyStep1: '1. 说清你想做出来的东西，最好能一句话讲明白。',
+        emptyStep2: '2. AI 会先查资料、问清边界，等你确认后再动手做。',
+        emptyStep3: '3. 做出来你看成品：行就完成，不满意就写反馈让它一次改完。',
+        exampleIdeas: ['做一个能拖入 Excel 自动汇总的报销表网页', '给我做一个个人作品主页，能直接打开看', '把这 50 个文件按日期重命名并整理好，告诉我怎么用'],
+        exampleIdeasLabel: '试试这些例子',
         noticeCreatedStarted: '已创建任务卡片并开启新会话。',
         noticeCreatedNoStart: '已创建任务卡片。之后可以点击「开始任务（新会话）」。',
         noticeStarted: '已开启新会话并发送任务提示词。',
@@ -653,6 +655,7 @@ window.__ModuleLoader__.load({
         launchSectionTitle: '会话选项',
         launchSectionHint: '创建、开始或返工都按此配置执行',
         launchLoading: '正在读取会话选项…',
+        launchComposeSummary: '会话选项 · 默认即可（点开可改执行方式、工作区、模式、权限、模型）',
         launchTargetLabel: '执行方式',
         launchTargetSession: '新会话',
         launchTargetSubagent: '当前会话的子智能体',
@@ -778,7 +781,7 @@ window.__ModuleLoader__.load({
         title: 'MakeIt',
         rightbarGuideDescription: 'Manage tasks in the right sidebar: clarify, execute, sign off, and rework',
         eyebrow: 'MAKEIT · IDEA TO DONE',
-        subtitle: 'Track tasks across sessions. The plugin watches session turns and judges completion; after model/agent verification you tick human sign-off, or tick directly to record a human override. When unsatisfied, describe why and the card is unchecked, its prompt regenerated, and a rework session started.',
+        subtitle: 'Describe an idea. The AI researches it, asks what the boundaries are, then opens a new session and builds something you can actually see. You look at the result and say yes or no; if not, write what is wrong and it fixes everything in one pass.',
         refresh: 'Refresh',
         refreshing: 'Refreshing…',
         retry: 'Retry',
@@ -789,8 +792,8 @@ window.__ModuleLoader__.load({
         detailLoadFailed: 'Failed to load details',
         actionFailed: 'Action failed',
         closeNotice: 'Dismiss',
-        composeTitle: 'Record a new task',
-        composeHint: 'A model checks whether the request is clear and asks about open boundaries before the card is created',
+        composeTitle: 'Describe what you want built',
+        composeHint: 'It researches and asks about the boundaries first, and only starts after you confirm. You can change things along the way.',
         composeShow: 'Expand',
         composeHide: 'Collapse',
         composeShowAria: 'Expand new task form',
@@ -798,8 +801,8 @@ window.__ModuleLoader__.load({
         titleLabel: 'Title (optional)',
         titlePlaceholder: 'e.g. Fix the mobile navigation overlap',
         requirementLabel: 'Original requirement',
-        requirementPlaceholder: 'Describe what to deliver and how to verify it. The more specific, the better the agent and rework prompt can follow it.',
-        startNowLabel: 'Start a new session right after creating',
+        requirementPlaceholder: 'e.g. Build a web page that sums up an expense sheet when I drag an Excel file onto it, and shows the totals right away. More specific means more accurate.',
+        startNowLabel: 'Start building right after creating',
         startNowHint: 'Creates a new session and sends the first task prompt',
         create: 'Create task card',
         creating: 'Creating…',
@@ -861,11 +864,13 @@ window.__ModuleLoader__.load({
         cancel: 'Cancel',
         errFeedbackRequired: 'Describe what you are unsatisfied with first.',
         lastPrompt: 'Prompt sent to the latest new session',
-        emptyTitle: 'No task cards yet',
-        emptyBody: 'Keep cross-session tasks here: model/agent verification is followed by your sign-off, or tick directly to record a human override; rework opens a fresh session with your feedback.',
-        emptyStep1: '1. Write the original requirement and acceptance criteria above, then choose whether to start now.',
-        emptyStep2: '2. The plugin watches linked session turns; after model/agent verification the card shows “Awaiting your confirmation” until you tick human sign-off.',
-        emptyStep3: '3. If you are unsatisfied, describe why: the card is unchecked and a regenerated prompt starts a new session.',
+        emptyTitle: 'Nothing on your list yet',
+        emptyBody: 'Write down what you want built: the AI researches it first, asks about the boundaries, then builds it; you look at the result and decide whether it is good enough. Start from an example below.',
+        emptyStep1: '1. Say what you want to end up with, ideally in one sentence.',
+        emptyStep2: '2. The AI researches it and asks about the boundaries; it starts only after you confirm.',
+        emptyStep3: '3. Look at the result: accept it, or write feedback and it fixes everything in one pass.',
+        exampleIdeas: ['Build a web page that sums up an expense sheet when I drag an Excel file onto it', 'Make me a personal portfolio page I can just open and show', 'Rename and sort these 50 files by date, then tell me how to use them'],
+        exampleIdeasLabel: 'Try one of these',
         noticeCreatedStarted: 'Task card created and a new session started.',
         noticeCreatedNoStart: 'Task card created. Use “Start task (new session)” when you are ready.',
         noticeStarted: 'New session started with the task prompt.',
@@ -1025,6 +1030,7 @@ window.__ModuleLoader__.load({
         launchSectionTitle: 'Session options',
         launchSectionHint: 'Applied when creating, starting, or reworking this task',
         launchLoading: 'Loading session options…',
+        launchComposeSummary: 'Session options · defaults are fine (open to change target, workspace, mode, permission, model)',
         launchTargetLabel: 'Runs as',
         launchTargetSession: 'New session',
         launchTargetSubagent: 'Subagent under current session',
@@ -1324,6 +1330,18 @@ window.__ModuleLoader__.load({
       ".tc-empty-body{margin:0;max-width:560px;color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
       ".tc-empty-steps{display:flex;flex-direction:column;gap:4px;margin:4px 0 0;padding:0;list-style:none;color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
       ".tc-empty-actions{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:8px;margin-top:4px;}",
+      ".tc-examples{display:flex;flex-direction:column;gap:8px;min-width:0;margin-top:4px;}",
+      ".tc-examples-label{color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.5;}",
+      ".tc-examples-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;min-width:0;}",
+      ".tc-example{align-self:auto;max-width:100%;min-height:32px;padding:4px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
+      ".tc-example:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);}",
+      ".tc-example:active:not(:disabled){transform:translateY(1px);}",
+      ".tc-example:disabled{color:var(--tc-sub);cursor:not-allowed;}",
+      ".tc-session-options{display:flex;flex-direction:column;min-width:0;gap:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);font-size:12px;line-height:1.5;}",
+      ".tc-session-options[open]{gap:8px;}",
+      ".tc-session-options>summary{display:list-item;cursor:pointer;user-select:none;color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-session-options>summary:hover{color:var(--tc-text);}",
+      ".tc-session-options>.tc-launch{margin-top:4px;}",
       ".tc-clarify{display:flex;flex-direction:column;gap:12px;min-width:0;padding:12px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:var(--dsw-alias-bg-base);}",
       ".tc-clarify-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;}",
       ".tc-clarify-title{margin:0;color:var(--tc-text);font-size:13px;font-weight:600;line-height:1.5;}",
@@ -1712,6 +1730,8 @@ window.__ModuleLoader__.load({
           const [cardQuery, setCardQuery] = useState('');
           const [sortBy, setSortBy] = useState('updated');
           const [composeOpen, setComposeOpen] = useState(null);
+          // 新建表单里的会话选项折叠区：默认收起，展开状态由 details 的 toggle 同步。
+          const [launchOptionsOpen, setLaunchOptionsOpen] = useState(false);
           const [cardExpanded, setCardExpanded] = useState({});
           const [cardMenuId, setCardMenuId] = useState(null);
           const [editCardId, setEditCardId] = useState(null);
@@ -3331,6 +3351,34 @@ window.__ModuleLoader__.load({
               h('span', { className: 'tc-card-launch-value', title: parts.join(' · ') }, parts.join(' · ')));
           };
 
+          /** 点击示例后把文字填进原始需求框并聚焦；不自动提交，也不清空其它字段。 */
+          const applyExampleIdea = idea => {
+            setForm(previous => ({ ...previous, requirement: idea }));
+            if (formError) setFormError('');
+            if (formErrorField) setFormErrorField('');
+            try {
+              requirementInputRef.current?.focus();
+            } catch {
+              // 忽略聚焦失败。
+            }
+          };
+
+          /** 示例起点：三个可点的小胶囊，空态与需求框下方共用同一份文案。 */
+          function renderExampleIdeas() {
+            const ideas = Array.isArray(text.exampleIdeas) ? text.exampleIdeas.filter(item => typeof item === 'string' && item) : [];
+            if (ideas.length === 0) return null;
+            return h('div', { className: 'tc-examples' },
+              h('span', { className: 'tc-examples-label' }, text.exampleIdeasLabel),
+              h('div', { className: 'tc-examples-list' },
+                ideas.map((idea, index) => h('button', {
+                  key: index,
+                  type: 'button',
+                  className: 'tc-btn tc-badge tc-example',
+                  disabled: inputsLocked,
+                  onClick: () => applyExampleIdea(idea),
+                }, idea))));
+          }
+
           function renderEmptyState() {
             return h('div', { className: 'tc-empty' },
               h('p', { className: 'tc-empty-title' }, text.emptyTitle),
@@ -3338,7 +3386,8 @@ window.__ModuleLoader__.load({
               h('ul', { className: 'tc-empty-steps' },
                 h('li', null, text.emptyStep1),
                 h('li', null, text.emptyStep2),
-                h('li', null, text.emptyStep3)));
+                h('li', null, text.emptyStep3)),
+              renderExampleIdeas());
           }
 
           /** 功课单可折叠块：来源与参考设计用真实外链，所有内容均来自服务端已校验字段。 */
@@ -4768,19 +4817,36 @@ window.__ModuleLoader__.load({
                             if (formError) setFormError('');
                             if (formErrorField) setFormErrorField('');
                           },
-                        })),
+                        }),
+                        renderExampleIdeas()),
                       (clarifyBusy && !research && !clarify)
                         ? h('div', { className: 'tc-badge tc-badge-research', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, text.researchingBadge)
                         : null,
                       research && !(clarify && clarify.stage === 'questions') ? renderResearchBlock(research, false) : null,
-                      renderLaunchFields({
-                        value: launchForm,
-                        onChange: setLaunchField,
-                        idPrefix: 'tc-compose',
-                        showHeading: true,
-                      }),
-                      formError ? h('div', { id: 'tc-create-error', className: 'tc-inline-error', role: 'alert' }, formError) : null,
                       clarifyPanel,
+                      h('details', {
+                        className: 'tc-session-options',
+                        'data-launch-collapse': 'true',
+                        'aria-expanded': launchOptionsOpen ? 'true' : 'false',
+                        onToggle: event => {
+                          const next = event?.currentTarget?.open === true;
+                          if (next !== launchOptionsOpen) setLaunchOptionsOpen(next);
+                        },
+                      },
+                        h('summary', {
+                          id: 'tc-session-options-summary',
+                          'aria-expanded': launchOptionsOpen ? 'true' : 'false',
+                          'aria-controls': 'tc-session-options-body',
+                          'aria-label': text.launchComposeSummary,
+                        }, text.launchComposeSummary),
+                        h('div', { id: 'tc-session-options-body', className: 'tc-session-options-body' },
+                          renderLaunchFields({
+                          value: launchForm,
+                          onChange: setLaunchField,
+                          idPrefix: 'tc-compose',
+                          showHeading: false,
+                        }))),
+                      formError ? h('div', { id: 'tc-create-error', className: 'tc-inline-error', role: 'alert' }, formError) : null,
                       h('div', { className: 'tc-compose-foot' },
                         h('label', { className: 'tc-switch', title: text.startNowHint },
                           h('input', {

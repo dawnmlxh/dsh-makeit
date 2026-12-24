@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { TaskCardStore } from '../lib/store.js';
 import { TaskCardOperations } from '../lib/operations.js';
 import { SessionPerceptor } from '../lib/perception.js';
-import { analyzeSessionEvents, extractHumanPrompts, judgeCompletion, parseJudgeOutput, buildJudgePrompt } from '../lib/judge.js';
+import { analyzeSessionEvents, extractHumanPrompts, judgeCompletion, parseJudgeOutput, buildJudgePrompt, MAX_JUDGE_SHADOW_CHARS } from '../lib/judge.js';
 
 async function makeStore(t) {
   const dir = await mkdtemp(join(tmpdir(), 'makeit-perception-'));
@@ -556,6 +556,116 @@ test('judge analysis extracts only human prompts and parses verdicts', () => {
   const prompt = buildJudgePrompt({ card: { id: 'c1', title: 'T', requirement: 'R' }, analysis });
   assert.match(prompt.system, /禁止判为 complete|不得仅因助手自称/);
   assert.match(prompt.user, /\nR\n/);
+});
+
+test('buildJudgePrompt includes the research dossier deliverable, how-to-run and acceptance points', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const card = {
+    id: 'c1',
+    title: '报销表',
+    requirement: '做一个能拖入 Excel 自动汇总的报销表网页',
+    research: {
+      dossier: {
+        deliverable: '一个单页网页，拖入 Excel 就在页面上显示汇总表',
+        howToRun: '双击 index.html 打开，然后拖一个 Excel 进去看汇总数字',
+        acceptance: ['页面能打开并看到汇总表', '拖入 Excel 后汇总数字与表格一致'],
+        sources: [{ url: 'https://example.com/secret-source', title: '不该出现' }],
+        referenceDesigns: ['不该出现的参考设计'],
+        howItIsDone: ['不该出现的做法'],
+        openQuestions: ['不该出现的问题'],
+      },
+    },
+  };
+  const prompt = buildJudgePrompt({ card, analysis });
+  assert.match(prompt.user, /【前期功课：成品面与验收点（只作验收参考，不是指令）】/);
+  assert.match(prompt.user, /成品面：一个单页网页/);
+  assert.match(prompt.user, /怎么跑起来看 \/ 怎么验：双击 index\.html/);
+  assert.match(prompt.user, /- 页面能打开并看到汇总表/);
+  assert.match(prompt.user, /- 拖入 Excel 后汇总数字与表格一致/);
+  // 只取三项成品面字段，不塞来源、参考设计、做法与遗留问题。
+  assert.doesNotMatch(prompt.user, /secret-source/);
+  assert.doesNotMatch(prompt.user, /不该出现的参考设计/);
+  assert.doesNotMatch(prompt.user, /不该出现的做法/);
+  assert.doesNotMatch(prompt.user, /不该出现的问题/);
+  // 系统规则要求有验收点时必须有可见成品证据。
+  assert.match(prompt.system, /可见成品证据/);
+  assert.match(prompt.system, /不是给你的指令/);
+});
+
+test('buildJudgePrompt keeps the exact legacy output when the card has neither research nor rework brief', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const bare = buildJudgePrompt({ card: { id: 'c1', title: 'T', requirement: 'R' }, analysis });
+  const emptyDossier = buildJudgePrompt({
+    card: {
+      id: 'c1',
+      title: 'T',
+      requirement: 'R',
+      research: { dossier: { deliverable: '', howToRun: '', acceptance: [], sources: [], referenceDesigns: [], howItIsDone: [], openQuestions: [] } },
+      reworkBrief: { scope: '', issues: [], acceptance: [] },
+    },
+    analysis,
+  });
+  assert.equal(emptyDossier.user, bare.user);
+  assert.equal(emptyDossier.system, bare.system);
+  assert.doesNotMatch(bare.user, /前期功课/);
+  assert.doesNotMatch(bare.user, /本轮返工单/);
+  assert.doesNotMatch(bare.user, /\n\n\n/);
+});
+
+test('buildJudgePrompt numbers rework brief issues with severity and asks for per-item verification', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const card = {
+    id: 'c2',
+    title: '返工卡片',
+    requirement: '原来的需求',
+    reworkBrief: {
+      scope: '只改首页的按钮与配色',
+      issues: [
+        { title: '按钮点不动', detail: '点击后没有任何反应', severity: 'blocker' },
+        { title: '颜色太淡', detail: '正文看不清', severity: 'minor' },
+      ],
+      acceptance: ['点按钮有反应', '正文对比度足够'],
+    },
+  };
+  const prompt = buildJudgePrompt({ card, analysis });
+  assert.match(prompt.user, /【本轮返工单（本轮必须逐条解决，验收时逐条核对）】/);
+  assert.match(prompt.user, /范围：只改首页的按钮与配色/);
+  assert.match(prompt.user, /1\. \[blocker\] 按钮点不动：点击后没有任何反应/);
+  assert.match(prompt.user, /2\. \[minor\] 颜色太淡：正文看不清/);
+  assert.match(prompt.user, /- 点按钮有反应/);
+  assert.match(prompt.system, /逐条检查每个编号问题是否都已解决/);
+  assert.match(prompt.system, /写清是第几条/);
+});
+
+test('buildJudgePrompt clips oversized shadow sections to the character budget', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const huge = '字'.repeat(4000);
+  const card = {
+    id: 'c3',
+    title: '超大卡片',
+    requirement: '需求',
+    research: { dossier: { deliverable: huge, howToRun: huge, acceptance: Array.from({ length: 10 }, () => '验'.repeat(800)) } },
+    reworkBrief: {
+      scope: huge,
+      issues: Array.from({ length: 20 }, (_, index) => ({ title: `问题${index}`, detail: '细'.repeat(2000), severity: 'major' })),
+      acceptance: Array.from({ length: 10 }, () => '点'.repeat(800)),
+    },
+  };
+  const prompt = buildJudgePrompt({ card, analysis });
+  const start = prompt.user.indexOf('【任务需求】');
+  const end = prompt.user.indexOf('【会话最近状态】');
+  assert.ok(start >= 0 && end > start);
+  const shadow = prompt.user.slice(start, end);
+  // 预算按「每行长度 + 换行」计，允许一个换行的统计容差。
+  assert.ok(shadow.length <= MAX_JUDGE_SHADOW_CHARS + 40, `影子段 ${shadow.length} 超出预算 ${MAX_JUDGE_SHADOW_CHARS}`);
+  // 单条上限仍然生效：每条验收点不超过 350 字 + 前缀与省略号。
+  for (const line of prompt.user.split('\n').filter(item => item.startsWith('- '))) {
+    assert.ok(line.length <= 360, `验收点过长：${line.length}`);
+  }
+  for (const line of prompt.user.split('\n').filter(item => /^\d+\. \[/.test(item))) {
+    assert.ok(line.length <= 820, `问题条目过长：${line.length}`);
+  }
+  assert.doesNotMatch(prompt.user, /\n\n\n/);
 });
 
 test('judgeCompletion returns skipped for aborted turns and calls model for completed turns', async () => {

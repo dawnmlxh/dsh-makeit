@@ -1761,3 +1761,146 @@ test('client accessibility: titles in labels, menu roles/Escape focus, confirm a
   assert.equal(createReq.props['aria-invalid'], undefined);
   createBoot.unmount();
 });
+
+/** 空卡时表单默认展开；只有收起状态下才点开，避免把已展开的表单点回去。 */
+function openCompose(boot) {
+  const form = () => findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0];
+  if (form()) return form();
+  const toggle = findAll(boot.tree(), node => node.type === 'button'
+    && hasClass(node, 'tc-panel-toggle')
+    && node.props['aria-controls'] === 'tc-compose-body')[0];
+  if (toggle) boot.click(toggle);
+  return form();
+}
+
+test('empty state shows three example starters and clicking one fills the requirement input', async () => {
+  const boot = bootClient({ cards: [] });
+  await boot.settle();
+  let tree = boot.tree();
+  const empty = findAll(tree, node => hasClass(node, 'tc-empty'))[0];
+  assert.ok(empty, 'empty state renders');
+  assert.equal(textOf(empty).includes('还没有想做的事'), true);
+
+  const emptyExamples = findAll(empty, node => node.type === 'button' && hasClass(node, 'tc-example'));
+  assert.equal(emptyExamples.length, 3, 'empty state has three example starters');
+  for (const button of emptyExamples) {
+    assert.equal(textOf(button).length > 0, true);
+    assert.equal(button.props.type, 'button');
+  }
+
+  // 新建表单的需求框下方同样有三个示例。
+  assert.ok(openCompose(boot));
+  tree = boot.tree();
+  const form = findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-compose'))[0];
+  const formExamples = findAll(form, node => node.type === 'button' && hasClass(node, 'tc-example'));
+  assert.equal(formExamples.length, 3, 'compose form has three example starters');
+
+  const requirement = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  assert.equal(requirement.props.value, '');
+  const target = formExamples[0];
+  const expected = textOf(target);
+  boot.click(target);
+  tree = boot.tree();
+  const filled = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  assert.equal(filled.props.value, expected, 'clicking an example fills the requirement input');
+  // 只填需求，不自动提交、不清其它字段。
+  assert.equal(filled.props.value.length > 0, true);
+  const title = findAll(tree, node => node.type === 'input' && node.props.id === 'tc-title-input')[0];
+  assert.equal(title.props.value, '');
+  boot.unmount();
+});
+
+test('compose session options collapse by default with an expandable summary', async () => {
+  const boot = bootClient({ cards: [] });
+  await boot.settle();
+  let tree = boot.tree();
+  assert.ok(openCompose(boot));
+  tree = boot.tree();
+  const form = findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-compose'))[0];
+  assert.ok(form);
+
+  const options = findAll(form, node => node.type === 'details' && hasClass(node, 'tc-session-options'))[0];
+  assert.ok(options, 'session options render as a details block');
+  // 默认收起：details 没有 open 属性。
+  assert.equal(options.props.open, undefined);
+  const summary = findAll(options, node => node.type === 'summary')[0];
+  assert.ok(summary, 'summary is the keyboard-reachable toggle');
+  assert.equal(textOf(summary).includes('会话选项'), true);
+  assert.equal(textOf(summary).includes('默认即可'), true);
+  // 折叠控制对辅助技术可见：aria-expanded 与 aria-controls 指向内容容器。
+  assert.equal(summary.props['aria-expanded'], 'false');
+  assert.equal(summary.props['aria-controls'], 'tc-session-options-body');
+  assert.equal(options.props['aria-expanded'], 'false');
+  const body = findAll(options, node => node.props?.id === 'tc-session-options-body')[0];
+  assert.ok(body, 'collapsed body has the aria-controls target id');
+
+  // 5 个下拉都在折叠区内部，收起时不在可视正文里。
+  const selects = findAll(options, node => node.type === 'select');
+  assert.equal(selects.length, 5, 'five selects live inside the collapsed block');
+  const outsideSelects = findAll(form, node => node.type === 'select').filter(node => !findAll(options, item => item === node).length);
+  assert.equal(outsideSelects.length, 0, 'no launch select escapes the collapsed block');
+  boot.unmount();
+});
+
+test('compose form orders requirement, clarify and collapsed options before the submit row', async () => {
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      if (body.action !== 'clarify') return undefined;
+      return {
+        ok: true,
+        status: 'needs_clarification',
+        round: 1,
+        questions: ['问题一'],
+        questionItems: [{ id: 'q1', question: '选择？', options: [{ label: 'A' }] }],
+      };
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  assert.ok(openCompose(boot));
+  tree = boot.tree();
+  boot.change(findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0], '模糊需求');
+  tree = boot.tree();
+  boot.submit(findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle();
+  tree = boot.tree();
+  const form = findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-compose'))[0];
+  const flat = [];
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    flat.push(node);
+    (node.children || []).forEach(walk);
+  };
+  walk(form);
+  const indexOf = predicate => flat.findIndex(predicate);
+  const requirementAt = indexOf(node => node.type === 'textarea' && node.props.id === 'tc-requirement-input');
+  const clarifyAt = indexOf(node => hasClass(node, 'tc-clarify'));
+  const optionsAt = indexOf(node => node.type === 'details' && hasClass(node, 'tc-session-options'));
+  const footAt = indexOf(node => hasClass(node, 'tc-compose-foot'));
+  assert.ok(requirementAt >= 0 && clarifyAt >= 0 && optionsAt >= 0 && footAt >= 0);
+  assert.ok(requirementAt < clarifyAt, 'requirement comes before the clarify panel');
+  assert.ok(clarifyAt < optionsAt, 'clarify panel comes before the collapsed options');
+  assert.ok(optionsAt < footAt, 'submit row stays last');
+  boot.unmount();
+});
+
+test('zh and en dictionaries both provide three example starters', () => {
+  const boot = bootClient({ cards: [] });
+  const dicts = boot.dicts();
+  for (const lang of ['zh', 'en']) {
+    const ideas = dicts[lang].exampleIdeas;
+    assert.equal(Array.isArray(ideas), true, `${lang}.exampleIdeas is an array`);
+    assert.equal(ideas.length, 3, `${lang} has three example starters`);
+    for (const idea of ideas) assert.equal(typeof idea, 'string');
+    assert.equal(typeof dicts[lang].exampleIdeasLabel, 'string');
+    assert.equal(typeof dicts[lang].launchComposeSummary, 'string');
+  }
+  assert.deepEqual(dicts.en.exampleIdeas, dicts.en.exampleIdeas);
+  assert.notDeepEqual(dicts.zh.exampleIdeas, dicts.en.exampleIdeas);
+  boot.unmount();
+});
