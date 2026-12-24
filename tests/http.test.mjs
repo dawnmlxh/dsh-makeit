@@ -616,25 +616,35 @@ test('launchOptions action and launch fields flow through HTTP actions', async t
     method: 'POST',
     body: {
       action: 'create', title: '带配置', requirement: '做一件事', start: true,
-      launchTarget: 'session', workspaceId: 'ws-1', agentPreset: 'chat', permissionPreset: 'read-only', sessionId: 'sess-ctx',
+      launchTarget: 'session', workspaceId: 'ws-1', agentPreset: 'chat', permissionPreset: 'read-only',
+      sessionModelProvider: 'p1', sessionModelName: 'm1', sessionId: 'sess-ctx',
     },
   });
   assert.equal(created.status, 200);
   assert.equal(created.json.card.workspaceId, 'ws-1');
   assert.equal(created.json.card.agentPreset, 'chat');
   assert.equal(created.json.card.permissionPreset, 'read-only');
+  assert.equal(created.json.card.sessionModelProvider, 'p1');
+  assert.equal(created.json.card.sessionModelName, 'm1');
   assert.equal(started[0].workspaceId, 'ws-1');
   assert.equal(started[0].agentPreset, 'chat');
   assert.equal(started[0].permissionPreset, 'read-only');
+  assert.equal(started[0].modelProvider, 'p1');
+  assert.equal(started[0].modelName, 'm1');
   assert.equal(started[0].sessionId, 'sess-ctx');
 
   const cleared = await request(handler, {
     method: 'POST',
-    body: { action: 'update', id: created.json.card.id, agentPreset: '', permissionPreset: '' },
+    body: {
+      action: 'update', id: created.json.card.id, agentPreset: '', permissionPreset: '',
+      sessionModelProvider: '', sessionModelName: '',
+    },
   });
   assert.equal(cleared.status, 200);
   assert.equal(cleared.json.card.agentPreset, '');
   assert.equal(cleared.json.card.permissionPreset, '');
+  assert.equal(cleared.json.card.sessionModelProvider, '');
+  assert.equal(cleared.json.card.sessionModelName, '');
 });
 
 test('soft delete, restore and purge manage the recycle bin through HTTP', async t => {

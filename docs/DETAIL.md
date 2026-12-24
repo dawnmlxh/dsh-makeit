@@ -49,9 +49,9 @@ DeepSeek Harness 插件 **做出来（MakeIt）**：把想法做成看得见的�
 - Agent 自查不通过时可调用 `makeit reject` 取消勾选并记录原因。
 
 ### 4.1 启动配置：模式、权限、工作区与子智能体
-- 创建表单的「会话选项」以及卡片编辑表单包含 `launchTarget`、`workspaceId`、`agentPreset`、`permissionPreset`（子智能体还需 `parentSessionId`）；字段保存在卡片上，开始与返工沿用同一配置。
-- `launchTarget=session`（默认）新建普通会话：`workspaceId` 可选 `auto`（跟随当前会话所在工作区，找不到则宿主默认）、`none`（不指定/宿主默认，即未指定工作区）或具体工作区 ID；`agentPreset` 来自宿主 `agentPresets.remoteExportList()` 的健康预设；`permissionPreset` 来自 `permissionPresets.catalog()`，在会话创建后、发送提示词前通过 `permissionPresets.setPreset` 写入。
-- `launchTarget=subagent` 时通过宿主 `subagents.startActivation({provider:'spawn', parent, ...})` 在当前/所选父会话下派发持久子智能体，子会话出现在卡片 `sessions` 中并可被自动判断；子智能体共用父会话工作区，权限由宿主 `captureDelegatedPolicyOverrides` 继承：仅当父会话预设为 `danger-full-access`（或 `auto`）时子智能体继承相应身份，否则只继承父会话显式 sandbox override，且审批策略固定为 `never`（需要审批的操作会被拒绝）。插件不提供子智能体独立提权；当前父会话为完全访问时，UI 显示「完全访问…审批策略固定为 never」。
+- 创建表单的「会话选项」以及卡片编辑表单包含 `launchTarget`、`workspaceId`、`agentPreset`、`permissionPreset`、`sessionModelProvider`、`sessionModelName`（子智能体还需 `parentSessionId`）；字段保存在卡片上，开始与返工沿用同一配置。`sessionModelProvider` / `sessionModelName` 必须成对填写或同时留空；留空表示跟随 DSH 默认模型，子智能体隐藏模型选择并沿用父会话模型。
+- `launchTarget=session`（默认）新建普通会话：`workspaceId` 可选 `auto`（跟随当前会话所在工作区，找不到则宿主默认）、`none`（不指定/宿主默认，即未指定工作区）或具体工作区 ID；`agentPreset` 来自宿主 `agentPresets.remoteExportList()` 的健康预设；`permissionPreset` 来自 `permissionPresets.catalog()`，`sessionModelProvider/Name` 来自模型目录。会话创建后按顺序先调用 `sessionController.selectModel({sessionId, provider, model})` 应用本次会话模型（留空则跳过，沿用 DSH 默认），再通过 `permissionPresets.setPreset` 写入权限，最后发送提示词。
+- `launchTarget=subagent` 时通过宿主 `subagents.startActivation({provider:'spawn', parent, ...})` 在当前/所选父会话下派发持久子智能体，子会话出现在卡片 `sessions` 中并可被自动判断；子智能体共用父会话工作区与模型，权限由宿主 `captureDelegatedPolicyOverrides` 继承：仅当父会话预设为 `danger-full-access`（或 `auto`）时子智能体继承相应身份，否则只继承父会话显式 sandbox override，且审批策略固定为 `never`（需要审批的操作会被拒绝）。插件不提供子智能体独立提权；当前父会话为完全访问时，UI 显示「完全访问…审批策略固定为 never」。
 - 「设置 → 新会话默认值」可配置 `defaultAgentPreset`、`defaultPermissionPreset`、`defaultWorkspaceId`，仅作为新建卡片的预填值；保存时校验预设/权限/工作区仍存在于宿主目录。宿主同时新增同源 `launchOptions` 动作，返回模式目录、权限目录、工作区列表、默认值、当前会话信息、可作父会话的 live 会话列表（16 个以内，运行中优先）与 `subagentsAvailable`。
 - 当前界面重做：统一 16px 面板圆角、1px 细边线、单色高对比主按钮、细分隔线、等宽数字、紧凑状态胶囊与扁平工具条；进程状态与子智能体权限说明均以内联提示呈现，不依赖额外弹窗。
 - 面板首屏：已有卡片时新建任务表单与「感知现有会话」默认折叠为标题栏并保留展开按钮；空列表自动展开新建表单。1280×950 下首张卡片顶部实测 **281.58px**，600×950 下 **298.38px**，600px 宽度无横向溢出（实测基线见 `docs/DESIGN.md` 文末）。
@@ -109,7 +109,7 @@ DeepSeek Harness 插件 **做出来（MakeIt）**：把想法做成看得见的�
 
 ## 环境要求与边界
 
-- 需要 `tools`、`webServer`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`llm` 与 `agentDefaultModel` 服务；`sessionQuery` / `sessionProjections` 在每次使用时经 `ctx.get` 解析（服务晚就绪也会恢复），失败清理另需 `workspaceRegistry.archiveSession`；模型选择另需 `llm.listProviders` / `llm.listModels`，设置保存另需 `configEditor`（缺失时面板只读）。`package.json` 的 `peerDependencies` 声明 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm` 与 `@deepseek-ai/schemastery`，DSH 的 linked 插件模块路由依赖这份声明解析宿主包。已在 DSH NEXT 0.3.0-rc.3 隔离 Web profile 通过 `dsh plugin add` 安装并激活验证，其他版本未验证。
+- 需要 `tools`、`webServer`、`sessionController`（含新会话模型选择 `selectModel`）、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`llm` 与 `agentDefaultModel` 服务；新会话模型选择失败时错误会携带已创建会话 `sessionId`，由操作层关联/清理并在 `startError` 中说明；`sessionQuery` / `sessionProjections` 在每次使用时经 `ctx.get` 解析（服务晚就绪也会恢复），失败清理另需 `workspaceRegistry.archiveSession`；模型选择另需 `llm.listProviders` / `llm.listModels`，设置保存另需 `configEditor`（缺失时面板只读）。`package.json` 的 `peerDependencies` 声明 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm` 与 `@deepseek-ai/schemastery`，DSH 的 linked 插件模块路由依赖这份声明解析宿主包。已在 DSH NEXT 0.3.0-rc.3 隔离 Web profile 通过 `dsh plugin add` 安装并激活验证，其他版本未验证。
 - 自动判断使用 `judgeModelProvider/judgeModelName` 的完成判定模型，澄清使用 `modelProvider/modelName` 的澄清模型；各自留空时跟随 DSH 默认模型路由。判断调用不会向会话写入消息，但会在模型的 `sessionId` 路由提示中附带会话标识。
 - 澄清轮数/每轮问题数各可在 1–10 配置（默认 3/3），最后一轮强制收敛；返工提示词由确定性模板生成，可由判定模型补充一次性返工单。
 - 面板每 3.5 秒轮询任务列表（窗口聚焦时也刷新）；现有会话列表不参与轮询，只在面板打开、搜索防抖（300ms）、翻页、刷新或操作后读取。

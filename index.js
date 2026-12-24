@@ -104,6 +104,8 @@ const PUBLIC_CARD_SCHEMA = {
     workspaceId: { type: 'string' },
     agentPreset: { type: 'string' },
     permissionPreset: { type: 'string' },
+    sessionModelProvider: { type: 'string' },
+    sessionModelName: { type: 'string' },
     parentSessionId: { type: 'string' },
     sessions: { type: 'array', required: true, items: { type: 'string' } },
     research: { type: 'object', additionalProperties: true },
@@ -393,7 +395,7 @@ function resolveLaunchWorkspace(ctx, workspaceId, sessionId, cwd) {
  * 启动任务的新执行载体：普通新会话（可选择工作区、模式、权限），
  * 或在当前会话之下派发子智能体（模式可选，权限由宿主按父会话继承）。
  */
-async function startSession(ctx, { prompt, target = 'session', sessionId: contextSessionId, workspaceId, cwd, agentPreset, permissionPreset, title }) {
+async function startSession(ctx, { prompt, target = 'session', sessionId: contextSessionId, workspaceId, cwd, agentPreset, permissionPreset, modelProvider, modelName, title }) {
   if (target === 'subagent') {
     return startSubagent(ctx, {
       prompt,
@@ -430,6 +432,8 @@ async function startSession(ctx, { prompt, target = 'session', sessionId: contex
     controller,
     permissionPreset: typeof permissionPreset === 'string' ? permissionPreset : '',
     permissionPresets: getOptionalService(ctx, 'permissionPresets'),
+    modelProvider: typeof modelProvider === 'string' ? modelProvider : '',
+    modelName: typeof modelName === 'string' ? modelName : '',
   });
 }
 

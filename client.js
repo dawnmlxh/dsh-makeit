@@ -40,7 +40,15 @@ window.__ModuleLoader__.load({
     const ENTRY_LOCATION_VALUES = ['both', 'sidebar', 'settings'];
     const LAUNCH_TARGETS = ['session', 'subagent'];
     const LAUNCH_TARGET_SUBAGENT = 'subagent';
-    const LAUNCH_DEFAULTS = { launchTarget: 'session', workspaceId: 'auto', agentPreset: '', permissionPreset: '', parentSessionId: '' };
+    const LAUNCH_DEFAULTS = {
+      launchTarget: 'session',
+      workspaceId: 'auto',
+      agentPreset: '',
+      permissionPreset: '',
+      sessionModelProvider: '',
+      sessionModelName: '',
+      parentSessionId: '',
+    };
     const STATUS_FILTERS = ['all', 'doing', 'pending', 'rework', 'done', 'archived', 'trash'];
     const PRIORITY_VALUES = ['high', 'normal', 'low'];
     const HISTORY_KIND_KEYS = {
@@ -118,6 +126,8 @@ window.__ModuleLoader__.load({
         workspaceId: typeof card.workspaceId === 'string' && card.workspaceId ? card.workspaceId : 'auto',
         agentPreset: typeof card.agentPreset === 'string' ? card.agentPreset : '',
         permissionPreset: typeof card.permissionPreset === 'string' ? card.permissionPreset : '',
+        sessionModelProvider: typeof card.sessionModelProvider === 'string' ? card.sessionModelProvider : '',
+        sessionModelName: typeof card.sessionModelName === 'string' ? card.sessionModelName : '',
         parentSessionId: typeof card.parentSessionId === 'string' ? card.parentSessionId : '',
         sessions: Array.isArray(card.sessions) ? card.sessions : [],
         completionSummary: typeof card.completionSummary === 'string' ? card.completionSummary : '',
@@ -359,6 +369,8 @@ window.__ModuleLoader__.load({
         workspaceId: typeof source.workspaceId === 'string' && source.workspaceId ? source.workspaceId : 'auto',
         agentPreset: typeof source.agentPreset === 'string' ? source.agentPreset : '',
         permissionPreset: typeof source.permissionPreset === 'string' ? source.permissionPreset : '',
+        sessionModelProvider: typeof source.sessionModelProvider === 'string' ? source.sessionModelProvider : '',
+        sessionModelName: typeof source.sessionModelName === 'string' ? source.sessionModelName : '',
         parentSessionId: typeof source.parentSessionId === 'string' ? source.parentSessionId : '',
       };
     }
@@ -623,6 +635,8 @@ window.__ModuleLoader__.load({
         launchModeLabel: '模式',
         launchModeDefault: '跟随 DSH 默认',
         launchPermissionLabel: '会话权限',
+        launchModelLabel: '模型',
+        launchModelInherit: '模型沿用父会话',
         launchPermissionDefault: '跟随 DSH 默认',
         launchConfigSummaryPrefix: '启动配置',
         launchTargetSubagentBadge: '子智能体',
@@ -961,6 +975,8 @@ window.__ModuleLoader__.load({
         launchModeLabel: 'Mode',
         launchModeDefault: 'Follow DSH default',
         launchPermissionLabel: 'Session permission',
+        launchModelLabel: 'Model',
+        launchModelInherit: 'Model inherited from the parent session',
         launchPermissionDefault: 'Follow DSH default',
         launchConfigSummaryPrefix: 'Launch config',
         launchTargetSubagentBadge: 'Subagent',
@@ -1201,6 +1217,7 @@ window.__ModuleLoader__.load({
       ".tc-launch-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 12px;min-width:0;}",
       ".tc-launch-grid-subagent{grid-template-columns:repeat(3,minmax(0,1fr));}",
       ".tc-launch-field{min-width:0;gap:8px;}",
+      ".tc-launch-field-model{grid-column:1 / -1;}",
       ".tc-launch-note{color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
       ".tc-launch-warn{padding-left:8px;border-left:2px solid var(--dsw-alias-state-warn-primary);color:var(--tc-text);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
       ".tc-existing-search-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;}",
@@ -2188,6 +2205,8 @@ window.__ModuleLoader__.load({
               launchConfig.parentSessionId = parentSessionId;
               launchConfig.workspaceId = 'auto';
               launchConfig.permissionPreset = '';
+              launchConfig.sessionModelProvider = '';
+              launchConfig.sessionModelName = '';
             }
             setCreating(true);
             setFormError('');
@@ -2561,6 +2580,8 @@ window.__ModuleLoader__.load({
               workspaceId: typeof card.workspaceId === 'string' && card.workspaceId ? card.workspaceId : 'auto',
               agentPreset: typeof card.agentPreset === 'string' ? card.agentPreset : '',
               permissionPreset: typeof card.permissionPreset === 'string' ? card.permissionPreset : '',
+              sessionModelProvider: typeof card.sessionModelProvider === 'string' ? card.sessionModelProvider : '',
+              sessionModelName: typeof card.sessionModelName === 'string' ? card.sessionModelName : '',
               parentSessionId: typeof card.parentSessionId === 'string' && card.parentSessionId
                 ? card.parentSessionId
                 : preferredParentSessionId(launchCatalog),
@@ -2610,6 +2631,8 @@ window.__ModuleLoader__.load({
               editLaunch.parentSessionId = editLaunch.parentSessionId || preferredParentSessionId(launchCatalog);
               editLaunch.workspaceId = 'auto';
               editLaunch.permissionPreset = '';
+              editLaunch.sessionModelProvider = '';
+              editLaunch.sessionModelName = '';
             }
             setBusyCardId(card.id);
             setEditError('');
@@ -2893,6 +2916,8 @@ window.__ModuleLoader__.load({
               if (key === 'launchTarget' && value === 'subagent') {
                 next.workspaceId = 'auto';
                 next.permissionPreset = '';
+                next.sessionModelProvider = '';
+                next.sessionModelName = '';
                 next.parentSessionId = next.parentSessionId || preferredParentSessionId(launchCatalog);
               }
               return next;
@@ -2907,6 +2932,8 @@ window.__ModuleLoader__.load({
               if (key === 'launchTarget' && value === 'subagent') {
                 next.workspaceId = 'auto';
                 next.permissionPreset = '';
+                next.sessionModelProvider = '';
+                next.sessionModelName = '';
                 next.parentSessionId = next.parentSessionId || preferredParentSessionId(launchCatalog);
               }
               return next;
@@ -3024,11 +3051,42 @@ window.__ModuleLoader__.load({
                   value: config.permissionPreset,
                   onChange: event => onChange('permissionPreset', event.target.value),
                 }, permissionOptions)));
+              const selectedModelValue = config.sessionModelProvider && config.sessionModelName
+                ? encodeModelRoute(config.sessionModelProvider, config.sessionModelName)
+                : '';
+              const modelOptions = [h('option', { key: 'default', value: '' }, defaultRouteLabel)];
+              if (selectedModelValue && !findCatalogModel(config.sessionModelProvider, config.sessionModelName)) {
+                const provider = modelCatalog.providers.find(item => item.id === config.sessionModelProvider);
+                const route = `${provider ? providerTitle(provider) : config.sessionModelProvider} · ${config.sessionModelName}`;
+                modelOptions.push(h('option', { key: 'missing', value: selectedModelValue },
+                  fillTemplate(text.settingModelUnavailableOption, { route })));
+              }
+              for (const provider of catalogProviders) {
+                modelOptions.push(h('optgroup', { key: provider.id, label: providerTitle(provider) },
+                  provider.models.map(model => h('option', {
+                    key: `${provider.id}/${model.id}`,
+                    value: encodeModelRoute(provider.id, model.id),
+                  }, modelTitle(model)))));
+              }
+              fields.push(h('div', { key: 'model', className: 'tc-field tc-launch-field tc-launch-field-model' },
+                h('label', { className: 'tc-label', htmlFor: `${idPrefix}-launch-model` }, text.launchModelLabel),
+                wrappedSelect({
+                  id: `${idPrefix}-launch-model`,
+                  className: 'tc-input tc-settings-select',
+                  value: selectedModelValue,
+                  disabled: !modelCatalogReady,
+                  title: !modelCatalogReady ? text.settingModelCatalogLoading : undefined,
+                  onChange: event => {
+                    const decoded = decodeModelRoute(event.target.value);
+                    onChange('sessionModelProvider', decoded ? decoded.provider : '');
+                    onChange('sessionModelName', decoded ? decoded.model : '');
+                  },
+                }, modelOptions)));
             }
             const notes = [];
             if (isSubagent) {
               notes.push(h('p', { key: 'inherit', className: 'tc-launch-note' },
-                `${text.launchInheritWorkspace} · ${inheritPermission}`));
+                `${text.launchInheritWorkspace} · ${inheritPermission} · ${text.launchModelInherit}`));
               notes.push(h('p', { key: 'mode-note', className: 'tc-launch-note' },
                 selectedAgent?.description ? `${text.launchSubagentModeNote} ${selectedAgent.description}` : text.launchSubagentModeNote));
               if (!canUseSubagent) {
@@ -3056,7 +3114,7 @@ window.__ModuleLoader__.load({
             const parts = [];
             if (config.launchTarget === 'subagent') {
               const parent = launchCatalog.parentSessions.find(session => session.sessionId === config.parentSessionId);
-              parts.push(text.launchTargetSubagentBadge, `${text.launchModeLabel} ${mode}`, text.launchInheritPermission);
+              parts.push(text.launchTargetSubagentBadge, `${text.launchModeLabel} ${mode}`, text.launchInheritPermission, text.launchModelInherit);
               if (parent) parts.push(`${text.launchParentLabel} ${parent.title}`);
             } else {
               const permission = permissionPresetLabel(launchCatalog, config.permissionPreset, lang) || text.settingFollowDefault;
@@ -3065,7 +3123,12 @@ window.__ModuleLoader__.load({
                 : config.workspaceId === 'none'
                   ? text.launchWorkspaceNone
                   : (workspaceLabel(launchCatalog, config.workspaceId, lang) || fillTemplate(text.launchWorkspaceUnknown, { id: config.workspaceId }));
-              parts.push(text.launchTargetSession, `${text.launchModeLabel} ${mode}`, `${text.launchPermissionLabel} ${permission}`, `${text.launchWorkspaceLabel} ${workspace}`);
+              const selectedModel = config.sessionModelProvider && config.sessionModelName
+                ? findCatalogModel(config.sessionModelProvider, config.sessionModelName)
+                  ? `${providerTitle(findCatalogModel(config.sessionModelProvider, config.sessionModelName).provider)} · ${modelTitle(findCatalogModel(config.sessionModelProvider, config.sessionModelName).model)}`
+                  : `${config.sessionModelProvider} · ${config.sessionModelName}`
+                : text.settingFollowDefault;
+              parts.push(text.launchTargetSession, `${text.launchModelLabel} ${selectedModel}`, `${text.launchModeLabel} ${mode}`, `${text.launchPermissionLabel} ${permission}`, `${text.launchWorkspaceLabel} ${workspace}`);
             }
             return h('div', { className: 'tc-card-launch' },
               h('span', { className: 'tc-card-launch-label' }, text.launchConfigSummaryPrefix),

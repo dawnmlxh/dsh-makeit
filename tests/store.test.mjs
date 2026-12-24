@@ -661,23 +661,37 @@ test('launch configuration defaults, persists on cards, and updates with validat
   assert.equal(plain.workspaceId, 'auto');
   assert.equal(plain.agentPreset, '');
   assert.equal(plain.permissionPreset, '');
+  assert.equal(plain.sessionModelProvider, '');
+  assert.equal(plain.sessionModelName, '');
 
   const configured = await store.create({
     title: '指定配置', requirement: '需求', workspaceId: 'ws-9', launchTarget: 'session',
     agentPreset: 'standard', permissionPreset: 'read-only',
+    sessionModelProvider: 'p1', sessionModelName: 'm1',
   });
   assert.equal(configured.workspaceId, 'ws-9');
   assert.equal(configured.agentPreset, 'standard');
   assert.equal(configured.permissionPreset, 'read-only');
+  assert.equal(configured.sessionModelProvider, 'p1');
+  assert.equal(configured.sessionModelName, 'm1');
 
   const updated = await store.update(configured.id, {
     workspaceId: 'none', agentPreset: '', permissionPreset: 'danger-full-access',
+    sessionModelProvider: 'p2', sessionModelName: 'm2',
   });
   assert.equal(updated.workspaceId, 'none');
   assert.equal(updated.agentPreset, '');
   assert.equal(updated.permissionPreset, 'danger-full-access');
+  assert.equal(updated.sessionModelProvider, 'p2');
+  assert.equal(updated.sessionModelName, 'm2');
   const reloaded = await store.get(configured.id);
   assert.equal(reloaded.workspaceId, 'none');
+  assert.equal(reloaded.sessionModelProvider, 'p2');
+  assert.equal(reloaded.sessionModelName, 'm2');
+  await assert.rejects(
+    () => store.create({ title: '半对模型', requirement: '需求', sessionModelProvider: 'p1' }),
+    /会话模型提供方与会话模型必须同时填写或同时留空/,
+  );
 
   const sub = await store.create({
     title: '子智能体', requirement: '需求', launchTarget: 'subagent', agentPreset: 'cordis',
@@ -685,6 +699,37 @@ test('launch configuration defaults, persists on cards, and updates with validat
   assert.equal(sub.launchTarget, 'subagent');
   assert.equal(sub.agentPreset, 'cordis');
   await assert.rejects(() => store.create({ title: 'x', requirement: '需求', launchTarget: 'child' }), /session 或 subagent/);
+});
+
+test('operations forward session model selection to new sessions and reworks only', async t => {
+  const { store } = await makeStore(t);
+  const calls = [];
+  const ops = new TaskCardOperations({
+    store,
+    startSession: async args => {
+      calls.push(args);
+      return { sessionId: `sess-model-${calls.length}` };
+    },
+  });
+  const created = await ops.create({
+    title: '带模型的会话', requirement: '做出成品', start: true,
+    sessionModelProvider: 'p1', sessionModelName: 'm1',
+  });
+  assert.equal(calls[0].modelProvider, 'p1');
+  assert.equal(calls[0].modelName, 'm1');
+  const revised = await ops.revise({ id: created.card.id, feedback: '继续修' });
+  assert.equal(calls[1].modelProvider, 'p1');
+  assert.equal(calls[1].modelName, 'm1');
+  assert.equal(revised.card.sessionModelProvider, 'p1');
+
+  await ops.create({
+    title: '子智能体任务', requirement: '做子任务', start: true,
+    launchTarget: 'subagent', parentSessionId: 'parent-1', sessionId: 'parent-1',
+    sessionModelProvider: 'p1', sessionModelName: 'm1',
+  });
+  assert.equal(calls[2].target, 'subagent');
+  assert.equal(calls[2].modelProvider, undefined);
+  assert.equal(calls[2].modelName, undefined);
 });
 
 test('rework stops the previous session before starting the next and forwards launch options', async t => {

@@ -1227,6 +1227,56 @@ test('client registers native rightbar guide card and renders compact panel', as
   boot.unmount();
 });
 
+test('client launch model selector sends selected provider and model', async () => {
+  const catalog = {
+    providers: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2' }] }],
+    errors: [],
+    defaultRoute: { provider: 'p1', model: 'm1' },
+  };
+  const actions = [];
+  const boot = bootClient({
+    cards: [],
+    onSettings: () => ({
+      ok: true,
+      settings: { clarifyEnabled: false, defaultStartNewSession: false },
+      defaults: {},
+      modelCatalog: catalog,
+      writable: true,
+    }),
+    onAction: body => {
+      actions.push(body);
+      if (body.action === 'clarify') {
+        return { ok: true, status: 'clear', refinedRequirement: '按指定模型启动新会话', summary: '', skipped: true };
+      }
+      return undefined;
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  const modelSelect = findAll(tree, node => node.type === 'select' && node.props.id === 'tc-compose-launch-model')[0];
+  assert.ok(modelSelect);
+  assert.equal(modelSelect.props.disabled, false);
+  const targetOption = findAll(modelSelect, node => node.type === 'option' && String(node.props.value || '').includes('m2'))[0];
+  assert.ok(targetOption);
+  boot.change(modelSelect, targetOption.props.value);
+  tree = boot.tree();
+  const requirement = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  boot.change(requirement, '按指定模型启动新会话');
+  tree = boot.tree();
+  boot.submit(findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle();
+  tree = boot.tree();
+  const confirm = findAll(tree, node => node.type === 'button' && textOf(node).includes('确认并创建任务卡片'))[0];
+  assert.ok(confirm);
+  boot.click(confirm);
+  await boot.settle();
+  const create = actions.find(action => action.action === 'create');
+  assert.ok(create);
+  assert.equal(create.sessionModelProvider, 'p1');
+  assert.equal(create.sessionModelName, 'm2');
+  boot.unmount();
+});
+
 test('clarify questions and review stages render the research brief exactly once', async () => {
   const research = {
     status: 'ok',

@@ -75,3 +75,54 @@ test('configureAndPromptCreatedSession sets permission before sending the prompt
   assert.deepEqual(result, { sessionId: 'sess-ok' });
   assert.deepEqual(order, ['preset:sess-ok:read-only', 'prompt:sess-ok:完整提示词']);
 });
+
+test('configureAndPromptCreatedSession selects the requested model before permission and prompt', async () => {
+  const order = [];
+  const result = await configureAndPromptCreatedSession({
+    sessionId: 'sess-model',
+    prompt: '带模型的提示词',
+    controller: {
+      selectModel: async args => {
+        order.push(`model:${args.sessionId}:${args.provider}/${args.model}`);
+      },
+      prompt: async request => {
+        order.push(`prompt:${request.sessionId}`);
+      },
+    },
+    modelProvider: 'dsh-opencode-go',
+    modelName: 'deepseek-v4.1-flash',
+    permissionPreset: 'read-only',
+    permissionPresets: {
+      setPreset: args => order.push(`preset:${args.sessionId}:${args.preset}`),
+    },
+  });
+  assert.deepEqual(result, { sessionId: 'sess-model' });
+  assert.deepEqual(order, [
+    'model:sess-model:dsh-opencode-go/deepseek-v4.1-flash',
+    'preset:sess-model:read-only',
+    'prompt:sess-model',
+  ]);
+});
+
+test('created session error carries sessionId when selecting the model fails', async () => {
+  let promptCalls = 0;
+  await assert.rejects(
+    () => configureAndPromptCreatedSession({
+      sessionId: 'sess-model-fail',
+      prompt: '任务提示词',
+      controller: {
+        selectModel: async () => { throw new Error('model unavailable'); },
+        prompt: async () => { promptCalls += 1; },
+      },
+      modelProvider: 'p1',
+      modelName: 'm1',
+    }),
+    error => {
+      assert.equal(error.sessionId, 'sess-model-fail');
+      assert.equal(error.createdSessionId, 'sess-model-fail');
+      assert.match(error.message, /新会话 sess-model-fail 已创建，但设置会话模型失败：model unavailable/);
+      return true;
+    },
+  );
+  assert.equal(promptCalls, 0);
+});
