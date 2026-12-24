@@ -731,6 +731,7 @@ export function apply(ctx, config = {}) {
     return { ...catalog, defaultRoute: resolveDefaultRoute(ctx) };
   });
   const loadModelCatalog = ({ refresh = false } = {}) => modelCatalogCache.get({ refresh });
+  const emptyModelCatalog = () => ({ providers: [], errors: [], defaultRoute: resolveDefaultRoute(ctx) });
   const clarifyModel = createModelRunner(ctx, {
     getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'clarify'),
   });
@@ -893,14 +894,22 @@ export function apply(ctx, config = {}) {
       const entry = ctx.fiber?.entry;
       const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined;
       const writable = Boolean(entry && editor && typeof editor.edit === 'function');
-      const modelCatalog = await loadModelCatalog({ refresh: refresh === true });
+      const cached = modelCatalogCache.peek();
+      // 设置本身不等待模型目录：命中缓存就顺带返回，否则后台预取，目录由独立动作加载。
+      if (!cached) {
+        void loadModelCatalog().catch(() => {});
+      }
       return {
         settings: currentSettings(),
         defaults: { ...SETTING_DEFAULTS },
         writable,
-        modelCatalog,
+        modelCatalog: cached || emptyModelCatalog(),
+        ...(!cached ? { modelCatalogPending: true } : {}),
         ...(writable ? {} : { reason: '当前 DSH 环境缺少配置编辑器或插件条目，无法在面板内保存设置。' }),
       };
+    },
+    async modelCatalog({ refresh = false } = {}) {
+      return { modelCatalog: await loadModelCatalog({ refresh: refresh === true }) };
     },
     async save(patch) {
       const entry = ctx.fiber?.entry;
@@ -908,13 +917,16 @@ export function apply(ctx, config = {}) {
       if (!entry || !editor || typeof editor.edit !== 'function') {
         throw new Error('当前 DSH 环境不支持在面板内保存设置（缺少配置编辑器或插件条目）');
       }
-      // editor.edit 的 change 回调是同步的：先按当前配置生成候选并校验模型目录，再进入串行写入。
-      const candidate = validateSettingsPatch(patch, currentSettings());
-      for (const [label, provider, model] of [
-        ['需求澄清模型', candidate.modelProvider, candidate.modelName],
-        ['完成判定模型', candidate.judgeModelProvider, candidate.judgeModelName],
+      // editor.edit 的 change 回调是同步的：先按当前配置生成候选并校验变更过的模型选择，再串行写入。
+      const current = currentSettings();
+      const candidate = validateSettingsPatch(patch, current);
+      for (const [label, providerKey, modelKey] of [
+        ['需求澄清模型', 'modelProvider', 'modelName'],
+        ['完成判定模型', 'judgeModelProvider', 'judgeModelName'],
       ]) {
-        const selection = await checkModelSelection(getLlm(), provider, model);
+        if ((candidate[providerKey] || '') === (current[providerKey] || '')
+          && (candidate[modelKey] || '') === (current[modelKey] || '')) continue;
+        const selection = await checkModelSelection(getLlm(), candidate[providerKey], candidate[modelKey]);
         if (!selection.ok) throw new Error(`${label}：${selection.error}`);
       }
       await validateLaunchDefaults(ctx, candidate);
@@ -924,8 +936,13 @@ export function apply(ctx, config = {}) {
         return { ...base, ...next };
       });
       modelCatalogCache.invalidate();
-      const modelCatalog = await loadModelCatalog();
-      return { settings: currentSettings(), defaults: { ...SETTING_DEFAULTS }, writable: true, modelCatalog };
+      void loadModelCatalog().catch(() => {});
+      return {
+        settings: currentSettings(),
+        defaults: { ...SETTING_DEFAULTS },
+        writable: true,
+        modelCatalogPending: true,
+      };
     },
   };
   const handler = createTaskCardsHandler(operations, {

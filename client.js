@@ -8,6 +8,8 @@ window.__ModuleLoader__.load({
 
     const NS = 'makeit';
     const API_URL = '/makeit/api';
+    const RIGHTBAR_TAB_ID = 'dsh-makeit/rightbar';
+    const RIGHTBAR_TAB_KIND = 'makeit';
     const MAX_DETAIL_CACHE = 100;
     const PREFETCH_CONCURRENCY = 3;
     const PREFETCH_VISIBLE_LIMIT = 24;
@@ -369,6 +371,7 @@ window.__ModuleLoader__.load({
     const DICTS = {
       zh: {
         title: '做出来',
+        rightbarGuideDescription: '在右侧栏管理任务：澄清需求、执行、人工签收与返工',
         eyebrow: 'MAKEIT · 从想法到成品',
         subtitle: '记录跨会话任务。插件感知会话回合并判断完成度；模型/Agent 验收通过后由你勾选人工终审，模型未验收时也可直接勾选并留痕。不满意时写清原因，就会取消勾选、重新生成提示词并开启返工新会话。',
         refresh: '刷新',
@@ -468,8 +471,9 @@ window.__ModuleLoader__.load({
         analyzing: '分析需求中…',
         clarifyHeading: '需求澄清',
         clarifyIntro: '这个需求还有会影响实现与验收的边界没确定。回答下面的问题后，我会补全需求；如仍有关键歧义，会再问一轮。',
+        clarifyOptionsLabel: '回答选项（点击选择）',
         clarifyAnswerLabel: '你的回答',
-        clarifyAnswerPlaceholder: '请逐条回答上面的问题；不确定的地方也可以直接说。',
+        clarifyAnswerPlaceholder: '未选选项时请逐条回答（如「1. … 2. …」）；已选选项可在此补充说明，不确定的地方直接说。',
         clarifySubmit: '提交回答，继续澄清',
         clarifySubmitting: '正在分析需求…',
         clarifyCancel: '取消澄清',
@@ -554,7 +558,7 @@ window.__ModuleLoader__.load({
         settingsTitle: '做出来设置',
         settingsIntro: '调整需求澄清、自动感知和界面行为。保存后立即生效并持久化到当前 DSH profile。',
         settingsLoading: '正在读取设置…',
-        settingsRefreshing: '正在刷新设置与模型目录…',
+        settingsRefreshing: '正在刷新设置…',
         settingsLoadFailed: '读取设置失败',
         settingsUnavailable: '当前环境无法在面板内保存设置，下面显示的是当前生效值。',
         settingsSave: '保存设置',
@@ -587,7 +591,7 @@ window.__ModuleLoader__.load({
         settingModelDefaultUnavailable: '跟随 DSH 默认模型（当前不可用）',
         settingModelUnavailableOption: '{route}（当前目录中不可用）',
         settingModelCatalogLoading: '正在加载模型目录…',
-        settingModelCatalogLoadingHint: '模型目录加载完成后才能选择模型或保存设置。',
+        settingModelCatalogLoadingHint: '模型目录加载完成后才能选择模型；其他设置可以先保存。',
         settingModelCatalogError: '部分提供方的模型目录读取失败：',
         settingModelNoOptions: '当前没有可选的模型目录；仍可跟随 DSH 默认模型。',
         settingEntryLocation: '做出来入口显示位置',
@@ -705,6 +709,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         title: 'MakeIt',
+        rightbarGuideDescription: 'Manage tasks in the right sidebar: clarify, execute, sign off, and rework',
         eyebrow: 'MAKEIT · IDEA TO DONE',
         subtitle: 'Track tasks across sessions. The plugin watches session turns and judges completion; after model/agent verification you tick human sign-off, or tick directly to record a human override. When unsatisfied, describe why and the card is unchecked, its prompt regenerated, and a rework session started.',
         refresh: 'Refresh',
@@ -804,8 +809,9 @@ window.__ModuleLoader__.load({
         analyzing: 'Analyzing request…',
         clarifyHeading: 'Requirement clarification',
         clarifyIntro: 'Some boundaries that affect implementation and acceptance are still open. Answer the questions below and I will complete the requirement; if key ambiguity remains, I will ask one more round.',
+        clarifyOptionsLabel: 'Answer options (click to choose)',
         clarifyAnswerLabel: 'Your answers',
-        clarifyAnswerPlaceholder: 'Answer the questions above; if you are unsure about something, just say so.',
+        clarifyAnswerPlaceholder: 'If you did not pick options, answer by number (e.g. “1. … 2. …”); add notes here for picked options, or say when unsure.',
         clarifySubmit: 'Submit answers and continue',
         clarifySubmitting: 'Analyzing request…',
         clarifyCancel: 'Cancel clarification',
@@ -890,7 +896,7 @@ window.__ModuleLoader__.load({
         settingsTitle: 'MakeIt settings',
         settingsIntro: 'Tune clarification, automatic perception, and UI behavior. Saved changes apply immediately and persist in the active DSH profile.',
         settingsLoading: 'Loading settings…',
-        settingsRefreshing: 'Refreshing settings and model catalog…',
+        settingsRefreshing: 'Refreshing settings…',
         settingsLoadFailed: 'Could not load settings',
         settingsUnavailable: 'This environment cannot save settings here; the active values are shown below.',
         settingsSave: 'Save settings',
@@ -923,7 +929,7 @@ window.__ModuleLoader__.load({
         settingModelDefaultUnavailable: 'Follow DSH default model (currently unavailable)',
         settingModelUnavailableOption: '{route} (not in the current catalog)',
         settingModelCatalogLoading: 'Loading model catalog…',
-        settingModelCatalogLoadingHint: 'Wait for the model catalog to load before choosing models or saving.',
+        settingModelCatalogLoadingHint: 'Wait for the model catalog before choosing models; other settings can be saved now.',
         settingModelCatalogError: 'Some provider catalogs failed to load: ',
         settingModelNoOptions: 'No selectable model catalog is available right now; you can still follow the DSH default model.',
         settingEntryLocation: 'MakeIt entry location',
@@ -1223,15 +1229,21 @@ window.__ModuleLoader__.load({
       ".tc-questions{display:flex;flex-direction:column;gap:8px;margin:0;padding-left:20px;color:var(--tc-text);font-size:13px;line-height:1.6;min-width:0;}",
       ".tc-questions li::marker{color:var(--tc-sub);font-weight:600;}",
       ".tc-question-item{margin:0;min-width:0;}",
-      ".tc-question-text{color:var(--tc-text);font-weight:500;overflow-wrap:anywhere;}",
+      ".tc-question-text{color:var(--tc-text);font-weight:600;overflow-wrap:anywhere;}",
       ".tc-question-why{margin:4px 0 8px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
-      ".tc-option-list{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;min-width:0;}",
-      ".tc-option-btn{display:inline-flex;align-items:center;gap:8px;min-height:32px;max-width:100%;padding:4px 12px;border:1px solid var(--tc-line);border-radius:8px;background:transparent;color:var(--tc-text);font:inherit;font-size:12px;font-weight:500;line-height:1.4;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
+      ".tc-option-group{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
+      ".tc-option-label{color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.4;}",
+      ".tc-option-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;min-width:0;padding:8px;border:1px solid var(--tc-line-strong);border-radius:8px;background:var(--dsw-alias-bg-layer-1);}",
+      ".tc-option-btn{display:inline-flex;align-items:center;gap:8px;min-height:36px;max-width:100%;padding:5px 12px;border:1px solid color-mix(in srgb,var(--tc-line-strong) 55%,var(--tc-text));border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);font:inherit;font-size:13px;font-weight:500;line-height:1.4;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
+      ".tc-option-btn::before{content:\"\";flex:0 0 auto;width:12px;height:12px;border:1.5px solid color-mix(in srgb,var(--tc-line-strong) 45%,var(--tc-text));border-radius:8px;background:transparent;}",
       ".tc-option-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);}",
+      ".tc-option-btn:hover:not(:disabled)::before{border-color:var(--tc-brand);}",
       ".tc-option-btn:active:not(:disabled){transform:translateY(1px);}",
-      ".tc-option-btn:disabled{background:transparent;border-color:var(--tc-line);color:var(--tc-sub);cursor:not-allowed;opacity:1;}",
-      ".tc-option-selected{border-color:var(--tc-brand);background:var(--dsw-alias-bg-layer-2);}",
-      ".tc-option-recommended{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 4px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
+      ".tc-option-btn:disabled{background:var(--dsw-alias-bg-base);border-color:var(--tc-line);color:var(--tc-sub);cursor:not-allowed;opacity:1;}",
+      ".tc-option-btn:disabled::before{border-color:var(--tc-line);}",
+      ".tc-option-selected{border-color:var(--tc-brand);border-width:2px;padding:4px 11px;background:color-mix(in srgb,var(--tc-brand) 10%,var(--dsw-alias-bg-base));font-weight:600;}",
+      ".tc-option-selected::before{border-color:var(--tc-brand);background:var(--tc-brand);}",
+      ".tc-option-recommended{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 4px;border:1px solid var(--tc-line-strong);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
       ".tc-clarify-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
       ".tc-badge{display:inline-flex;align-self:flex-start;align-items:center;min-height:24px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
       ".tc-badge-research,.tc-badge-pending{border-left-color:var(--tc-brand);color:var(--tc-text);}",
@@ -1273,6 +1285,32 @@ window.__ModuleLoader__.load({
       ".tc-settings-error-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}",
       "@media (max-width:920px){.tc-launch-grid,.tc-launch-grid-subagent{grid-template-columns:repeat(2,minmax(0,1fr));}.tc-settings-grid-3{grid-template-columns:repeat(2,minmax(0,1fr));}}",
       "@media (max-width:640px){.tc-shell{padding:8px 14px 40px;}.tc-title{font-size:22px;margin-bottom:0;}.tc-header{flex-wrap:nowrap;align-items:center;gap:8px 12px;padding-bottom:4px;margin-bottom:4px;}.tc-heading{flex:1 1 0;}.tc-subtitle{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.tc-header-actions{flex:0 0 auto;justify-content:flex-end;flex-wrap:wrap;gap:4px;}.tc-header-actions .tc-btn{min-height:32px;padding:0 8px;font-size:12px;}.tc-overview,.tc-card,.tc-compose,.tc-existing,.tc-settings{padding:16px;}.tc-overview{padding:8px 12px;margin-bottom:4px;}.tc-empty{padding:16px 20px;}.tc-launch-grid,.tc-launch-grid-subagent,.tc-settings-grid,.tc-settings-grid-3,.tc-edit-grid{grid-template-columns:1fr;}.tc-toolbar{align-items:center;gap:8px;margin-bottom:4px;}.tc-filters{flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;}.tc-filters::-webkit-scrollbar{display:none;}.tc-filter-btn{flex:0 0 auto;min-height:28px;}.tc-toolbar-controls{flex:1 1 100%;flex-wrap:nowrap;}.tc-toolbar-controls > .tc-select-wrap{flex:0 0 108px;width:108px;min-width:108px;}.tc-card-search-row{flex:1 1 auto;width:auto;}.tc-card-head{gap:8px;}.tc-card-tools{gap:4px;}.tc-session-row{align-items:flex-start;flex-wrap:wrap;}.tc-existing-pager{align-items:flex-start;}.tc-clarify-actions,.tc-feedback-actions{justify-content:flex-start;}}",
+      ".tc-root-rightbar{--tc-radius-panel:8px;}",
+      ".tc-root-rightbar .tc-shell{padding:10px 12px 32px;}",
+      ".tc-root-rightbar .tc-header{flex-wrap:wrap;align-items:center;gap:8px;padding-bottom:8px;margin-bottom:8px;}",
+      ".tc-root-rightbar .tc-heading{flex:1 1 100%;}",
+      ".tc-root-rightbar .tc-eyebrow,.tc-root-rightbar .tc-subtitle{display:none;}",
+      ".tc-root-rightbar .tc-title{font-size:20px;margin-bottom:0;}",
+      ".tc-root-rightbar .tc-header-actions{flex:1 1 100%;justify-content:flex-start;gap:4px;}",
+      ".tc-root-rightbar .tc-header-actions .tc-btn{min-height:32px;padding:0 8px;font-size:12px;}",
+      ".tc-root-rightbar .tc-overview{padding:8px 12px;margin-bottom:8px;}",
+      ".tc-root-rightbar .tc-overview-meta{font-size:11px;}",
+      ".tc-root-rightbar .tc-toolbar{align-items:center;gap:6px;margin-bottom:8px;}",
+      ".tc-root-rightbar .tc-filters{flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;max-width:100%;scrollbar-width:none;}",
+      ".tc-root-rightbar .tc-filters::-webkit-scrollbar{display:none;}",
+      ".tc-root-rightbar .tc-filter-btn{flex:0 0 auto;}",
+      ".tc-root-rightbar .tc-toolbar-controls{flex:1 1 100%;flex-wrap:nowrap;gap:6px;}",
+      ".tc-root-rightbar .tc-toolbar-controls > .tc-select-wrap{flex:0 0 108px;width:108px;min-width:108px;}",
+      ".tc-root-rightbar .tc-card{padding:12px;gap:6px;}",
+      ".tc-root-rightbar .tc-card-head{gap:8px;}",
+      ".tc-root-rightbar .tc-card-title{font-size:15px;}",
+      ".tc-root-rightbar .tc-card-detail{padding-top:8px;gap:8px;}",
+      ".tc-root-rightbar .tc-compose,.tc-root-rightbar .tc-existing,.tc-root-rightbar .tc-settings{padding:12px;margin-bottom:8px;}",
+      ".tc-root-rightbar .tc-empty{padding:16px;}",
+      ".tc-root-rightbar .tc-launch-grid,.tc-root-rightbar .tc-launch-grid-subagent,.tc-root-rightbar .tc-settings-grid,.tc-root-rightbar .tc-settings-grid-3,.tc-root-rightbar .tc-edit-grid{grid-template-columns:1fr;}",
+      ".tc-root-rightbar .tc-settings-group{padding:10px 12px 12px;}",
+      ".tc-root-rightbar .tc-option-btn{font-size:12px;}",
+      ".tc-root-rightbar .tc-clarify-actions,.tc-root-rightbar .tc-feedback-actions{justify-content:flex-start;}",
       "@media (prefers-reduced-motion:reduce){.tc-root *,.tc-root *::before,.tc-root *::after{transition:none !important;animation:none !important;}}",
     ].join('\n');
 
@@ -1422,7 +1460,7 @@ window.__ModuleLoader__.load({
           return dictFor(locale).title;
         }
 
-        function TaskCardsPanel({ onEntryLocation } = {}) {
+        function TaskCardsPanel({ onEntryLocation, compact = false } = {}) {
           const [, setLocaleTick] = useState(0);
           useEffect(() => {
             if (!locale || typeof locale.subscribe !== 'function') return undefined;
@@ -1492,6 +1530,8 @@ window.__ModuleLoader__.load({
           const cardRequestRef = useRef(0);
           const launchRequestRef = useRef(0);
           const settingsRequestRef = useRef(0);
+          const modelCatalogRequestRef = useRef(0);
+          const modelCatalogBusyRef = useRef(false);
           const existingViewRef = useRef({ page: 1, query: '' });
           const feedbackInputRef = useRef(null);
           const requirementInputRef = useRef(null);
@@ -1557,14 +1597,44 @@ window.__ModuleLoader__.load({
             }
           }, []);
 
+          /** 单独加载模型目录；设置读取与保存不再等待它，失败时展示错误并允许保存其他设置。 */
+          const loadModelCatalog = useCallback(async ({ refresh = false } = {}) => {
+            if (modelCatalogBusyRef.current && !refresh) return null;
+            const requestId = modelCatalogRequestRef.current + 1;
+            modelCatalogRequestRef.current = requestId;
+            modelCatalogBusyRef.current = true;
+            try {
+              const data = await apiRequest('POST', {
+                action: 'modelCatalog',
+                ...(refresh ? { refresh: true } : {}),
+              });
+              if (!aliveRef.current || modelCatalogRequestRef.current !== requestId) return null;
+              const catalog = normalizeModelCatalog(data.modelCatalog);
+              setModelCatalog(catalog);
+              setModelCatalogReady(true);
+              return catalog;
+            } catch (error) {
+              if (!aliveRef.current || modelCatalogRequestRef.current !== requestId) return null;
+              setModelCatalog({
+                providers: [],
+                errors: [{ provider: 'llm', message: errorMessage(error) }],
+                defaultRoute: null,
+              });
+              setModelCatalogReady(true);
+              return null;
+            } finally {
+              if (modelCatalogRequestRef.current === requestId) modelCatalogBusyRef.current = false;
+            }
+          }, []);
+
           /**
            * 读取当前生效设置、默认值与是否可保存；失败时保留已有缓存值供界面继续工作。
            * 表单已有用户修改（dirty）时只更新模型目录/可写状态/错误信息，绝不清空正在编辑的字段。
            */
-          const loadSettings = useCallback(async ({ refresh = false } = {}) => {
+          const loadSettings = useCallback(async ({ refresh = false, silent = false, applyCatalog = true } = {}) => {
             const requestId = settingsRequestRef.current + 1;
             settingsRequestRef.current = requestId;
-            setSettingsLoading(true);
+            if (!silent) setSettingsLoading(true);
             setSettingsLoadError('');
             try {
               const data = await apiRequest('POST', {
@@ -1576,8 +1646,16 @@ window.__ModuleLoader__.load({
               const defaults = normalizeSettings(data.defaults);
               setSettings(next);
               setSettingsDefaults(defaults);
-              setModelCatalog(normalizeModelCatalog(data.modelCatalog));
-              setModelCatalogReady(true);
+              if (applyCatalog) {
+                if (data.modelCatalogPending === true) {
+                  void loadModelCatalog({ refresh });
+                } else if (data.modelCatalog) {
+                  setModelCatalog(normalizeModelCatalog(data.modelCatalog));
+                  setModelCatalogReady(true);
+                } else {
+                  void loadModelCatalog({ refresh });
+                }
+              }
               setSettingsLoaded(true);
               const writable = data.writable === true;
               setSettingsWritable(writable);
@@ -1600,7 +1678,7 @@ window.__ModuleLoader__.load({
               }
               return null;
             }
-          }, []);
+          }, [loadModelCatalog]);
 
           const loadExistingSessions = useCallback(async ({ page = 1, query = '' } = {}) => {
             const requestedPage = Number.isFinite(Number(page)) ? Math.max(1, Math.floor(Number(page))) : 1;
@@ -1944,10 +2022,13 @@ window.__ModuleLoader__.load({
           const refreshNow = useCallback(async () => {
             setRefreshing(true);
             const tasks = [loadCards(), reloadExistingSessions(), loadLaunchOptions()];
-            if (settingsOpen) tasks.push(loadSettings({ refresh: true }));
+            if (settingsOpen) {
+              tasks.push(loadSettings({ refresh: true, applyCatalog: false }));
+              tasks.push(loadModelCatalog({ refresh: true }));
+            }
             await Promise.all(tasks);
             if (aliveRef.current) setRefreshing(false);
-          }, [loadCards, reloadExistingSessions, loadLaunchOptions, settingsOpen, loadSettings]);
+          }, [loadCards, reloadExistingSessions, loadLaunchOptions, settingsOpen, loadSettings, loadModelCatalog]);
 
           /** 打开设置前用当前缓存值立即渲染表单并重置 dirty；关闭或取消时丢弃未保存修改。 */
           const toggleSettings = () => {
@@ -1964,8 +2045,12 @@ window.__ModuleLoader__.load({
             setSettingsResetNote(false);
             setSettingsLoadError('');
             setSettingsOpen(true);
-            // 先展示缓存，再在后台刷新当前设置与模型目录；dirty 后不会覆盖用户输入。
-            void loadSettings();
+            // 缓存已就绪时打开设置不再重复请求；只有首次加载、失败或模型目录未就绪时才补请求。
+            if (!settingsLoaded) {
+              if (!settingsLoading) void loadSettings();
+            } else if (!modelCatalogReady) {
+              void loadModelCatalog();
+            }
             void loadLaunchOptions();
           };
 
@@ -1999,7 +2084,7 @@ window.__ModuleLoader__.load({
           /** 保存设置到当前 DSH profile；成功后就地应用新值并刷新依赖设置的列表。 */
           const saveSettings = async event => {
             if (event && typeof event.preventDefault === 'function') event.preventDefault();
-            if (settingsSaving || !settingsWritable || !modelCatalogReady) return;
+            if (settingsSaving || !settingsWritable) return;
             setSettingsSaving(true);
             setSettingsFormError('');
             setSettingsResetNote(false);
@@ -2014,8 +2099,12 @@ window.__ModuleLoader__.load({
               const defaults = normalizeSettings(data.defaults);
               setSettings(next);
               setSettingsDefaults(defaults);
-              setModelCatalog(normalizeModelCatalog(data.modelCatalog));
-              setModelCatalogReady(true);
+              if (data.modelCatalogPending === true || !data.modelCatalog) {
+                void loadModelCatalog({ refresh: true });
+              } else {
+                setModelCatalog(normalizeModelCatalog(data.modelCatalog));
+                setModelCatalogReady(true);
+              }
               setSettingsLoaded(true);
               setSettingsWritable(data.writable === true);
               setSettingsUnavailable('');
@@ -3536,23 +3625,29 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'tc-question-text' }, item.question),
                     item.why ? h('p', { className: 'tc-question-why' }, `${text.clarifyWhy}：${item.why}`) : null,
                     Array.isArray(item.options) && item.options.length > 0
-                      ? h('div', { className: 'tc-option-list', role: 'group' }, item.options.map((option, index) => {
-                          const recommended = item.recommended === index;
-                          const selectedOption = selected === option.label;
-                          return h('button', {
-                            key: `${item.id}-${index}`,
-                            type: 'button',
-                            className: `tc-option-btn${selectedOption ? ' tc-option-selected' : ''}`,
-                            'aria-pressed': selectedOption ? 'true' : 'false',
-                            disabled: clarifyBusy || creating,
-                            onClick: () => {
-                              setClarifyAnswers(previous => ({ ...previous, [item.id]: option.label }));
-                              if (clarifyError) setClarifyError('');
-                            },
-                          }, option.label, recommended
-                            ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended)
-                            : null);
-                        }))
+                      ? h('div', { className: 'tc-option-group' },
+                          h('span', { className: 'tc-option-label' }, text.clarifyOptionsLabel),
+                          h('div', {
+                            className: 'tc-option-list',
+                            role: 'group',
+                            'aria-label': `${text.clarifyOptionsLabel}：${item.question}`,
+                          }, item.options.map((option, index) => {
+                            const recommended = item.recommended === index;
+                            const selectedOption = selected === option.label;
+                            return h('button', {
+                              key: `${item.id}-${index}`,
+                              type: 'button',
+                              className: `tc-option-btn${selectedOption ? ' tc-option-selected' : ''}`,
+                              'aria-pressed': selectedOption ? 'true' : 'false',
+                              disabled: clarifyBusy || creating,
+                              onClick: () => {
+                                setClarifyAnswers(previous => ({ ...previous, [item.id]: option.label }));
+                                if (clarifyError) setClarifyError('');
+                              },
+                            }, option.label, recommended
+                              ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended)
+                              : null);
+                          })))
                       : null);
                 })),
                 h('div', { className: 'tc-field' },
@@ -3740,7 +3835,7 @@ window.__ModuleLoader__.load({
 
           const settingsFieldDisabled = settingsSaving || (settingsLoaded && !settingsWritable);
           const modelSelectDisabled = settingsFieldDisabled || !modelCatalogReady;
-          const settingsSaveDisabled = settingsFieldDisabled || !settingsWritable || !modelCatalogReady;
+          const settingsSaveDisabled = settingsFieldDisabled || !settingsWritable;
           const toggleSettingField = (key, label, hint) => h('label', {
             className: 'tc-setting-toggle',
             htmlFor: `tc-setting-${key}`,
@@ -3922,7 +4017,7 @@ window.__ModuleLoader__.load({
                 h('h2', { className: 'tc-compose-title' }, text.settingsTitle),
                 h('span', { className: 'tc-compose-hint' }, text.settingsIntro)),
               settingsLoading
-                ? h('p', { className: 'tc-existing-loading', role: 'status' }, text.settingsRefreshing)
+                ? h('p', { className: 'tc-existing-loading', role: 'status' }, settingsLoaded ? text.settingsRefreshing : text.settingsLoading)
                 : null,
               settingsLoadError
                 ? h('div', { className: 'tc-inline-error tc-settings-error-row', role: 'alert' },
@@ -3930,7 +4025,10 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       className: 'tc-btn tc-btn-ghost',
-                      onClick: () => { void loadSettings({ refresh: true }); },
+                      onClick: () => {
+                        void loadSettings({ refresh: true, applyCatalog: false });
+                        void loadModelCatalog({ refresh: true });
+                      },
                     }, text.retry))
                 : null,
               h('form', {
@@ -4242,7 +4340,7 @@ window.__ModuleLoader__.load({
                     h('option', { value: 'title' }, text.sortTitle))))
             : null;
 
-          return h('div', { className: 'tc-root' },
+          return h('div', { className: compact ? 'tc-root tc-root-rightbar' : 'tc-root' },
             h('style', null, CSS),
             h('div', { className: 'tc-shell' },
               h('header', { className: 'tc-header' },
@@ -4444,6 +4542,52 @@ window.__ModuleLoader__.load({
           return h(TaskCardsPanel, { ...props, onEntryLocation: syncEntryLocation });
         }
 
+        function RightbarTaskCardsView(props) {
+          return h(TaskCardsPanel, { ...props, compact: true, onEntryLocation: syncEntryLocation });
+        }
+
+        /** 把「做出来」注册成 DSH 原生右侧栏的 tab 与引导页小卡片；旧宿主没有服务时静默跳过。 */
+        function registerRightbarTab() {
+          if (typeof ctx.inject !== 'function') return;
+          try {
+            ctx.inject(['sidebarRightTabs'], sctx => {
+              sctx.effect(() => {
+                const tabs = typeof sctx.get === 'function' ? sctx.get('sidebarRightTabs') : sctx.sidebarRightTabs;
+                if (!tabs || typeof tabs.register !== 'function') return undefined;
+                const disposeType = tabs.register({
+                  id: RIGHTBAR_TAB_ID,
+                  kind: RIGHTBAR_TAB_KIND,
+                  priority: 'extension',
+                  title: () => dictFor(locale).title,
+                  guide: [{
+                    id: 'makeit',
+                    order: 55,
+                    title: () => dictFor(locale).title,
+                    description: () => dictFor(locale).rightbarGuideDescription,
+                    icon: TaskCardsIcon,
+                  }],
+                });
+                let disposeBody = null;
+                try {
+                  disposeBody = ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+                    name: 'sidebar.right.pane.tab',
+                    key: RIGHTBAR_TAB_ID,
+                  }, RightbarTaskCardsView));
+                } catch (error) {
+                  if (typeof disposeType === 'function') disposeType();
+                  throw error;
+                }
+                return () => {
+                  if (typeof disposeBody === 'function') disposeBody();
+                  if (typeof disposeType === 'function') disposeType();
+                };
+              }, 'dsh-makeit: rightbar tab');
+            });
+          } catch {
+            // 旧版 DSH 没有 sidebarRightTabs 服务，左侧栏与设置页入口不受影响。
+          }
+        }
+
         /** 正在显示任务卡片主面板时切回会话区域，避免注销入口后留下空白页。 */
         const resetOwnedMainPanel = () => {
           if (mainMountCount <= 0) return;
@@ -4541,6 +4685,8 @@ window.__ModuleLoader__.load({
             }
           };
         }, 'dsh-makeit: entry placement');
+
+        registerRightbarTab();
       },
     };
   },

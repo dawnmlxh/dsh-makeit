@@ -4,6 +4,9 @@
   "type": "module",
   "description": "MakeIt (做出来): turn ideas into visible, finished deliverables with requirement clarification, web research, cross-session execution, human sign-off, and one-shot rework.",
   "license": "MIT",
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/dawnmlxh/dsh-makeit.git"

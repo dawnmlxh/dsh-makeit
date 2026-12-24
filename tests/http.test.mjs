@@ -428,11 +428,17 @@ test('POST settings / saveSettings route through the injected settings service',
   const current = { pollIntervalMs: 3500, autoJudgeEnabled: true };
   const seen = [];
   const getCalls = [];
+  const catalogCalls = [];
+  const catalog = { providers: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M1' }] }], errors: [], defaultRoute: null };
   const handler = createTaskCardsHandler(ops, {
     settings: {
       get: options => {
         getCalls.push(options);
         return { settings: current, defaults: { pollIntervalMs: 3500 }, writable: true };
+      },
+      modelCatalog: options => {
+        catalogCalls.push(options);
+        return { modelCatalog: catalog };
       },
       save: async patch => {
         seen.push(patch);
@@ -451,6 +457,11 @@ test('POST settings / saveSettings route through the injected settings service',
   const refreshed = await request(handler, { method: 'POST', body: { action: 'settings', refresh: true } });
   assert.equal(refreshed.status, 200);
   assert.deepEqual(getCalls.at(-1), { refresh: true });
+
+  const catalogRead = await request(handler, { method: 'POST', body: { action: 'modelCatalog', refresh: true } });
+  assert.equal(catalogRead.status, 200);
+  assert.deepEqual(catalogCalls.at(-1), { refresh: true });
+  assert.equal(catalogRead.json.modelCatalog.providers[0].id, 'p1');
 
   const saved = await request(handler, {
     method: 'POST',

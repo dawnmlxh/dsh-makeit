@@ -308,6 +308,7 @@ function bootClient(options = {}) {
     detailHandler: options.onDetail || null,
     actionHandler: options.onAction || null,
     settingsHandler: options.onSettings || null,
+    modelCatalogHandler: options.onModelCatalog || null,
   };
   const windowStub = {
     addEventListener(type, fn) {
@@ -340,6 +341,12 @@ function bootClient(options = {}) {
         modelCatalog: { providers: [], errors: [], defaultRoute: null },
         writable: true,
       });
+    }
+    if (action === 'modelCatalog') {
+      if (typeof state.modelCatalogHandler === 'function') {
+        return respond(await state.modelCatalogHandler(body, call));
+      }
+      return respond({ ok: true, modelCatalog: { providers: [], errors: [], defaultRoute: null } });
     }
     if (action === 'launchOptions') {
       return respond({
@@ -388,6 +395,16 @@ function bootClient(options = {}) {
   vm.runInContext(CLIENT_SOURCE, context, { filename: 'client.js' });
   state.moduleId = loaded.id;
   state.slotSpecs = [];
+  state.rightbarTabSpecs = [];
+  const rightbarTabs = {
+    register(spec) {
+      state.rightbarTabSpecs.push(spec);
+      return () => {
+        const index = state.rightbarTabSpecs.indexOf(spec);
+        if (index >= 0) state.rightbarTabSpecs.splice(index, 1);
+      };
+    },
+  };
   const react = {
     createElement: runtime.createElement,
     useState: runtime.useState,
@@ -432,11 +449,23 @@ function bootClient(options = {}) {
     get() {
       return undefined;
     },
+    inject(names, callback) {
+      assert.ok(Array.isArray(names) && names.includes('sidebarRightTabs'));
+      const scope = {
+        ...ctx,
+        sidebarRightTabs: rightbarTabs,
+        get(name) {
+          return name === 'sidebarRightTabs' ? rightbarTabs : undefined;
+        },
+      };
+      return callback(scope);
+    },
     slots,
   };
   plugin.apply(ctx);
-  const Main = registered.main;
-  assert.equal(typeof Main, 'function', 'main slot component registered');
+  assert.equal(typeof registered.main, 'function', 'main slot component registered');
+  const Main = options.renderSlot ? registered[options.renderSlot] : registered.main;
+  assert.equal(typeof Main, 'function', `slot component registered: ${options.renderSlot || 'main'}`);
   runtime.render(Main, {});
 
   async function settle(rounds = 3) {
@@ -483,6 +512,7 @@ function bootClient(options = {}) {
       setDetailHandler(handler) { state.detailHandler = handler; },
       setActionHandler(handler) { state.actionHandler = handler; },
       setSettingsHandler(handler) { state.settingsHandler = handler; },
+      setModelCatalogHandler(handler) { state.modelCatalogHandler = handler; },
     },
     tree: () => runtime.getTree(),
     settle,
@@ -1011,7 +1041,7 @@ test('client discards stale detail responses after revision changes', async () =
   boot.unmount();
 });
 
-test('client settings renders cached form immediately and refreshes in background', async () => {
+test('client settings opens from cache without refetch and refreshes on demand', async () => {
   const catalogA = { providers: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M1' }] }], errors: [], defaultRoute: null };
   const catalogB = { providers: [{ id: 'p2', name: 'P2', models: [{ id: 'm2', name: 'M2' }] }], errors: [], defaultRoute: null };
   const response = (rounds, catalog) => ({
@@ -1030,6 +1060,7 @@ test('client settings renders cached form immediately and refreshes in backgroun
       if (settingsCalls <= 2) return response(7, catalogA);
       return new Promise(resolve => { resolveRefresh = resolve; });
     },
+    onModelCatalog: () => ({ ok: true, modelCatalog: catalogB }),
   });
   await boot.settle();
   const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
@@ -1038,24 +1069,28 @@ test('client settings renders cached form immediately and refreshes in backgroun
   let tree = boot.tree();
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
   const modelSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-model')[0];
-  // 打开即用缓存渲染表单，显示轻量刷新状态，不用整块「正在读取设置…」占位。
-  assert.equal(settingsCalls, 3);
+  // 打开直接用缓存，不再发起请求，也不显示加载占位。
+  assert.equal(settingsCalls, 2);
   assert.equal(String(rounds().props.value), '7');
-  assert.equal(textOf(tree).includes('正在刷新设置与模型目录…'), true);
+  assert.equal(textOf(tree).includes('正在刷新设置…'), false);
   assert.equal(textOf(tree).includes('正在读取设置…'), false);
   assert.equal(modelSelect().props.disabled, false);
   assert.ok(findAll(tree, node => node.type === 'option' && String(node.props.value || '').includes('p1')).length > 0);
-  // dirty=false：后台刷新返回后更新表单与模型目录。
-  resolveRefresh(response(9, catalogB));
+  // 用户手动刷新时才请求；设置与模型目录都更新。
+  const refresh = findAll(tree, node => node.type === 'button' && textOf(node) === '刷新')[0];
+  assert.ok(refresh);
+  boot.click(refresh);
+  assert.equal(settingsCalls, 3);
+  resolveRefresh(response(9, catalogA));
   await boot.settle();
   tree = boot.tree();
   assert.equal(String(rounds().props.value), '9');
-  assert.equal(textOf(tree).includes('正在刷新设置与模型目录…'), false);
+  assert.equal(textOf(tree).includes('正在刷新设置…'), false);
   assert.ok(findAll(boot.tree(), node => node.type === 'option' && String(node.props.value || '').includes('p2')).length > 0);
   boot.unmount();
 });
 
-test('client settings keeps dirty edits while background refresh updates catalog', async () => {
+test('client settings keeps dirty edits while manual refresh updates catalog', async () => {
   const catalogA = { providers: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M1' }] }], errors: [], defaultRoute: null };
   const catalogB = { providers: [{ id: 'p2', name: 'P2', models: [{ id: 'm2', name: 'M2' }] }], errors: [], defaultRoute: null };
   const response = (rounds, catalog) => ({
@@ -1074,6 +1109,7 @@ test('client settings keeps dirty edits while background refresh updates catalog
       if (settingsCalls <= 2) return response(7, catalogA);
       return new Promise(resolve => { resolveRefresh = resolve; });
     },
+    onModelCatalog: () => ({ ok: true, modelCatalog: catalogB }),
   });
   await boot.settle();
   const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
@@ -1081,7 +1117,11 @@ test('client settings keeps dirty edits while background refresh updates catalog
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
   boot.change(rounds(), '5');
   assert.equal(String(rounds().props.value), '5');
-  resolveRefresh(response(9, catalogB));
+  const refresh = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '刷新')[0];
+  assert.ok(refresh);
+  boot.click(refresh);
+  assert.equal(settingsCalls, 3);
+  resolveRefresh(response(9, catalogA));
   await boot.settle();
   // dirty=true：正在编辑的字段保持 5，不被服务端 9 覆盖；模型目录仍更新。
   assert.equal(String(rounds().props.value), '5');
@@ -1091,12 +1131,20 @@ test('client settings keeps dirty edits while background refresh updates catalog
   boot.unmount();
 });
 
-test('client settings disables model selects and save until catalog loads, keeping other fields editable', async () => {
+test('client settings renders before model catalog and allows saving other fields', async () => {
   const catalog = { providers: [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M1' }] }], errors: [], defaultRoute: null };
   const pending = [];
   const boot = bootClient({
     cards: [],
-    onSettings: () => new Promise(resolve => { pending.push(resolve); }),
+    onSettings: () => ({
+      ok: true,
+      settings: { clarifyMaxRounds: 4 },
+      defaults: {},
+      writable: true,
+      modelCatalog: { providers: [], errors: [], defaultRoute: null },
+      modelCatalogPending: true,
+    }),
+    onModelCatalog: () => new Promise(resolve => { pending.push(resolve); }),
   });
   await boot.settle();
   const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
@@ -1106,19 +1154,16 @@ test('client settings disables model selects and save until catalog loads, keepi
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
   const modelSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-model')[0];
   const save = () => findAll(boot.tree(), node => node.type === 'button' && node.props.type === 'submit' && textOf(node) === '保存设置')[0];
-  // 首次无缓存也立即渲染表单与刷新/加载提示。
-  assert.ok(rounds());
+  // 设置立即渲染：模型目录仍在加载，只禁用模型选择，其他字段和保存可用。
+  assert.equal(String(rounds().props.value), '4');
   assert.equal(rounds().props.disabled, false);
-  assert.equal(textOf(tree).includes('正在刷新设置与模型目录…'), true);
   assert.equal(textOf(tree).includes('正在加载模型目录…'), true);
-  assert.equal(textOf(tree).includes('模型目录加载完成后才能选择模型或保存设置。'), true);
+  assert.equal(textOf(tree).includes('模型目录加载完成后才能选择模型；其他设置可以先保存。'), true);
   assert.equal(modelSelect().props.disabled, true);
-  assert.equal(save().props.disabled, true);
-  // 模型目录稍后到达：启用下拉与保存，并刷新未改动的表单。
-  assert.ok(pending.length >= 2);
-  for (const resolve of pending.splice(0)) {
-    resolve({ ok: true, settings: { clarifyMaxRounds: 4 }, defaults: {}, modelCatalog: catalog, writable: true });
-  }
+  assert.equal(save().props.disabled, false);
+  // 模型目录稍后到达：启用模型下拉，表单不被覆盖。
+  assert.ok(pending.length >= 1);
+  for (const resolve of pending.splice(0)) resolve({ ok: true, modelCatalog: catalog });
   await boot.settle();
   tree = boot.tree();
   assert.equal(String(rounds().props.value), '4');
@@ -1152,7 +1197,7 @@ test('client settings shows non-writable reason while keeping the cached form vi
   await boot.settle();
   const tree = boot.tree();
   const rounds = findAll(tree, node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
-  assert.equal(settingsCalls >= 3, true);
+  assert.equal(settingsCalls, 2);
   assert.equal(String(rounds.props.value), '6');
   assert.equal(rounds.props.disabled, true);
   assert.equal(textOf(tree).includes('只读测试原因'), true);
@@ -1161,6 +1206,24 @@ test('client settings shows non-writable reason while keeping the cached form vi
   assert.equal(modelSelect.props.disabled, true);
   const save = findAll(tree, node => node.type === 'button' && node.props.type === 'submit' && textOf(node) === '保存设置')[0];
   assert.equal(save.props.disabled, true);
+  boot.unmount();
+});
+
+test('client registers native rightbar guide card and renders compact panel', async () => {
+  const boot = bootClient({ cards: [], renderSlot: 'sidebar.right.pane.tab' });
+  await boot.settle();
+  const spec = boot.state.rightbarTabSpecs[0];
+  assert.ok(spec, 'rightbar tab type registered');
+  assert.equal(spec.id, 'dsh-makeit/rightbar');
+  assert.equal(spec.kind, 'makeit');
+  assert.equal(spec.title(), '做出来');
+  assert.equal(spec.guide[0].id, 'makeit');
+  assert.equal(spec.guide[0].title(), '做出来');
+  assert.ok(spec.guide[0].description().includes('右侧栏'));
+  assert.ok(boot.state.slotSpecs.some(item => item.name === 'sidebar.right.pane.tab' && item.key === 'dsh-makeit/rightbar'));
+  const tree = boot.tree();
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-root-rightbar')).length, 1);
+  assert.equal(textOf(tree).includes('做出来'), true);
   boot.unmount();
 });
 
@@ -1205,6 +1268,10 @@ test('clarify questions and review stages render the research brief exactly once
   assert.ok(option);
   boot.click(option);
   tree = boot.tree();
+  assert.equal(textOf(tree).includes('回答选项（点击选择）'), true);
+  const selectedOption = findAll(tree, node => node.type === 'button' && node.props['aria-pressed'] === 'true')[0];
+  assert.ok(selectedOption);
+  assert.equal(hasClass(selectedOption, 'tc-option-selected'), true);
   const submit = findAll(tree, node => node.type === 'button' && textOf(node).includes('提交回答，继续澄清'))[0];
   assert.ok(submit);
   assert.equal(submit.props.disabled, false);
