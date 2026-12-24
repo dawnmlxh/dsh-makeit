@@ -216,3 +216,17 @@ test('launch defaults are configurable and validated', () => {
   assert.equal(live.defaultAgentPreset, 'chat');
   assert.equal(live.defaultWorkspaceId, 'none');
 });
+
+test('float card setting defaults to true and rejects non-boolean values', () => {
+  assert.equal(SETTING_DEFAULTS.floatCardEnabled, true);
+  assert.equal(readSettings(undefined).floatCardEnabled, true);
+  // 缺省与非法类型都回落到 true
+  assert.equal(readSettings({ floatCardEnabled: 'yes' }).floatCardEnabled, true);
+  assert.equal(validateSettingsPatch({ floatCardEnabled: false }, SETTING_DEFAULTS).floatCardEnabled, false);
+  assert.throws(() => validateSettingsPatch({ floatCardEnabled: 'yes' }, SETTING_DEFAULTS), /必须是布尔值|布尔/);
+  // 补丁合并进完整设置：只有该项改变，其余保持默认
+  const patched = validateSettingsPatch({ floatCardEnabled: false }, SETTING_DEFAULTS);
+  assert.equal(patched.floatCardEnabled, false);
+  assert.equal(patched.clarifyEnabled, SETTING_DEFAULTS.clarifyEnabled);
+  assert.equal(patched.entryLocation, SETTING_DEFAULTS.entryLocation);
+});

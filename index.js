@@ -83,6 +83,7 @@ export const Config = z.object({
     .volatile(),
   researchSearchProvider: z.string().default(SETTING_DEFAULTS.researchSearchProvider).volatile(),
   entryLocation: z.union(ENTRY_LOCATIONS).default(SETTING_DEFAULTS.entryLocation).volatile(),
+  floatCardEnabled: z.boolean().default(SETTING_DEFAULTS.floatCardEnabled).volatile(),
   defaultAgentPreset: z.string().default(SETTING_DEFAULTS.defaultAgentPreset).volatile(),
   defaultPermissionPreset: z.string().default(SETTING_DEFAULTS.defaultPermissionPreset).volatile(),
   defaultWorkspaceId: z.string().default(SETTING_DEFAULTS.defaultWorkspaceId).volatile(),

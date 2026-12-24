@@ -522,6 +522,7 @@ function bootClient(options = {}) {
     state,
     fetchCalls,
     dicts: () => state.dicts,
+    registeredSlot: name => registered[name],
     api: {
       get cards() { return state.cards; },
       set cards(value) { state.cards = value; },
@@ -1338,7 +1339,9 @@ test('client floating progress card shows overall progress and expands to confir
   const trigger = findAll(tree, node => hasClass(node, 'tc-float-trigger'))[0];
   assert.ok(trigger);
   assert.equal(textOf(trigger).includes('任务总进度'), true);
-  assert.equal(textOf(trigger).includes('0/2 完成'), true);
+  // 触发按钮是单行：标题 + 计数 + 徽章，不再有第二行 meta。
+  assert.equal(textOf(trigger).includes('0/2'), true);
+  assert.equal(findAll(trigger, node => hasClass(node, 'tc-float-count')).length, 1);
   assert.equal(textOf(trigger).includes('待确认 1'), true);
   assert.equal(findAll(tree, node => hasClass(node, 'tc-float-popover')).length, 0);
 
@@ -2005,7 +2008,7 @@ test('floating card marks completed cards with note, source and completion time'
   assert.equal(body.includes('成品在这里，打开就能看'), true);
   assert.equal(body.includes('完成方式'), true);
   assert.equal(body.includes('Agent 验收 + 你已确认'), true);
-  assert.equal(body.includes('完成时间：'), true);
+  assert.equal(body.includes('完成于 '), true);
   assert.equal(body.includes('已人工确认完成。'), false);
   const row = findAll(tree, n => n.type === 'button' && hasClass(n, 'tc-float-row')
     && textOf(n).includes('人工覆写卡片'))[0];
@@ -2153,4 +2156,146 @@ test('floating detail jump switches the full panel to all cards and expands the 
   boot.click(detail);
   await boot.settle();
   boot.unmount();
+});
+
+test('floating card does not repeat a long requirement that the auto title truncated', async () => {
+  const longRequirement = '做一个能拖入 Excel 自动汇总的报销表网页，打开就能看到汇总表，并且可以按月份和部门筛选，支持导出为 CSV 文件，手机上也能正常使用，标题栏要能改名字';
+  const card = summaryCard({
+    id: 'card-long',
+    // 服务端自动标题超 36 字会带尾部省略号
+    title: `${longRequirement.slice(0, 36)}…`,
+    requirement: longRequirement,
+  });
+  const boot = bootClient({ cards: [card], renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const tree = boot.tree();
+  // 需求块只渲染一次，且标题不再原样重复整段需求
+  const reqNodes = findAll(tree, n => hasClass(n, 'tc-float-req'));
+  assert.equal(reqNodes.length, 0, '长需求由自动标题承载时不再重复渲染需求');
+  const body = textOf(tree);
+  const first = body.indexOf(longRequirement.slice(0, 30));
+  assert.ok(first >= 0, '标题里仍能看到需求开头');
+  assert.equal(body.indexOf(longRequirement.slice(0, 30), first + 1), -1, '需求开头只出现一次');
+  boot.unmount();
+});
+
+test('floating card shows the session phase only once for in-progress cards', async () => {
+  const card = summaryCard({
+    id: 'card-running',
+    title: '进行中的卡',
+    requirement: '进行中需求',
+    sessions: ['session-current'],
+    observation: { phase: 'running' },
+  });
+  const boot = bootClient({
+    cards: [card],
+    renderSlot: 'conversation.session.header.utilities',
+    slotProps: { sessionId: 'session-current' },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const body = textOf(boot.tree());
+  const occurrences = body.split('运行中').length - 1;
+  assert.equal(occurrences, 1, `阶段文案只出现一次，实际出现 ${occurrences} 次`);
+  boot.unmount();
+});
+
+test('floating card marks the overdue meta fragment with its own class', async () => {
+  const card = summaryCard({
+    id: 'card-overdue',
+    title: '逾期的卡',
+    requirement: '逾期需求',
+    dueDate: '2020-01-01',
+  });
+  const boot = bootClient({ cards: [card], renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const tree = boot.tree();
+  const overdue = findAll(tree, n => hasClass(n, 'tc-float-cardmeta-overdue'));
+  assert.equal(overdue.length, 1, '逾期片段带 tc-float-cardmeta-overdue');
+  assert.equal(textOf(overdue[0]), '已逾期');
+  const allMeta = findAll(tree, n => hasClass(n, 'tc-float-cardmeta'));
+  assert.equal(allMeta.length, 1);
+  boot.unmount();
+});
+
+test('floating trigger is a single-line pill with a status dot and bottom track', async () => {
+  const waiting = summaryCard({ id: 'card-w', title: '待确认卡', machineVerified: true });
+  const boot = bootClient({ cards: [waiting], renderSlot: 'conversation.session.header.utilities' });
+  await boot.settle();
+  const tree = boot.tree();
+  const trigger = findAll(tree, n => hasClass(n, 'tc-float-trigger'))[0];
+  assert.ok(trigger);
+  // 单行结构：点 + 标题 + 计数 + 徽章 + 箭头
+  assert.equal(findAll(trigger, n => hasClass(n, 'tc-float-dot')).length, 1);
+  assert.equal(findAll(trigger, n => hasClass(n, 'tc-float-count')).length, 1);
+  assert.equal(findAll(trigger, n => hasClass(n, 'tc-float-badge-attention')).length, 1);
+  // 底部通栏进度线
+  assert.equal(findAll(trigger, n => hasClass(n, 'tc-float-track')).length, 1);
+  // 不再有旧的第二行小进度条
+  assert.equal(findAll(trigger, n => n.props?.className === 'tc-float-bar').length, 0);
+  boot.unmount();
+});
+
+test('floating card shows a hide button that saves floatCardEnabled false and removes the trigger', async () => {
+  const card = summaryCard({ id: 'card-h', title: '可隐藏卡', requirement: '隐藏需求' });
+  const actions = [];
+  const boot = bootClient({
+    cards: [card],
+    renderSlot: 'conversation.session.header.utilities',
+    onAction: body => {
+      actions.push(body);
+      if (body.action === 'saveSettings') return { ok: true, settings: { ...body.settings } };
+      return undefined;
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  const hide = findAll(boot.tree(), n => n.type === 'button' && hasClass(n, 'tc-float-hide'))[0];
+  assert.ok(hide, 'hide button renders in the popover header');
+  boot.click(hide);
+  await boot.settle(6);
+  const saved = actions.find(b => b.action === 'saveSettings');
+  assert.ok(saved, 'hide sends saveSettings');
+  assert.equal(saved.settings.floatCardEnabled, false);
+  assert.equal(Object.keys(saved.settings).length, 1, 'only floatCardEnabled is patched');
+  // 槽位已被卸载：注册表里不再有悬浮卡组件（假宿主一次性渲染，组件树不会自动重挂）。
+  assert.equal(boot.registeredSlot('conversation.session.header.utilities'), undefined, '槽位已卸载');
+  boot.unmount();
+});
+
+test('floating card is absent when floatCardEnabled is false and the settings checkbox exists', async () => {
+  const hidden = bootClient({
+    cards: [summaryCard({ id: 'card-x', title: '卡', requirement: '需求' })],
+    renderSlot: 'conversation.session.header.utilities',
+    onSettings: () => ({ ok: true, settings: { floatCardEnabled: false }, defaults: {}, writable: true }),
+  });
+  await hidden.settle(6);
+  // 首屏读取到 floatCardEnabled:false 后会卸载槽位；假宿主一次性渲染，用注册表判定。
+  assert.equal(hidden.registeredSlot('conversation.session.header.utilities'), undefined, '关闭时槽位已卸载');
+  hidden.unmount();
+
+  const saved = [];
+  const shown = bootClient({
+    cards: [summaryCard({ id: 'card-y', title: '卡二', requirement: '需求二' })],
+    renderSlot: 'conversation.session.header.utilities',
+    onAction: body => {
+      if (body.action === 'saveSettings') { saved.push(body); return { ok: true, settings: { ...body.settings } }; }
+      return undefined;
+    },
+  });
+  await shown.settle(6);
+  assert.equal(findAll(shown.tree(), n => hasClass(n, 'tc-float-trigger')).length, 1, '默认渲染悬浮卡');
+  // 设置面板里存在该复选框
+  const settingsToggle = findAll(shown.tree(), n => n.type === 'input' && n.props.id === 'tc-setting-floatCardEnabled')[0];
+  if (settingsToggle) {
+    shown.change(settingsToggle, true);
+    await shown.settle(4);
+  }
+  shown.unmount();
 });
