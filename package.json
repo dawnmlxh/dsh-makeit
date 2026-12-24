@@ -1,6 +1,6 @@
 {
   "name": "dsh-makeit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "MakeIt (做出来): turn ideas into visible, finished deliverables with requirement clarification, web research, cross-session execution, human sign-off, and one-shot rework.",
   "license": "MIT",
