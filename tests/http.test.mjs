@@ -143,6 +143,10 @@ test('list projection hides heavy fields and detail returns full cards including
   assert.equal(legacy.reworkBrief, null);
   assert.equal(legacy.deletedAt, null);
   assert.equal(legacy.completedAt, null);
+  // 技能与执行模式要能从列表与公开投影读回，否则编辑卡片时表单是空的。
+  assert.deepEqual(legacy.skills, []);
+  assert.equal(legacy.directiveMode, 'none');
+  assert.equal(legacy.directiveStatus, '');
   assert.equal(legacy.revision, 1);
   assert.equal(legacy.autoCheck, null);
   const projected = listCard({
@@ -160,6 +164,10 @@ test('list projection hides heavy fields and detail returns full cards including
   assert.equal(Object.hasOwn(projected.autoCheck, 'extra'), false);
   // 完成时间透传到列表投影：有值是数字，没值是 null，浮层据此显示完成时间。
   assert.equal(projected.completedAt, null);
+  const withSkills = listCard({ id: 'sk-1', title: '带技能', requirement: '需求', skills: ['a', 'b'], directiveMode: 'plan', directiveStatus: 'ok' });
+  assert.deepEqual(withSkills.skills, ['a', 'b']);
+  assert.equal(withSkills.directiveMode, 'plan');
+  assert.equal(withSkills.directiveStatus, 'ok');
   assert.equal(listCard({ id: 'done-1', title: '已做', completed: true, completedAt: 1700000000000 }).completedAt, 1700000000000);
   assert.equal(listCard({ id: 'done-2', title: '已做', completedAt: null }).completedAt, null);
 });
