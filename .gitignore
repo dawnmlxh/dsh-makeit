@@ -6,3 +6,6 @@ Thumbs.db
 # Local runtime data: never commit task contents or temp files
 cards.json
 cards.json.*.tmp
+
+# Build artifacts
+*.tgz
