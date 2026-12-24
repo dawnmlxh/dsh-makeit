@@ -2,6 +2,12 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.1.3] - 2026-12-24
+
+### Fixed
+
+- **`makeit` 工具输出 schema 与实际返回对齐**：`research` / `reworkBrief` / `observation` / `autoCheck` / `deletedAt` 改用 `type:'json'` 表达任意 JSON（含 `null`），补齐列表摘要已返回的 `completionSource`、`revision`、`deletedAt`、`observation`、`autoCheck` 字段，并按 DSH 作者态 value schema 使用属性级 `required` 标记。修复 Agent 调用 `makeit list/get/complete/reject` 时返回 `ToolOutputError: INVALID_TOOL_OUTPUT`（`"value.card.reworkBrief" must be an object` 或额外字段被 `additionalProperties: false` 拒绝）的问题；业务写入不再因回执校验失败而被误报为失败。
+
 ## [1.1.2] - 2026-12-24
 
 ### Added
