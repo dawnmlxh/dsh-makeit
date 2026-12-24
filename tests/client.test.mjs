@@ -1334,6 +1334,47 @@ test('clarify questions and review stages render the research brief exactly once
   boot.unmount();
 });
 
+test('client clarify other fallback answer is submitted per question', async () => {
+  const clarifyCalls = [];
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      if (body.action !== 'clarify') return undefined;
+      clarifyCalls.push(body);
+      if (clarifyCalls.length === 1) {
+        return {
+          ok: true,
+          status: 'needs_clarification',
+          round: 1,
+          questions: ['选择？'],
+          questionItems: [{ id: 'q1', question: '选择？', options: [{ label: 'A' }], recommended: 0 }],
+        };
+      }
+      return { ok: true, status: 'clear', refinedRequirement: '自定义需求', summary: 'ok' };
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  boot.change(findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0], '模糊需求');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle();
+  tree = boot.tree();
+  const other = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-clarify-other-0')[0];
+  assert.ok(other);
+  assert.equal(textOf(tree).includes('其他'), true);
+  boot.change(other, '我自己填写的回答');
+  tree = boot.tree();
+  const submit = findAll(tree, node => node.type === 'button' && textOf(node).includes('提交回答，继续澄清'))[0];
+  assert.ok(submit);
+  assert.equal(submit.props.disabled, false);
+  boot.click(submit);
+  await boot.settle();
+  assert.equal(clarifyCalls.length, 2);
+  assert.equal(clarifyCalls[1].history.length, 1);
+  assert.equal(clarifyCalls[1].history[0].answers.q1, '我自己填写的回答');
+  boot.unmount();
+});
+
 test('client accessibility: titles in labels, menu roles/Escape focus, confirm alert isolation and field errors', async () => {
   const summary = summaryCard({ id: 'card-a11y', title: '无障碍卡片', machineVerified: false, revision: 1 });
   const full = {

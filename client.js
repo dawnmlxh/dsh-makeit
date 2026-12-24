@@ -484,8 +484,10 @@ window.__ModuleLoader__.load({
         clarifyHeading: '需求澄清',
         clarifyIntro: '这个需求还有会影响实现与验收的边界没确定。回答下面的问题后，我会补全需求；如仍有关键歧义，会再问一轮。',
         clarifyOptionsLabel: '回答选项（点击选择）',
-        clarifyAnswerLabel: '你的回答',
-        clarifyAnswerPlaceholder: '未选选项时请逐条回答（如「1. … 2. …」）；已选选项可在此补充说明，不确定的地方直接说。',
+        clarifyOtherLabel: '其他',
+        clarifyOtherPlaceholder: '以上选项不合适时，可在这里自行填写回答',
+        clarifyAnswerLabel: '补充说明（可选）',
+        clarifyAnswerPlaceholder: '可补充整体说明；未选选项时也可在这里按题号逐条回答（如「1. … 2. …」）。',
         clarifySubmit: '提交回答，继续澄清',
         clarifySubmitting: '正在分析需求…',
         clarifyCancel: '取消澄清',
@@ -824,8 +826,10 @@ window.__ModuleLoader__.load({
         clarifyHeading: 'Requirement clarification',
         clarifyIntro: 'Some boundaries that affect implementation and acceptance are still open. Answer the questions below and I will complete the requirement; if key ambiguity remains, I will ask one more round.',
         clarifyOptionsLabel: 'Answer options (click to choose)',
-        clarifyAnswerLabel: 'Your answers',
-        clarifyAnswerPlaceholder: 'If you did not pick options, answer by number (e.g. “1. … 2. …”); add notes here for picked options, or say when unsure.',
+        clarifyOtherLabel: 'Other',
+        clarifyOtherPlaceholder: 'If the options above do not fit, write your own answer here',
+        clarifyAnswerLabel: 'Additional notes (optional)',
+        clarifyAnswerPlaceholder: 'Add overall notes; if you did not pick options, answer by number here (e.g. “1. … 2. …”).',
         clarifySubmit: 'Submit answers and continue',
         clarifySubmitting: 'Analyzing request…',
         clarifyCancel: 'Cancel clarification',
@@ -1261,6 +1265,8 @@ window.__ModuleLoader__.load({
       ".tc-option-selected{border-color:var(--tc-brand);border-width:2px;padding:4px 11px;background:color-mix(in srgb,var(--tc-brand) 10%,var(--dsw-alias-bg-base));font-weight:600;}",
       ".tc-option-selected::before{border-color:var(--tc-brand);background:var(--tc-brand);}",
       ".tc-option-recommended{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 4px;border:1px solid var(--tc-line-strong);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
+      ".tc-other-answer{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
+      ".tc-other-input{min-height:44px;padding:6px 12px;font-size:13px;}",
       ".tc-clarify-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
       ".tc-badge{display:inline-flex;align-self:flex-start;align-items:center;min-height:24px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
       ".tc-badge-research,.tc-badge-pending{border-left-color:var(--tc-brand);color:var(--tc-text);}",
@@ -1327,6 +1333,7 @@ window.__ModuleLoader__.load({
       ".tc-root-rightbar .tc-launch-grid,.tc-root-rightbar .tc-launch-grid-subagent,.tc-root-rightbar .tc-settings-grid,.tc-root-rightbar .tc-settings-grid-3,.tc-root-rightbar .tc-edit-grid{grid-template-columns:1fr;}",
       ".tc-root-rightbar .tc-settings-group{padding:10px 12px 12px;}",
       ".tc-root-rightbar .tc-option-btn{font-size:12px;}",
+      ".tc-root-rightbar .tc-other-input{font-size:12px;}",
       ".tc-root-rightbar .tc-clarify-actions,.tc-root-rightbar .tc-feedback-actions{justify-content:flex-start;}",
       "@media (prefers-reduced-motion:reduce){.tc-root *,.tc-root *::before,.tc-root *::after{transition:none !important;animation:none !important;}}",
     ].join('\n');
@@ -1504,6 +1511,7 @@ window.__ModuleLoader__.load({
           const [clarify, setClarify] = useState(null);
           const [clarifyAnswer, setClarifyAnswer] = useState('');
           const [clarifyAnswers, setClarifyAnswers] = useState({});
+          const [clarifyOtherAnswers, setClarifyOtherAnswers] = useState({});
           const [research, setResearch] = useState(null);
           const [clarifyBusy, setClarifyBusy] = useState(false);
           const [clarifyError, setClarifyError] = useState('');
@@ -2247,6 +2255,7 @@ window.__ModuleLoader__.load({
               setClarify(null);
               setClarifyAnswer('');
               setClarifyAnswers({});
+              setClarifyOtherAnswers({});
               setResearch(null);
               setClarifyError('');
               if (typeof data.sessionId === 'string' && data.sessionId) {
@@ -2302,6 +2311,7 @@ window.__ModuleLoader__.load({
                 history,
               });
               setClarifyAnswers({});
+              setClarifyOtherAnswers({});
               setClarifyAnswer('');
               return;
             }
@@ -2316,6 +2326,7 @@ window.__ModuleLoader__.load({
               history,
             });
             setClarifyAnswers({});
+            setClarifyOtherAnswers({});
             setClarifyAnswer('');
           };
 
@@ -2342,6 +2353,7 @@ window.__ModuleLoader__.load({
             setClarifyBusy(true);
             setResearch(null);
             setClarifyAnswers({});
+            setClarifyOtherAnswers({});
             setClarifyError('');
             setFormError('');
             setFormErrorField('');
@@ -2374,7 +2386,8 @@ window.__ModuleLoader__.load({
             const answers = {};
             let anyPerQuestion = false;
             for (const item of items) {
-              let value = String(clarifyAnswers[item.id] ?? '').trim();
+              let value = String(clarifyOtherAnswers[item.id] ?? '').trim()
+                || String(clarifyAnswers[item.id] ?? '').trim();
               if (recommendedOnly && !value) {
                 const options = Array.isArray(item.options) ? item.options : [];
                 const recommendedIndex = Number.isInteger(item.recommended) && item.recommended >= 0 && item.recommended < options.length
@@ -2447,6 +2460,7 @@ window.__ModuleLoader__.load({
             setClarify(null);
             setClarifyAnswer('');
             setClarifyAnswers({});
+            setClarifyOtherAnswers({});
             setClarifyError('');
             setResearch(null);
           };
@@ -3668,6 +3682,7 @@ window.__ModuleLoader__.load({
                 ? clarify.items
                 : normalizeClarifyItems({ questions: clarify.questions });
               const hasTyped = Object.values(clarifyAnswers).some(value => String(value || '').trim().length > 0)
+                || Object.values(clarifyOtherAnswers).some(value => String(value || '').trim().length > 0)
                 || clarifyAnswer.trim().length > 0;
               const hasRecommended = items.some(item => Number.isInteger(item.recommended)
                 && item.recommended >= 0
@@ -3682,8 +3697,9 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'tc-label' }, roundText(clarify.round))),
                 h('p', { className: 'tc-clarify-intro' }, text.clarifyIntro),
                 research ? renderResearchBlock(research, true) : null,
-                h('ol', { className: 'tc-questions' }, items.map(item => {
+                h('ol', { className: 'tc-questions' }, items.map((item, itemIndex) => {
                   const selected = String(clarifyAnswers[item.id] || '');
+                  const otherId = `tc-clarify-other-${itemIndex}`;
                   return h('li', { key: item.id, className: 'tc-question-item' },
                     h('div', { className: 'tc-question-text' }, item.question),
                     item.why ? h('p', { className: 'tc-question-why' }, `${text.clarifyWhy}：${item.why}`) : null,
@@ -3705,13 +3721,42 @@ window.__ModuleLoader__.load({
                               disabled: clarifyBusy || creating,
                               onClick: () => {
                                 setClarifyAnswers(previous => ({ ...previous, [item.id]: option.label }));
+                                setClarifyOtherAnswers(previous => {
+                                  if (!Object.prototype.hasOwnProperty.call(previous, item.id)) return previous;
+                                  const next = { ...previous };
+                                  delete next[item.id];
+                                  return next;
+                                });
                                 if (clarifyError) setClarifyError('');
                               },
                             }, option.label, recommended
                               ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended)
                               : null);
                           })))
-                      : null);
+                      : null,
+                    h('div', { className: 'tc-other-answer' },
+                      h('label', { className: 'tc-label', htmlFor: otherId }, text.clarifyOtherLabel),
+                      h('textarea', {
+                        id: otherId,
+                        className: 'tc-textarea tc-other-input',
+                        rows: 2,
+                        value: String(clarifyOtherAnswers[item.id] ?? ''),
+                        placeholder: text.clarifyOtherPlaceholder,
+                        disabled: clarifyBusy || creating,
+                        onChange: event => {
+                          const value = event.target.value;
+                          setClarifyOtherAnswers(previous => ({ ...previous, [item.id]: value }));
+                          if (value.trim()) {
+                            setClarifyAnswers(previous => {
+                              if (!Object.prototype.hasOwnProperty.call(previous, item.id)) return previous;
+                              const next = { ...previous };
+                              delete next[item.id];
+                              return next;
+                            });
+                          }
+                          if (clarifyError) setClarifyError('');
+                        },
+                      })));
                 })),
                 h('div', { className: 'tc-field' },
                   h('label', { className: 'tc-label', htmlFor: 'tc-clarify-answer' }, text.clarifyAnswerLabel),
