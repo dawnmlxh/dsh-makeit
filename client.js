@@ -507,6 +507,8 @@ window.__ModuleLoader__.load({
         clarifyOptionsLabel: '回答选项（点击选择）',
         clarifyOtherLabel: '其他',
         clarifyOtherPlaceholder: '以上选项不合适时，可在这里自行填写回答',
+        clarifyFreeAnswerLabel: '回答',
+        clarifyFreeAnswerPlaceholder: '在这里填写你的回答',
         clarifyAnswerLabel: '补充说明（可选）',
         clarifyAnswerPlaceholder: '可补充整体说明；未选选项时也可在这里按题号逐条回答（如「1. … 2. …」）。',
         clarifySubmit: '提交回答，继续澄清',
@@ -853,6 +855,8 @@ window.__ModuleLoader__.load({
         clarifyOptionsLabel: 'Answer options (click to choose)',
         clarifyOtherLabel: 'Other',
         clarifyOtherPlaceholder: 'If the options above do not fit, write your own answer here',
+        clarifyFreeAnswerLabel: 'Answer',
+        clarifyFreeAnswerPlaceholder: 'Write your answer here',
         clarifyAnswerLabel: 'Additional notes (optional)',
         clarifyAnswerPlaceholder: 'Add overall notes; if you did not pick options, answer by number here (e.g. “1. … 2. …”).',
         clarifySubmit: 'Submit answers and continue',
@@ -1294,7 +1298,7 @@ window.__ModuleLoader__.load({
       ".tc-option-selected{border-color:var(--tc-brand);border-width:2px;padding:4px 11px;background:color-mix(in srgb,var(--tc-brand) 10%,var(--dsw-alias-bg-base));font-weight:600;}",
       ".tc-option-selected::before{border-color:var(--tc-brand);background:var(--tc-brand);}",
       ".tc-option-recommended{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 4px;border:1px solid var(--tc-line-strong);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
-      ".tc-other-answer{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
+      ".tc-other-answer,.tc-free-answer{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
       ".tc-other-input{min-height:44px;padding:6px 12px;font-size:13px;}",
       ".tc-clarify-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
       ".tc-badge{display:inline-flex;align-self:flex-start;align-items:center;min-height:24px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
@@ -2262,7 +2266,6 @@ window.__ModuleLoader__.load({
                 clarified: options.clarified === true,
                 start: form.start,
                 ...launchConfig,
-                ...(research ? { research } : {}),
                 ...(context.sessionId ? { sessionId: context.sessionId } : {}),
               };
               if (title) payload.title = title;
@@ -2474,7 +2477,6 @@ window.__ModuleLoader__.load({
                 requirement: form.requirement.trim(),
                 title: form.title.trim(),
                 history,
-                ...(research ? { research } : {}),
                 ...(forceFinalize ? { forceFinalize: true } : {}),
                 ...browserContext(ctx),
               });
@@ -3731,11 +3733,12 @@ window.__ModuleLoader__.load({
                 research ? renderResearchBlock(research, true) : null,
                 h('ol', { className: 'tc-questions' }, items.map((item, itemIndex) => {
                   const selected = String(clarifyAnswers[item.id] || '');
-                  const otherId = `tc-clarify-other-${itemIndex}`;
+                  const hasOptions = Array.isArray(item.options) && item.options.length > 0;
+                  const answerId = `tc-clarify-${hasOptions ? 'other' : 'free'}-${itemIndex}`;
                   return h('li', { key: item.id, className: 'tc-question-item' },
                     h('div', { className: 'tc-question-text' }, item.question),
                     item.why ? h('p', { className: 'tc-question-why' }, `${text.clarifyWhy}：${item.why}`) : null,
-                    Array.isArray(item.options) && item.options.length > 0
+                    hasOptions
                       ? h('div', { className: 'tc-option-group' },
                           h('span', { className: 'tc-option-label' }, text.clarifyOptionsLabel),
                           h('div', {
@@ -3766,14 +3769,15 @@ window.__ModuleLoader__.load({
                               : null);
                           })))
                       : null,
-                    h('div', { className: 'tc-other-answer' },
-                      h('label', { className: 'tc-label', htmlFor: otherId }, text.clarifyOtherLabel),
+                    h('div', { className: hasOptions ? 'tc-other-answer' : 'tc-free-answer' },
+                      h('label', { className: 'tc-label', htmlFor: answerId },
+                        hasOptions ? text.clarifyOtherLabel : text.clarifyFreeAnswerLabel),
                       h('textarea', {
-                        id: otherId,
+                        id: answerId,
                         className: 'tc-textarea tc-other-input',
                         rows: 2,
                         value: String(clarifyOtherAnswers[item.id] ?? ''),
-                        placeholder: text.clarifyOtherPlaceholder,
+                        placeholder: hasOptions ? text.clarifyOtherPlaceholder : text.clarifyFreeAnswerPlaceholder,
                         disabled: clarifyBusy || creating,
                         onChange: event => {
                           const value = event.target.value;

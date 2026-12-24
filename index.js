@@ -5,7 +5,6 @@
  * - 提供 /makeit/api 给卡片 UI：现有会话列表/纳入感知、需求澄清、新建/返工；
  * - 「不满意 / 检查不通过」时取消勾选、按原始需求反馈生成新提示词，创建新会话并发送。
  */
-import { createHash } from 'node:crypto';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import z from '@deepseek-ai/schemastery';
 import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText } from './lib/store.js';
@@ -14,7 +13,7 @@ import { createTaskCardsHandler } from './lib/http.js';
 import { createModelRunner, resolveDefaultRoute } from './lib/llm.js';
 import { configureAndPromptCreatedSession } from './lib/session-start.js';
 import { clarifyRequirement, combineAnswersIntoRequirement, normalizeClarifyHistory } from './lib/clarify.js';
-import { researchRequirement, normalizeResearch } from './lib/research.js';
+import { researchRequirement, normalizeResearch, researchCacheKey } from './lib/research.js';
 import { generateReworkBrief } from './lib/rework.js';
 import { analyzeSessionEvents, judgeCompletion } from './lib/judge.js';
 import { SessionPerceptor } from './lib/perception.js';
@@ -359,24 +358,34 @@ async function validateLaunchSelections(ctx, { agentPreset, permissionPreset, wo
   }
 }
 
-/** 保存设置前校验默认新会话配置仍指向宿主当前可用的模式/权限/工作区。 */
-async function validateLaunchDefaults(ctx, settings) {
+/**
+ * 保存设置前校验本次实际改动的默认新会话配置。
+ * 历史配置指向的 preset/workspace/permission 可能已从宿主消失；若未改动就跳过校验，
+ * 避免这些陈旧默认值把保存其他设置（如模型、搜索提供方）一起卡死。
+ */
+async function validateLaunchDefaults(ctx, settings, current = {}) {
+  const previous = current && typeof current === 'object' ? current : {};
   const preset = typeof settings.defaultAgentPreset === 'string' ? settings.defaultAgentPreset.trim() : '';
-  if (preset) {
+  const previousPreset = typeof previous.defaultAgentPreset === 'string' ? previous.defaultAgentPreset.trim() : '';
+  if (preset && preset !== previousPreset) {
     const agents = await loadAgentPresets(ctx);
     if (agents.error) throw new Error(`无法校验默认会话模式：${agents.error}`);
     if (!agents.presets.some(item => item.id === preset)) throw new Error(`默认会话模式不存在或不可用：${preset}`);
   }
   const permission = typeof settings.defaultPermissionPreset === 'string' ? settings.defaultPermissionPreset.trim() : '';
-  if (permission) {
+  const previousPermission = typeof previous.defaultPermissionPreset === 'string' ? previous.defaultPermissionPreset.trim() : '';
+  if (permission && permission !== previousPermission) {
     const catalog = loadPermissionCatalog(ctx);
     if (catalog.error) throw new Error(`无法校验默认会话权限：${catalog.error}`);
     if (!catalog.options.some(item => item.value === permission)) throw new Error(`默认会话权限不存在或不可用：${permission}`);
   }
-  const workspace = typeof settings.defaultWorkspaceId === 'string' && settings.defaultWorkspaceId.trim()
-    ? settings.defaultWorkspaceId.trim()
-    : 'auto';
-  if (workspace !== 'auto' && workspace !== 'none') {
+  const normalizeWorkspace = value => {
+    const text = typeof value === 'string' ? value.trim() : '';
+    return text || 'auto';
+  };
+  const workspace = normalizeWorkspace(settings.defaultWorkspaceId);
+  const previousWorkspace = normalizeWorkspace(previous.defaultWorkspaceId);
+  if (workspace !== 'auto' && workspace !== 'none' && workspace !== previousWorkspace) {
     const workspaces = loadWorkspaceCatalog(ctx);
     if (workspaces.error) throw new Error(`无法校验默认工作区：${workspaces.error}`);
     if (!workspaces.options.some(item => item.id === workspace)) throw new Error(`默认工作区不存在或已移除：${workspace}`);
@@ -392,6 +401,21 @@ function resolveLaunchWorkspace(ctx, workspaceId, sessionId, cwd) {
     return { workspaceId: inherited || undefined, cwd: inherited ? undefined : dir };
   }
   return { workspaceId: requested, cwd: undefined };
+}
+
+/**
+ * 在新建会话之前校验模型选择：目录里不存在或缺少选择能力时直接拒绝，
+ * 避免会话创建后才失败并在卡片上挂出空会话。
+ */
+async function validateSessionModelSelection(ctx, controller, { modelProvider, modelName }) {
+  const provider = typeof modelProvider === 'string' ? modelProvider.trim() : '';
+  const model = typeof modelName === 'string' ? modelName.trim() : '';
+  if (!provider && !model) return;
+  const selection = await checkModelSelection(getOptionalService(ctx, 'llm'), provider, model);
+  if (!selection.ok) throw new Error(`会话模型：${selection.error}`);
+  if (typeof controller?.selectModel !== 'function') {
+    throw new Error('当前 DSH 环境不支持为新会话选择模型');
+  }
 }
 
 /**
@@ -412,6 +436,7 @@ async function startSession(ctx, { prompt, target = 'session', sessionId: contex
     throw new Error('当前 DSH 环境缺少会话控制服务，无法新建会话');
   }
   await validateLaunchSelections(ctx, { agentPreset, permissionPreset, workspaceId });
+  await validateSessionModelSelection(ctx, controller, { modelProvider, modelName });
   const selection = resolveLaunchWorkspace(ctx, workspaceId, contextSessionId, cwd);
   const request = {};
   if (selection.workspaceId) request.workspaceId = selection.workspaceId;
@@ -748,9 +773,6 @@ export function apply(ctx, config = {}) {
   const clarifyGenerate = args => clarifyModel.generate(args);
   const judgeGenerate = args => judgeModel.generate(args);
   const researchCache = new Map();
-  const researchCacheKey = ({ requirement, title, provider, maxQueries, maxSources }) => createHash('sha256')
-    .update(JSON.stringify([provider, maxQueries, maxSources, title, requirement]))
-    .digest('hex');
   const trimResearchCache = () => {
     const now = Date.now();
     for (const [key, entry] of researchCache) {
@@ -787,14 +809,15 @@ export function apply(ctx, config = {}) {
     });
     const title = typeof input?.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_CHARS) : '';
     const provider = typeof active.researchSearchProvider === 'string' ? active.researchSearchProvider.trim() : '';
-    const key = researchCacheKey({ requirement, title, provider, ...limits });
+    const runtimeRoute = resolveDefaultRoute(ctx);
+    const clarifyRoute = selectedModelRoute(active, runtimeRoute, 'clarify');
+    const key = researchCacheKey({ requirement, title, provider, clarifyRoute, ...limits });
     const cached = researchCache.get(key);
     if (cached && cached.expiresAt > Date.now()) {
       return normalizeResearch(cached.value, limits) ?? cached.value;
     }
     if (cached) researchCache.delete(key);
     if (cacheOnly) return undefined;
-    const runtimeRoute = resolveDefaultRoute(ctx);
     const llmProvider = active.modelProvider || runtimeRoute?.provider;
     const result = await researchRequirement({
       requirement,
@@ -974,7 +997,7 @@ export function apply(ctx, config = {}) {
           throw new Error(`联网搜索提供方不存在或未注册：${candidate.researchSearchProvider}`);
         }
       }
-      await validateLaunchDefaults(ctx, candidate);
+      await validateLaunchDefaults(ctx, candidate, current);
       await editor.edit(entry, raw => {
         const base = raw && typeof raw === 'object' ? raw : {};
         const next = validateSettingsPatch(patch, readSettings(base));
@@ -1024,7 +1047,7 @@ export function apply(ctx, config = {}) {
   }, 'dsh-makeit: session perception');
 }
 
-// 导出给测试与复用方（模块内部仍保留对 DSH 运行时的扩展入口）。
+// 导出给复用方（模块内部仍保留对 DSH 运行时的扩展入口）。
 export { buildInitialPrompt, buildRevisionPrompt, TaskCardStore } from './lib/store.js';
 export { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
 export { createTaskCardsHandler } from './lib/http.js';
