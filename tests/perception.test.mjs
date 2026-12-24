@@ -1,0 +1,678 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TaskCardStore } from '../lib/store.js';
+import { TaskCardOperations } from '../lib/operations.js';
+import { SessionPerceptor } from '../lib/perception.js';
+import { analyzeSessionEvents, extractHumanPrompts, judgeCompletion, parseJudgeOutput, buildJudgePrompt } from '../lib/judge.js';
+
+async function makeStore(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-perception-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let tick = 0;
+  let id = 0;
+  return new TaskCardStore({
+    file: join(dir, 'cards.json'),
+    now: () => 1_700_000_000_000 + (++tick) * 1000,
+    idFactory: () => `tc-p-${++id}`,
+  });
+}
+
+function completedTurn(seqStart, { user = '原始需求', assistant = '已完成并验证', complete = true } = {}) {
+  return [
+    { type: 'turn/start', seq: seqStart, time: seqStart, data: { turn: 1 } },
+    { type: 'user/message', seq: seqStart + 1, time: seqStart + 1, data: { content: [{ type: 'text', text: user }], source: { kind: 'user' } } },
+    { type: 'assistant/message', seq: seqStart + 2, time: seqStart + 2, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: assistant }] } } },
+    { type: 'turn/end', seq: seqStart + 3, time: seqStart + 3, data: { turn: 1, reason: { kind: complete ? 'completed' : 'aborted' } } },
+  ];
+}
+
+function makePerceptor({ store, snapshots, judge, title = '会话标题', records = [], archived = [], pageSize }) {
+  const calls = { judge: [], read: [], titles: [] };
+  const perceptor = new SessionPerceptor({
+    store,
+    readSession: async id => {
+      calls.read.push(id);
+      const value = snapshots[id];
+      if (!value) throw new Error(`missing snapshot ${id}`);
+      return { session: { id }, events: value };
+    },
+    readTitle: async () => ({ title }),
+    readTitles: async ids => {
+      calls.titles.push(ids);
+      return ids.map(sessionId => ({ sessionId, status: 'fulfilled', value: { title: { title: records.find(r => r.header.id === sessionId)?.title ?? '标题' } } }));
+    },
+    listSessions: async () => records.map(record => ({ header: record.header, live: record.live === true })),
+    isArchived: id => archived.includes(id),
+    ...(pageSize ? { pageSize } : {}),
+    judge: async args => {
+      calls.judge.push(args);
+      return typeof judge === 'function' ? judge(args) : judge;
+    },
+  });
+  return { perceptor, calls };
+}
+
+test('turn/end event triggers automatic judgment and ticks the card when complete', async t => {
+  const store = await makeStore(t);
+  const ops = new TaskCardOperations({ store, startSession: async () => ({ sessionId: 'unused' }) });
+  const created = await ops.create({ title: '自动验收', requirement: '实现需求并验证' });
+  await store.attachSession(created.card.id, { sessionId: 'sess-1' });
+  const snapshots = { 'sess-1': completedTurn(1) };
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots,
+    judge: async () => ({ status: 'complete', reason: '已完成并给出验证', summary: '已实现并运行测试通过', model: 'test/model' }),
+  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } });
+  assert.equal(perceptor.decorateCards([await store.get(created.card.id)])[0].observation.phase, 'running');
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  const card = await store.get(created.card.id);
+  assert.equal(calls.judge.length, 1);
+  assert.equal(card.machineVerified, true);
+  assert.equal(card.completed, false);
+  const approved = await store.approve(card.id);
+  assert.equal(approved.completed, true);
+  assert.equal(card.completionSource, 'auto_judge');
+  assert.equal(card.completedBySessionId, 'sess-1');
+  assert.equal(card.completionSummary, '已实现并运行测试通过');
+  assert.equal(card.autoCheck.status, 'complete');
+  assert.equal(card.autoCheck.seq, 4);
+  assert.equal(card.autoCheck.model, 'test/model');
+  assert.equal(card.history.at(-1).by, 'auto_judge');
+});
+
+test('incomplete verdict leaves the card unchecked and records the reasoning', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '缺验证', requirement: '实现并测试' });
+  await store.attachSession(created.id, { sessionId: 'sess-1' });
+  const snapshots = { 'sess-1': completedTurn(1, { assistant: '只改了代码，还没跑测试' }) };
+  const { perceptor } = makePerceptor({
+    store,
+    snapshots,
+    judge: { status: 'incomplete', reason: '尚未运行测试，缺少验证证据', summary: '' },
+  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  const card = await store.get(created.id);
+  assert.equal(card.completed, false);
+  assert.equal(card.autoCheck.status, 'incomplete');
+  assert.match(card.autoCheck.reason, /尚未运行测试/);
+});
+
+test('human-approved card is frozen: a later turn is not judged again and does not revoke sign-off', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '返工', requirement: '完整实现' });
+  await store.attachSession(created.id, { sessionId: 'sess-1' });
+  const snapshots = { 'sess-1': completedTurn(1) };
+  let nextVerdict = { status: 'complete', reason: '第一轮通过', summary: '第一轮已完成' };
+  const { perceptor, calls } = makePerceptor({ store, snapshots, judge: async () => nextVerdict });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  const pending = await store.get(created.id);
+  assert.equal(pending.machineVerified, true);
+  assert.equal(pending.completed, false);
+  await store.approve(created.id);
+  assert.equal((await store.get(created.id)).completed, true);
+
+  snapshots['sess-1'] = [
+    ...completedTurn(1),
+    { type: 'turn/start', seq: 5, time: 5, data: { turn: 2 } },
+    { type: 'user/message', seq: 6, time: 6, data: { content: [{ type: 'text', text: '还需要处理空输入，你没做完' }], source: { kind: 'user' } } },
+    { type: 'assistant/message', seq: 7, time: 7, data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '我会继续处理空输入' }] } } },
+    { type: 'turn/end', seq: 8, time: 8, data: { turn: 2, reason: { kind: 'completed' } } },
+  ];
+  nextVerdict = { status: 'incomplete', reason: '空输入仍未处理', summary: '' };
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 8, time: 8, data: { turn: 2, reason: { kind: 'completed' } } });
+  const card = await store.get(created.id);
+  assert.equal(calls.judge.length, 1);
+  assert.equal(card.completed, true);
+  assert.equal(card.humanApproved, true);
+  assert.equal(card.machineVerified, true);
+  assert.equal(card.completionSummary, '第一轮已完成');
+  assert.equal(card.autoCheck.status, 'complete');
+  assert.equal(card.history.some(entry => entry.kind === 'auto_unchecked'), false);
+  assert.equal(card.history.filter(entry => entry.kind === 'human_approved').length, 1);
+});
+
+test('explicit makeit reject in the latest turn prevents automatic ticking', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '不通过', requirement: '测试通过为准' });
+  await store.attachSession(created.id, { sessionId: 'sess-1' });
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '原始需求' }], source: { kind: 'user' } } },
+    { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '测试失败' }) } },
+    { type: 'assistant/message', seq: 4, time: 4, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '测试失败，尚未完成' }] } } },
+    { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots: { 'sess-1': events },
+    judge: { status: 'complete', reason: '不应被调用', summary: '不应被调用' },
+  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } });
+  assert.equal(calls.judge.length, 0);
+  assert.equal((await store.get(created.id)).completed, false);
+});
+
+test('an earlier makeit get does not shadow a later explicit reject in the same turn', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '显式拒绝', requirement: '测试必须通过' });
+  await store.attachSession(created.id, { sessionId: 'sess-1' });
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '测试必须通过' }], source: { kind: 'user' } } },
+    { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'get', id: created.id }) } },
+    { type: 'tool/call', seq: 4, time: 4, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '测试失败' }) } },
+    { type: 'assistant/message', seq: 5, time: 5, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '检查未通过，任务未完成' }] } } },
+    { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots: { 'sess-1': events },
+    judge: { status: 'complete', reason: '不应被调用', summary: '不应被调用' },
+  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } });
+  assert.equal(calls.judge.length, 0);
+  assert.equal((await store.get(created.id)).completed, false);
+});
+
+test('the last explicit makeit decision in a turn wins and skips automatic judgment', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '先拒后过', requirement: '有验证证据才通过' });
+  await store.attachSession(created.id, { sessionId: 'sess-1' });
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '有验证证据才通过' }], source: { kind: 'user' } } },
+    { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '第一次检查失败' }) } },
+    { type: 'tool/call', seq: 4, time: 4, data: { name: 'makeit', arguments: JSON.stringify({ action: 'get', id: created.id }) } },
+    { type: 'tool/call', seq: 5, time: 5, data: { name: 'makeit', arguments: JSON.stringify({ action: 'complete', id: created.id, summary: '补跑测试并通过' }) } },
+    { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots: { 'sess-1': events },
+    judge: { status: 'incomplete', reason: '不应被调用', summary: '' },
+  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } });
+  assert.equal(calls.judge.length, 0);
+  const card = await store.get(created.id);
+  // 这里的会话日志包含显式工具调用，但不改写存储；感知器只应尊重最后一次显式动作而不调用模型。
+  assert.equal(card.completed, false);
+});
+
+test('aborted turn does not trigger judgment; judge errors are recorded without ticking', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '失败处理', requirement: '完成并测试' });
+  await store.attachSession(created.id, { sessionId: 'sess-1' });
+  const snapshots = { 'sess-1': completedTurn(1, { complete: false }) };
+  let failJudge = false;
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots,
+    judge: async () => {
+      if (failJudge) throw new Error('judge unavailable');
+      return { status: 'complete', reason: 'x', summary: 'x' };
+    },
+  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'aborted' } } });
+  assert.equal(calls.judge.length, 0);
+  assert.equal((await store.get(created.id)).completed, false);
+
+  snapshots['sess-1'] = completedTurn(5);
+  failJudge = true;
+  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 8, time: 8, data: { turn: 2, reason: { kind: 'completed' } } });
+  let card = await store.get(created.id);
+  assert.equal(calls.judge.length, 1);
+  assert.equal(card.completed, false);
+  assert.equal(card.autoCheck.status, 'error');
+  assert.match(card.autoCheck.reason, /judge unavailable/);
+});
+
+test('importSession creates a card from an existing session and judges its current state', async t => {
+  const store = await makeStore(t);
+  const events = [
+    ...completedTurn(1, { user: '给设置页加导出按钮', assistant: '已添加导出按钮并运行测试通过' }),
+  ];
+  const snapshots = { 'sess-old': events };
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots,
+    title: '设置页导出按钮',
+    judge: async ({ card, analysis }) => {
+      assert.equal(card.requirement, '给设置页加导出按钮');
+      assert.equal(card.title, '设置页导出按钮');
+      assert.equal(analysis.lastTurnEnd.reason, 'completed');
+      return { status: 'complete', reason: '已实现并测试', summary: '导出按钮已添加并通过测试' };
+    },
+  });
+  const card = await perceptor.importSession('sess-old');
+  assert.equal(card.title, '设置页导出按钮');
+  assert.equal(card.requirement, '给设置页加导出按钮');
+  assert.deepEqual(card.sessions, ['sess-old']);
+  assert.equal(card.machineVerified, true);
+  assert.equal(card.completed, false);
+  assert.equal(card.completionSource, 'auto_judge');
+  assert.equal(calls.judge.length, 1);
+  await assert.rejects(() => perceptor.importSession('sess-old'), /已经关联任务卡片/);
+});
+
+test('importing a running session marks waiting, then turn/end triggers automatic completion', async t => {
+  const store = await makeStore(t);
+  const snapshots = {
+    'sess-run': [
+      { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '实现接口并补测试' }], source: { kind: 'user' } } },
+    ],
+  };
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots,
+    title: '进行中任务',
+    judge: { status: 'complete', reason: '已完成并测试', summary: '接口和测试完成' },
+  });
+  let card = await perceptor.importSession('sess-run');
+  assert.equal(card.completed, false);
+  assert.equal(card.autoCheck.status, 'waiting');
+  assert.equal(calls.judge.length, 0);
+  assert.equal(perceptor.decorateCards([card])[0].observation.phase, 'running');
+
+  snapshots['sess-run'] = [
+    ...snapshots['sess-run'],
+    { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '接口和测试完成了' }] } } },
+    { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  await perceptor.onSessionEvent({ id: 'sess-run' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  card = await store.get(card.id);
+  assert.equal(calls.judge.length, 1);
+  assert.equal(card.machineVerified, true);
+  assert.equal(card.completed, false);
+  assert.equal(card.autoCheck.status, 'complete');
+});
+
+test('concurrent importSession calls for one session create and link only one card', async t => {
+  const store = await makeStore(t);
+  let reads = 0;
+  const perceptor = new SessionPerceptor({
+    store,
+    readSession: async () => {
+      reads += 1;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return { events: completedTurn(1, { user: '给设置页加导出按钮', assistant: '已添加导出按钮并运行测试通过' }) };
+    },
+    readTitle: async () => ({ title: '设置页导出按钮' }),
+    judge: async () => ({ status: 'incomplete', reason: '还缺验证', summary: '' }),
+  });
+  const results = await Promise.allSettled([
+    perceptor.importSession('sess-racing'),
+    perceptor.importSession('sess-racing'),
+  ]);
+  assert.equal(reads, 2);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(result => result.status === 'rejected').length, 1);
+  assert.match(results.find(result => result.status === 'rejected').reason.message, /已经关联任务卡片/);
+  const cards = await store.list();
+  assert.equal(cards.length, 1);
+  assert.deepEqual(cards[0].sessions, ['sess-racing']);
+});
+
+test('listExistingSessions skips linked, archived and subagent sessions without reading them', async t => {
+  const store = await makeStore(t);
+  const linked = await store.create({ title: '已关联', requirement: 'x' });
+  await store.attachSession(linked.id, { sessionId: 's-linked' });
+  const records = [
+    { header: { id: 's-new', cwd: 'D:/work', createdAt: 10 }, live: true, title: '新会话' },
+    { header: { id: 's-arch' }, live: false, title: '归档会话' },
+    { header: { id: 's-linked' }, live: false, title: '已关联会话' },
+    { header: { id: 's-sub', origin: 'subagent' }, live: false, title: '子会话' },
+    { header: { id: 's-old', cwd: 'D:/old', createdAt: 5 }, live: false, title: '旧会话' },
+  ];
+  const { perceptor, calls } = makePerceptor({ store, snapshots: {}, records, archived: ['s-arch'] });
+  const result = await perceptor.listExistingSessions({ page: 1 });
+  assert.equal(result.page, 1);
+  assert.equal(result.pageSize, 10);
+  assert.equal(result.total, 2);
+  assert.equal(result.totalPages, 1);
+  assert.deepEqual(result.sessions.map(item => item.sessionId), ['s-new', 's-old']);
+  assert.equal(result.sessions[0].title, '新会话');
+  assert.equal(result.sessions[0].live, true);
+  assert.equal(result.sessions[0].cwd, 'D:/work');
+  assert.equal(result.sessions[1].title, '旧会话');
+  // 归档、已关联、子代理/侧边会话在标题折叠之前就被剔除，不读取它们的日志。
+  assert.deepEqual(calls.titles, [['s-new', 's-old']]);
+  assert.deepEqual(calls.read, []);
+});
+
+test('listExistingSessions pages 10 at a time and searches title, cwd or session id', async t => {
+  const store = await makeStore(t);
+  const records = Array.from({ length: 25 }, (_, index) => ({
+    header: {
+      id: `s-${String(index).padStart(2, '0')}`,
+      cwd: index === 3 ? 'D:/Project/Alpha' : `D:/work-${index}`,
+      createdAt: index,
+    },
+    live: index === 4,
+    title: index === 7 ? '' : `会话 ${String(index).padStart(2, '0')}`,
+  }));
+  records[2].title = 'Alpha 发布计划';
+  records[14].title = 'alpha 复盘';
+  records[21].title = 'Beta 文档';
+  const titledIds = records.filter(record => record.title).map(record => record.header.id);
+  const { perceptor } = makePerceptor({ store, snapshots: {}, records });
+
+  const page1 = await perceptor.listExistingSessions({ page: 1 });
+  assert.equal(page1.pageSize, 10);
+  assert.equal(page1.total, 24);
+  assert.equal(page1.totalPages, 3);
+  assert.deepEqual(page1.sessions.map(item => item.sessionId), titledIds.slice(0, 10));
+
+  const page2 = await perceptor.listExistingSessions({ page: 2 });
+  assert.equal(page2.page, 2);
+  assert.deepEqual(page2.sessions.map(item => item.sessionId), titledIds.slice(10, 20));
+
+  const page3 = await perceptor.listExistingSessions({ page: 3 });
+  assert.equal(page3.page, 3);
+  assert.deepEqual(page3.sessions.map(item => item.sessionId), titledIds.slice(20));
+  assert.equal(page3.sessions.length, 4);
+  assert.ok(!titledIds.includes('s-07'));
+
+  // 越界页码夹回最后一页。
+  const clamped = await perceptor.listExistingSessions({ page: 99 });
+  assert.equal(clamped.page, 3);
+  assert.deepEqual(clamped.sessions.map(item => item.sessionId), titledIds.slice(20));
+
+  // 搜索不区分大小写，覆盖标题、工作目录和会话 ID。
+  const byTitle = await perceptor.listExistingSessions({ query: 'ALPHA' });
+  assert.equal(byTitle.query, 'ALPHA');
+  assert.equal(byTitle.total, 3);
+  assert.equal(byTitle.totalPages, 1);
+  assert.deepEqual(byTitle.sessions.map(item => item.sessionId), ['s-02', 's-03', 's-14']);
+
+  const byCwd = await perceptor.listExistingSessions({ query: 'project/alpha' });
+  assert.deepEqual(byCwd.sessions.map(item => item.sessionId), ['s-03']);
+
+  const bySessionId = await perceptor.listExistingSessions({ query: 'S-21' });
+  assert.deepEqual(bySessionId.sessions.map(item => item.sessionId), ['s-21']);
+
+  const noMatch = await perceptor.listExistingSessions({ query: '不存在', page: 4 });
+  assert.equal(noMatch.total, 0);
+  assert.equal(noMatch.page, 1);
+  assert.equal(noMatch.totalPages, 1);
+  assert.deepEqual(noMatch.sessions, []);
+});
+
+test('listExistingSessions honors a configured page size and clamps against it', async t => {
+  const store = await makeStore(t);
+  const records = Array.from({ length: 7 }, (_, index) => ({
+    header: { id: `s-cfg-${index}`, cwd: 'D:/work', createdAt: index },
+    title: `配置分页 ${index}`,
+  }));
+  const { perceptor } = makePerceptor({ store, snapshots: {}, records, pageSize: () => 4 });
+  const page1 = await perceptor.listExistingSessions({ page: 1 });
+  assert.equal(page1.pageSize, 4);
+  assert.equal(page1.total, 7);
+  assert.equal(page1.totalPages, 2);
+  assert.equal(page1.sessions.length, 4);
+  const page2 = await perceptor.listExistingSessions({ page: 2 });
+  assert.equal(page2.page, 2);
+  assert.deepEqual(page2.sessions.map(item => item.sessionId), ['s-cfg-4', 's-cfg-5', 's-cfg-6']);
+  const clamped = await perceptor.listExistingSessions({ page: 99 });
+  assert.equal(clamped.page, 2);
+  assert.equal(clamped.sessions.length, 3);
+});
+
+test('listExistingSessions uses cached projection titles and only folds uncached sessions', async t => {
+  const store = await makeStore(t);
+  const records = ['s-cached', 's-untitled', 's-missing'].map(id => ({
+    header: { id, cwd: 'D:/w' },
+  }));
+  const calls = { cache: [], titles: [], read: [] };
+  const perceptor = new SessionPerceptor({
+    store,
+    readSession: async id => {
+      calls.read.push(id);
+      throw new Error('不应读取会话日志');
+    },
+    readCachedProjection: header => {
+      calls.cache.push(header.id);
+      if (header.id === 's-cached') return '缓存标题';
+      if (header.id === 's-untitled') return null;
+      return undefined;
+    },
+    readTitles: async ids => {
+      calls.titles.push(ids);
+      return ids.map(sessionId => ({ sessionId, status: 'fulfilled', value: { title: { title: '日志标题' } } }));
+    },
+    listSessions: async () => records,
+    judge: async () => {
+      throw new Error('列表不应调用判断器');
+    },
+  });
+  const result = await perceptor.listExistingSessions();
+  assert.deepEqual(result.sessions.map(item => item.title), ['缓存标题', '日志标题']);
+  assert.deepEqual(calls.titles, [['s-missing']]);
+  assert.deepEqual(calls.cache, ['s-cached', 's-untitled', 's-missing']);
+  assert.deepEqual(calls.read, []);
+});
+
+test('archived sessions are never read for import, reconcile or turn events', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '已归档会话任务', requirement: '原始需求' });
+  await store.attachSession(created.id, { sessionId: 's-arch-linked' });
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots: {},
+    archived: ['s-arch-import', 's-arch-linked'],
+    judge: async () => {
+      throw new Error('归档会话不应调用判断器');
+    },
+  });
+
+  await assert.rejects(() => perceptor.importSession('s-arch-import'), /已归档/);
+  assert.equal((await store.list()).length, 1);
+  assert.deepEqual(calls.read, []);
+  assert.deepEqual(calls.judge, []);
+
+  await perceptor.reconcile();
+  assert.deepEqual(calls.read, []);
+  assert.deepEqual(calls.judge, []);
+
+  await perceptor.onSessionEvent({ id: 's-arch-linked' }, {
+    type: 'turn/end',
+    seq: 5,
+    time: 5,
+    data: { turn: 1, reason: { kind: 'completed' } },
+  });
+  assert.deepEqual(calls.read, []);
+  assert.deepEqual(calls.judge, []);
+  const card = await store.get(created.id);
+  assert.equal(card.completed, false);
+  assert.equal(card.autoCheck, null);
+});
+
+test('archived cards skip automatic judgment until restored, and late auto checks are ignored', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '归档卡片不再自动判定', requirement: '归档后不再调用模型' });
+  await store.attachSession(created.id, { sessionId: 'sess-archived-card' });
+  await store.archive(created.id, true);
+  const snapshots = { 'sess-archived-card': completedTurn(1) };
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots,
+    judge: async () => ({ status: 'complete', reason: '完成了', summary: '完成', model: 'test/model' }),
+  });
+
+  await perceptor.onSessionEvent({ id: 'sess-archived-card' }, {
+    type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
+  });
+  await perceptor.reconcile();
+  assert.equal(calls.read.length, 0);
+  assert.equal(calls.judge.length, 0);
+  let card = await store.get(created.id);
+  assert.equal(card.autoCheck, null);
+  assert.equal(card.machineVerified, false);
+
+  const late = await store.applyAutoCheck(created.id, {
+    sessionId: 'sess-archived-card', seq: 4, status: 'complete', reason: '归档前已在途', summary: '完成',
+  });
+  assert.equal(late.autoCheck, null);
+  assert.equal(late.machineVerified, false);
+
+  await store.archive(created.id, false);
+  await perceptor.onSessionEvent({ id: 'sess-archived-card' }, {
+    type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
+  });
+  card = await store.get(created.id);
+  assert.equal(calls.judge.length, 1);
+  assert.equal(card.machineVerified, true);
+  assert.equal(card.autoCheck.status, 'complete');
+});
+
+test('late judge results for an old session are ignored by store', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '旧会话', requirement: 'x' });
+  await store.attachSession(created.id, { sessionId: 's-old' });
+  await store.attachSession(created.id, { sessionId: 's-new' });
+  const unchanged = await store.applyAutoCheck(created.id, { sessionId: 's-old', seq: 4, status: 'complete', reason: 'ok', summary: 'ok' });
+  assert.equal(unchanged.completed, false);
+  assert.equal(unchanged.autoCheck, null);
+});
+
+test('judge analysis extracts only human prompts and parses verdicts', () => {
+  const events = [
+    { type: 'user/message', seq: 1, data: { content: [{ type: 'text', text: '提醒' }], source: { kind: 'runtime-context' } } },
+    { type: 'user/message', seq: 2, data: { content: [{ type: 'text', text: '真正需求' }], source: { kind: 'user' } } },
+  ];
+  assert.deepEqual(extractHumanPrompts(events).map(item => item.text), ['真正需求']);
+  const decision = parseJudgeOutput('```json\n{"verdict":"complete","reason":"已验证","summary":"已完成并测试"}\n```');
+  assert.deepEqual(decision, { status: 'complete', reason: '已验证', summary: '已完成并测试' });
+  assert.equal(parseJudgeOutput('{"verdict":"incomplete","reason":"缺少测试","summary":"ignored"}').summary, '');
+  assert.throws(() => parseJudgeOutput('{"verdict":"done","reason":"x"}'), /verdict/);
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  assert.equal(analysis.prompts.length, 1);
+  assert.equal(analysis.inProgress, false);
+  assert.equal(analysis.lastTurnEnd.reason, 'completed');
+  const prompt = buildJudgePrompt({ card: { id: 'c1', title: 'T', requirement: 'R' }, analysis });
+  assert.match(prompt.system, /禁止判为 complete|不得仅因助手自称/);
+  assert.match(prompt.user, /\nR\n/);
+});
+
+test('judgeCompletion returns skipped for aborted turns and calls model for completed turns', async () => {
+  const aborted = analyzeSessionEvents(completedTurn(1, { complete: false }));
+  const skipped = await judgeCompletion({ card: { id: 'c1', title: 'T', requirement: 'R' }, analysis: aborted, generate: async () => { throw new Error('should not call'); } });
+  assert.equal(skipped.status, 'skipped');
+
+  const completed = analyzeSessionEvents(completedTurn(1));
+  let calls = 0;
+  const verdict = await judgeCompletion({
+    card: { id: 'c1', title: 'T', requirement: 'R' },
+    analysis: completed,
+    sessionId: 's1',
+    generate: async args => {
+      calls += 1;
+      assert.equal(args.purpose, 'judge');
+      assert.equal(args.maxTokens, 800);
+      return { text: JSON.stringify({ verdict: 'complete', reason: '测试通过', summary: '完成并验证' }), route: 'test/model' };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual({ status: verdict.status, summary: verdict.summary, model: verdict.model }, { status: 'complete', summary: '完成并验证', model: 'test/model' });
+});
+
+test('judgeCompletion honors the last explicit complete/reject action after earlier get calls', async () => {
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '任务' }], source: { kind: 'user' } } },
+    { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'get', id: 'c1' }) } },
+    { type: 'tool/call', seq: 4, time: 4, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: 'c1', feedback: '测试失败' }) } },
+    { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const analysis = analyzeSessionEvents(events);
+  assert.deepEqual(analysis.lastTurnExplicitActions.map(action => action.action), ['reject']);
+  let called = false;
+  const verdict = await judgeCompletion({
+    card: { id: 'c1', title: 'T', requirement: 'R' },
+    analysis,
+    generate: async () => { called = true; return '{"verdict":"complete","reason":"x","summary":"x"}'; },
+  });
+  assert.equal(called, false);
+  assert.equal(verdict.status, 'skipped');
+  assert.match(verdict.reason, /reject/);
+});
+
+test('rework-pending card ignores old session events until a new session attaches', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({ title: '返工窗口', requirement: '旧会话不得把卡片重新挂起' });
+  await store.attachSession(created.id, { sessionId: 's-old' });
+  await store.reopen(created.id, { feedback: '仍未完成', sessionId: 's-old', markReworkPending: true });
+  const snapshots = {
+    's-old': completedTurn(1, { assistant: '旧会话声称完成' }),
+    's-new': completedTurn(1, { assistant: '新会话完成并通过验证' }),
+  };
+  const { perceptor, calls } = makePerceptor({
+    store,
+    snapshots,
+    judge: async () => ({ status: 'complete', reason: '旧会话迟到通过', summary: '旧会话说明' }),
+  });
+  await perceptor.onSessionEvent({ id: 's-old' }, {
+    type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
+  });
+  let card = await store.get(created.id);
+  assert.equal(calls.judge.length, 0);
+  assert.equal(card.machineVerified, false);
+  assert.equal(card.autoCheck, null);
+  assert.equal(card.reworkPending, true);
+
+  await store.attachSession(created.id, { sessionId: 's-new', prompt: '返工提示词' });
+  await perceptor.runEvaluation(created.id, 's-new');
+  card = await store.get(created.id);
+  assert.equal(calls.judge.length, 1);
+  assert.equal(card.machineVerified, true);
+  assert.equal(card.completionSummary, '旧会话说明');
+  assert.equal(card.completedBySessionId, 's-new');
+});
+
+test('listExistingSessions and importSession account for trash-linked sessions', async t => {
+  const store = await makeStore(t);
+  const records = [
+    { header: { id: 's-trash' }, title: '回收站里的会话' },
+    { header: { id: 's-free' }, title: '尚未关联的会话' },
+  ];
+  const { perceptor } = makePerceptor({ store, snapshots: {}, records });
+  const trashed = await store.create({ title: '回收站卡片', requirement: '已删除卡片仍占用会话', sessionId: 's-trash' });
+  await store.delete(trashed.id);
+  const listed = await perceptor.listExistingSessions();
+  assert.deepEqual(listed.sessions.map(item => item.sessionId), ['s-free']);
+  assert.equal(listed.total, 1);
+  await assert.rejects(
+    () => perceptor.importSession('s-trash'),
+    /该会话已经关联回收站中的任务卡片：回收站卡片.*请先恢复该卡片/,
+  );
+  await assert.rejects(
+    () => store.create({ title: '重复关联', requirement: '回收站已占用', sessionId: 's-trash' }),
+    /该会话已经关联回收站中的任务卡片：回收站卡片.*请先恢复该卡片/,
+  );
+});
+
+test('live phase cache evicts the oldest entries instead of growing without bound', async t => {
+  const store = await makeStore(t);
+  const records = Array.from({ length: 520 }, (_, index) => ({
+    header: { id: `s-live-${String(index).padStart(3, '0')}` },
+    title: `实时会话 ${index}`,
+  }));
+  const { perceptor } = makePerceptor({ store, snapshots: {}, records });
+  for (let index = 0; index < records.length; index += 1) {
+    await perceptor.onSessionEvent({ id: records[index].header.id }, {
+      type: 'turn/start', seq: 1, time: index + 1, data: { turn: 1 },
+    });
+  }
+  const oldest = await perceptor.listExistingSessions({ query: 's-live-000' });
+  assert.equal(oldest.sessions.length, 1);
+  assert.equal(oldest.sessions[0].live, false);
+  assert.equal(oldest.sessions[0].phase, undefined);
+  const newest = await perceptor.listExistingSessions({ query: 's-live-519' });
+  assert.equal(newest.sessions.length, 1);
+  assert.equal(newest.sessions[0].live, true);
+  assert.equal(newest.sessions[0].phase, 'running');
+});
