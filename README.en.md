@@ -177,4 +177,6 @@ Issues and pull requests are welcome. Before submitting, confirm the change load
 
 ## License
 
-[MIT](LICENSE) © 2026 dawnmlxh
+[MITNC-1.0](LICENSE) (MIT + No Claude) © 2026 dawnmlxh
+
+This repository is licensed under MITNC-1.0 (source-available, not OSI open source) from this license change onward; MIT releases published before the change (including MIT versions on npm) remain under the MIT License.

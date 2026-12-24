@@ -175,4 +175,6 @@ docs/                 功能细节与设计文档
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 dawnmlxh
+[MITNC-1.0](LICENSE)（MIT + No Claude）© 2026 dawnmlxh
+
+本仓库当前采用 MITNC-1.0（source-available，非 OSI 开源）；此前已发布的 MIT 版本仍按 MIT 许可证分发。
