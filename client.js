@@ -728,6 +728,7 @@ window.__ModuleLoader__.load({
         restoreCard: '从回收站恢复',
         purgeCard: '永久删除',
         purgeConfirmPrompt: '永久删除后无法恢复，确认删除这张卡片？',
+        purgeConfirmPromptSessions: '将永久删除这张卡片，并永久删除它关联的 {count} 个 DSH 会话（含子智能体会话与日志）；无法恢复，确认继续？',
         purgeConfirm: '确认永久删除',
         purging: '永久删除中…',
         noticeUpdated: '任务卡片已更新。',
@@ -736,6 +737,7 @@ window.__ModuleLoader__.load({
         noticeDeleted: '已移入回收站。',
         noticeRestoredDeleted: '已从回收站恢复任务卡片。',
         noticePurged: '已永久删除任务卡片。',
+        noticePurgedSessions: '已永久删除任务卡片及其 {count} 个关联会话。',
         cardHistory: '任务历史（{count}）',
         historyCreated: '创建',
         historyCompleted: '完成',
@@ -1076,6 +1078,7 @@ window.__ModuleLoader__.load({
         restoreCard: 'Restore from Trash',
         purgeCard: 'Delete permanently',
         purgeConfirmPrompt: 'This cannot be undone. Permanently delete this card?',
+        purgeConfirmPromptSessions: 'This will permanently delete this card and its {count} linked DSH session(s), including subagent sessions and logs. This cannot be undone. Continue?',
         purgeConfirm: 'Delete permanently',
         purging: 'Deleting permanently…',
         noticeUpdated: 'Task card updated.',
@@ -1084,6 +1087,7 @@ window.__ModuleLoader__.load({
         noticeDeleted: 'Task card moved to Trash.',
         noticeRestoredDeleted: 'Task card restored from Trash.',
         noticePurged: 'Task card permanently deleted.',
+        noticePurgedSessions: 'Task card and {count} linked session(s) permanently deleted.',
         cardHistory: 'History ({count})',
         historyCreated: 'Created',
         historyCompleted: 'Completed',
@@ -1594,6 +1598,9 @@ window.__ModuleLoader__.load({
           const existingViewRef = useRef({ page: 1, query: '' });
           const feedbackInputRef = useRef(null);
           const requirementInputRef = useRef(null);
+          const rootRef = useRef(null);
+          const clarifyRef = useRef(null);
+          const lastClarifyScrollRef = useRef('');
           const detailCacheRef = useRef({});
           const detailSeqRef = useRef(new Map());
           const detailRequestsRef = useRef(new Map());
@@ -1637,6 +1644,51 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             if (typeof onEntryLocation === 'function') onEntryLocation(settings.entryLocation);
           }, [onEntryLocation, settings.entryLocation]);
+
+          // 功课/澄清输出出现或进入下一轮时，自动滚到输出区，避免长表单下用户手动找。
+          const clarifyScrollKey = !clarify
+            ? ''
+            : (clarify.stage === 'questions'
+                ? `questions:${clarify.round || 0}`
+                : `review:${clarify.skipped ? 'skipped' : 'ready'}`);
+          useEffect(() => {
+            if (!clarifyScrollKey) {
+              lastClarifyScrollRef.current = '';
+              return undefined;
+            }
+            if (lastClarifyScrollRef.current === clarifyScrollKey) return undefined;
+            lastClarifyScrollRef.current = clarifyScrollKey;
+            const schedule = typeof requestAnimationFrame === 'function'
+              ? requestAnimationFrame
+              : callback => setTimeout(callback, 0);
+            const cancel = typeof cancelAnimationFrame === 'function'
+              ? cancelAnimationFrame
+              : clearTimeout;
+            const handle = schedule(() => {
+              const root = rootRef.current;
+              const target = clarifyRef.current;
+              if (!root || !target) return;
+              const reduceMotion = typeof window !== 'undefined'
+                && typeof window.matchMedia === 'function'
+                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+              const behavior = reduceMotion ? 'auto' : 'smooth';
+              if (typeof root.scrollTo === 'function'
+                && typeof root.getBoundingClientRect === 'function'
+                && typeof target.getBoundingClientRect === 'function') {
+                const rootRect = root.getBoundingClientRect();
+                const targetRect = target.getBoundingClientRect();
+                const top = root.scrollTop + targetRect.top - rootRect.top - 12;
+                root.scrollTo({ top: Math.max(0, top), behavior });
+                return;
+              }
+              if (typeof target.scrollIntoView === 'function') {
+                target.scrollIntoView({ behavior, block: 'start' });
+              }
+            });
+            return () => {
+              if (typeof cancel === 'function') cancel(handle);
+            };
+          }, [clarifyScrollKey]);
 
           const loadCards = useCallback(async () => {
             const requestId = cardRequestRef.current + 1;
@@ -2847,7 +2899,7 @@ window.__ModuleLoader__.load({
             setNotice('');
             setActionError('');
             try {
-              await apiRequest('POST', { action: 'purge', id: card.id });
+              const result = await apiRequest('POST', { action: 'purge', id: card.id });
               if (!aliveRef.current) return;
               setCards(previous => {
                 const next = previous.filter(item => item.id !== card.id);
@@ -2874,7 +2926,12 @@ window.__ModuleLoader__.load({
                 setFeedbackText('');
                 setFeedbackError('');
               }
-              setNotice(text.noticePurged);
+              const purgedSessionCount = Array.isArray(result?.sessionDeletion?.deleted)
+                ? result.sessionDeletion.deleted.length
+                : 0;
+              setNotice(purgedSessionCount > 0
+                ? fillTemplate(text.noticePurgedSessions, { count: purgedSessionCount })
+                : text.noticePurged);
               void loadCards();
             } catch (error) {
               if (aliveRef.current) setActionError(errorMessage(error));
@@ -3272,6 +3329,7 @@ window.__ModuleLoader__.load({
             const menuOpen = cardMenuId === card.id;
             const created = formatTime(card.createdAt, lang);
             const priority = PRIORITY_VALUES.includes(card.priority) ? card.priority : 'normal';
+            const linkedSessionCount = Array.isArray(card.sessions) ? card.sessions.length : 0;
             const priorityText = priority === 'high' ? text.priorityHigh : (priority === 'low' ? text.priorityLow : text.priorityNormal);
             const dueDate = typeof card.dueDate === 'string' ? card.dueDate : '';
             const overdue = dueDate.length > 0 && !completed && !archived && !deleted && dueDate < localDateKey();
@@ -3649,7 +3707,10 @@ window.__ModuleLoader__.load({
                       onClick: () => { void deleteCard(card); },
                     }, busy ? text.deleting : text.deleteConfirm)) : null,
                   confirmPurge ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
-                    h('span', { className: 'tc-delete-prompt', role: 'alert' }, text.purgeConfirmPrompt),
+                    h('span', { className: 'tc-delete-prompt', role: 'alert' },
+                      linkedSessionCount > 0
+                        ? fillTemplate(text.purgeConfirmPromptSessions, { count: linkedSessionCount })
+                        : text.purgeConfirmPrompt),
                     h('span', { className: 'tc-spacer' }),
                     h('button', {
                       type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
@@ -3725,7 +3786,7 @@ window.__ModuleLoader__.load({
                 && item.options[item.recommended]
                 && typeof item.options[item.recommended].label === 'string'
                 && item.options[item.recommended].label.trim().length > 0);
-              clarifyPanel = h('div', { className: 'tc-clarify' },
+              clarifyPanel = h('div', { className: 'tc-clarify', ref: clarifyRef },
                 h('div', { className: 'tc-clarify-head' },
                   h('span', { className: 'tc-clarify-title' }, text.clarifyHeading),
                   h('span', { className: 'tc-label' }, roundText(clarify.round))),
@@ -3836,7 +3897,7 @@ window.__ModuleLoader__.load({
                     onClick: () => { void submitClarifyAnswer(); },
                   }, clarifyBusy ? text.clarifySubmitting : text.clarifySubmit)));
             } else {
-              clarifyPanel = h('div', { className: 'tc-clarify' },
+              clarifyPanel = h('div', { className: 'tc-clarify', ref: clarifyRef },
                 h('div', { className: 'tc-clarify-head' },
                   h('span', { className: 'tc-clarify-title' }, text.clarifyReviewHeading)),
                 h('p', { className: 'tc-clarify-intro' }, text.clarifyReviewIntro),
@@ -4497,7 +4558,7 @@ window.__ModuleLoader__.load({
                     h('option', { value: 'title' }, text.sortTitle))))
             : null;
 
-          return h('div', { className: compact ? 'tc-root tc-root-rightbar' : 'tc-root' },
+          return h('div', { className: compact ? 'tc-root tc-root-rightbar' : 'tc-root', ref: rootRef },
             h('style', null, CSS),
             h('div', { className: 'tc-shell' },
               h('header', { className: 'tc-header' },

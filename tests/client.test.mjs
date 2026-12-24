@@ -129,8 +129,22 @@ function createReactRuntime() {
       type: vnode.type,
       props,
       children: [],
+      scrollTop: 0,
       focus() {
         focusedNode = node;
+      },
+      getBoundingClientRect() {
+        const top = typeof props.className === 'string' && props.className.split(/\s+/).includes('tc-clarify')
+          ? 520
+          : 0;
+        return { top, left: 0, right: 0, bottom: top, width: 0, height: 0, x: 0, y: top, toJSON() { return this; } };
+      },
+      scrollTo(options) {
+        if (typeof options === 'number') node.scrollTop = options;
+        else if (options && typeof options === 'object') node.scrollTop = Math.max(0, Number(options.top) || 0);
+      },
+      scrollIntoView() {
+        node.scrolledIntoView = true;
       },
     };
     const append = value => {
@@ -784,7 +798,62 @@ test('client trash cards expand read-only and hide write actions', async () => {
   boot.unmount();
 });
 
-test('client write success invalidates cached detail and refetches for the new revision', async () => {
+test('client permanent delete warns about linked sessions and reports how many were removed', async () => {
+  const summary = summaryCard({
+    id: 'card-purge-sessions',
+    title: '会话卡片',
+    deletedAt: 1700000002000,
+    revision: 1,
+    sessions: ['session-a', 'session-b'],
+  });
+  let purgeBody = null;
+  const boot = bootClient({
+    cards: [summary],
+    onDetail: () => ({ ok: true, card: { ...summary, requirement: '带会话的卡片', history: [] } }),
+    onAction: body => {
+      if (body.action !== 'purge') return undefined;
+      purgeBody = body;
+      return {
+        ok: true,
+        deleted: true,
+        purged: true,
+        id: summary.id,
+        sessionDeletion: { deleted: ['session-a', 'session-b'], missing: [], skipped: [] },
+      };
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  boot.click(findAll(tree, node => node.props?.['data-filter'] === 'trash')[0]);
+  await boot.settle();
+  tree = boot.tree();
+  const menuButton = findAll(tree, node => node.type === 'button'
+    && String(node.props['aria-label'] || '').startsWith('更多操作'))[0];
+  assert.ok(menuButton);
+  boot.click(menuButton);
+  await boot.settle();
+  tree = boot.tree();
+  const purgeItem = findAll(tree, node => node.type === 'button'
+    && String(node.props['aria-label'] || '').startsWith('永久删除'))[0];
+  assert.ok(purgeItem);
+  boot.click(purgeItem);
+  await boot.settle();
+  tree = boot.tree();
+  const prompt = findAll(tree, node => hasClass(node, 'tc-delete-prompt'))[0];
+  assert.ok(prompt);
+  assert.equal(textOf(prompt).includes('2 个 DSH 会话'), true);
+  const confirm = findAll(tree, node => node.type === 'button'
+    && String(node.props['aria-label'] || '').startsWith('确认永久删除'))[0];
+  assert.ok(confirm);
+  boot.click(confirm);
+  await boot.settle();
+  assert.ok(purgeBody);
+  assert.equal(purgeBody.id, summary.id);
+  assert.equal(textOf(boot.tree()).includes('2 个关联会话'), true);
+  boot.unmount();
+});
+
+test('client write success invalidates cached detail and refetches for the new revision', async t => {
   const summary = summaryCard({ id: 'card-write', title: '原题', revision: 1, requirement: '原始需求' });
   let detailCalls = 0;
   let updatePayload = null;
@@ -1416,6 +1485,50 @@ test('client settings lists host search providers and saves selected provider', 
   await boot.settle();
   assert.ok(saved);
   assert.equal(saved.settings.researchSearchProvider, 'ddg');
+  boot.unmount();
+});
+
+test('client auto-scrolls the panel to clarify output after research and on review', async () => {
+  let clarifyCalls = 0;
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      if (body.action !== 'clarify') return undefined;
+      clarifyCalls += 1;
+      if (clarifyCalls === 1) {
+        return {
+          ok: true,
+          status: 'needs_clarification',
+          round: 1,
+          questions: ['目标平台？'],
+          questionItems: [{ id: 'q1', question: '目标平台？' }],
+          research: { status: 'ok', at: 1, sources: [], dossier: { deliverable: '机器学习实战功课单' } },
+        };
+      }
+      return { ok: true, status: 'clear', refinedRequirement: '做一个机器学习实战项目', summary: '清晰' };
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  boot.change(findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0], '搜索机器学习');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle();
+  tree = boot.tree();
+  let root = findAll(tree, node => hasClass(node, 'tc-root'))[0];
+  assert.ok(findAll(tree, node => hasClass(node, 'tc-clarify')).length === 1);
+  assert.ok(root.scrollTop > 0, 'questions panel should scroll into view');
+
+  const freeAnswer = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-clarify-free-0')[0];
+  assert.ok(freeAnswer);
+  boot.change(freeAnswer, '网页');
+  tree = boot.tree();
+  const submitAnswer = findAll(tree, node => node.type === 'button' && textOf(node).includes('提交回答，继续澄清'))[0];
+  boot.click(submitAnswer);
+  await boot.settle();
+  tree = boot.tree();
+  root = findAll(tree, node => hasClass(node, 'tc-root'))[0];
+  assert.equal(textOf(tree).includes('确认需求边界'), true);
+  assert.ok(root.scrollTop > 0, 'review panel should scroll into view');
   boot.unmount();
 });
 

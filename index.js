@@ -27,6 +27,7 @@ import {
 } from './lib/settings.js';
 import { listModelCatalog, checkModelSelection, selectedModelRoute, createModelCatalogCache } from './lib/model-catalog.js';
 import { listWebSearchProviders, createResearchWeb } from './lib/web-providers.js';
+import { deleteDshSessions } from './lib/session-delete.js';
 
 export const name = 'dsh-makeit';
 export const inject = ['tools', 'webServer'];
@@ -735,6 +736,7 @@ export function apply(ctx, config = {}) {
     startSession: request => startSession(ctx, request),
     stopSession: sessionId => stopSession(ctx, sessionId),
     discardSession: sessionId => discardSession(ctx, sessionId),
+    deleteSessions: ({ sessionIds, protectedSessionIds }) => deleteDshSessions(ctx, sessionIds, { protectedSessionIds }),
     generateReworkBrief: async ({ card, feedback }) => {
       const active = currentSettings();
       const sessionQuery = getOptionalService(ctx, 'sessionQuery');

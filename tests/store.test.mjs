@@ -431,6 +431,70 @@ test('create stores optional priority and due date and validates them', async t 
   await assert.rejects(() => store.create({ requirement: 'x', dueDate: 20261231 }), /截止日期格式无效/);
 });
 
+test('operations.purge deletes linked sessions, protects shared sessions, and keeps the card when deletion fails', async t => {
+  const { store } = await makeStore(t);
+  const calls = [];
+  const ops = new TaskCardOperations({
+    store,
+    deleteSessions: async args => {
+      calls.push(args);
+      return { deleted: args.sessionIds, missing: [], skipped: [], removedDirs: 2, removedCaches: 2, removedPaths: 4 };
+    },
+  });
+  const card = await store.create({ title: '会话卡', requirement: '任务需求' });
+  await store.attachSession(card.id, { sessionId: 'session-a', prompt: '提示词 A' });
+  await store.attachSession(card.id, { sessionId: 'session-b', prompt: '提示词 B' });
+  await store.delete(card.id);
+  const result = await ops.purge({ id: card.id });
+  assert.equal(result.purged, true);
+  assert.deepEqual(result.sessionDeletion.deleted, ['session-a', 'session-b']);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].card.id, card.id);
+  assert.deepEqual(calls[0].sessionIds, ['session-a', 'session-b']);
+  assert.match(result.message, /2 个关联会话/);
+  assert.equal(await store.getAny(card.id), null);
+
+  const busyCard = await store.create({ title: '占用卡', requirement: '占用需求' });
+  await store.attachSession(busyCard.id, { sessionId: 'session-busy', prompt: '提示词' });
+  await store.delete(busyCard.id);
+  const failing = new TaskCardOperations({
+    store,
+    deleteSessions: async () => { throw new Error('会话仍在运行'); },
+  });
+  await assert.rejects(() => failing.purge({ id: busyCard.id }), /会话仍在运行/);
+  const kept = await store.getAny(busyCard.id);
+  assert.ok(kept);
+  assert.equal(typeof kept.deletedAt, 'number');
+
+  const sharedA = await store.create({ title: '共享 A', requirement: '共享需求 A' });
+  await store.attachSession(sharedA.id, { sessionId: 'session-shared', prompt: '提示词' });
+  await store.delete(sharedA.id);
+  const sharedB = await store.create({ title: '共享 B', requirement: '共享需求 B' });
+  await store.attachSession(sharedB.id, { sessionId: 'session-shared', prompt: '提示词' });
+  const sharedCalls = [];
+  const sharedOps = new TaskCardOperations({
+    store,
+    deleteSessions: async args => {
+      sharedCalls.push(args);
+      return { deleted: args.sessionIds, missing: [], skipped: [], removedPaths: 0 };
+    },
+  });
+  const sharedResult = await sharedOps.purge({ id: sharedA.id });
+  assert.equal(sharedCalls.length, 0);
+  assert.deepEqual(sharedResult.sessionDeletion.skippedShared, ['session-shared']);
+  assert.equal(await store.getAny(sharedA.id), null);
+
+  const activeCard = await store.create({ title: '活跃卡', requirement: '活跃需求' });
+  await store.attachSession(activeCard.id, { sessionId: 'session-active', prompt: '提示词' });
+  let activeDeleted = false;
+  const activeOps = new TaskCardOperations({
+    store,
+    deleteSessions: async () => { activeDeleted = true; return { deleted: [], missing: [], skipped: [], removedPaths: 0 }; },
+  });
+  await assert.rejects(() => activeOps.purge({ id: activeCard.id }), /只能永久删除回收站/);
+  assert.equal(activeDeleted, false);
+});
+
 test('update edits card fields, validates input, and keeps completed requirements immutable', async t => {
   const { store } = await makeStore(t);
   const card = await store.create({ title: '旧标题', requirement: '旧需求' });
