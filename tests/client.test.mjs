@@ -286,6 +286,7 @@ function summaryCard(overrides = {}) {
     parentSessionId: '',
     sessions: [],
     completionSummary: '',
+    completionSource: '',
     lastFeedback: '',
     createdAt: 1700000000000,
     updatedAt: 1700000001000,
@@ -1331,6 +1332,76 @@ test('clarify questions and review stages render the research brief exactly once
   assert.equal(textOf(tree).includes('确认需求边界'), true);
   assert.equal(findAll(tree, node => hasClass(node, 'tc-research')).length, 1);
   assert.equal(textOf(tree).includes('唯一功课单内容'), true);
+  boot.unmount();
+});
+
+test('client completed summary label uses list completionSource before detail arrives', async () => {
+  const summary = summaryCard({
+    id: 'card-auto-summary',
+    completed: true,
+    machineVerified: true,
+    humanApproved: true,
+    completionSummary: '自动完成说明',
+    completionSource: 'auto_judge',
+  });
+  const boot = bootClient({
+    cards: [summary],
+    onDetail: () => new Promise(() => {}),
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  const toggle = findAll(tree, node => node.type === 'button' && textOf(node).includes('展开详情'))[0];
+  assert.ok(toggle);
+  boot.click(toggle);
+  tree = boot.tree();
+  const text = textOf(tree);
+  assert.equal(text.includes('自动感知 · 完成说明'), true);
+  assert.equal(text.includes('Agent 完成说明'), false);
+  boot.unmount();
+});
+
+test('client settings lists host search providers and saves selected provider', async () => {
+  const providers = [
+    { id: 'ddg', title: 'DuckDuckGo', description: 'free search' },
+    { id: 'anysearch', title: 'AnySearch', description: '' },
+  ];
+  let saved = null;
+  const boot = bootClient({
+    cards: [],
+    onSettings: () => ({
+      ok: true,
+      settings: { researchSearchProvider: '' },
+      defaults: {},
+      modelCatalog: { providers: [], errors: [], defaultRoute: null },
+      searchProviders: providers,
+      writable: true,
+    }),
+    onAction: body => {
+      if (body.action !== 'saveSettings') return undefined;
+      saved = body;
+      return {
+        ok: true,
+        settings: body.settings,
+        defaults: {},
+        modelCatalog: { providers: [], errors: [], defaultRoute: null },
+        searchProviders: providers,
+        writable: true,
+      };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0]);
+  let tree = boot.tree();
+  const providerSelect = findAll(tree, node => node.type === 'select' && node.props.id === 'tc-setting-researchSearchProvider')[0];
+  assert.ok(providerSelect);
+  const option = findAll(providerSelect, node => node.type === 'option' && node.props.value === 'ddg')[0];
+  assert.ok(option);
+  boot.change(providerSelect, 'ddg');
+  tree = boot.tree();
+  boot.submit(findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-settings-form'))[0]);
+  await boot.settle();
+  assert.ok(saved);
+  assert.equal(saved.settings.researchSearchProvider, 'ddg');
   boot.unmount();
 });
 

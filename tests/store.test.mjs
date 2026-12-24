@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { TaskCardStore, buildInitialPrompt, buildRevisionPrompt, defaultDataFile, legacyDataFile } from '../lib/store.js';
@@ -1191,6 +1191,7 @@ test('archived cards reject operations complete, reject and revise', async t => 
   await assert.rejects(() => ops.complete({ id: created.card.id, summary: '验收' }), /已归档的任务卡片不能验收；请先恢复归档/);
   await assert.rejects(() => ops.reject({ id: created.card.id, feedback: '不通过' }), /已归档的任务卡片不能记录未通过；请先恢复归档/);
   await assert.rejects(() => ops.revise({ id: created.card.id, feedback: '返工' }), /已归档的任务卡片不能记录未通过；请先恢复归档/);
+  await assert.rejects(() => ops.start(created.card.id), /已归档的任务卡片不能开始或返工；请先恢复归档/);
   const after = await store.get(created.card.id);
   assert.equal(after.rejectedCount, 0);
   assert.deepEqual(after.sessions, []);
@@ -1295,6 +1296,31 @@ test('legacy default data file is copied to the makeit default path on first rea
     const newBytes = await readFile(defaultDataFile(), 'utf8');
     assert.equal(newBytes, oldBytes);
     assert.equal(await readFile(legacy, 'utf8'), oldBytes, 'legacy file remains as backup');
+  } finally {
+    restore();
+  }
+});
+
+test('concurrent first reads migrate legacy data atomically', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-home-race-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const restore = useTempDshHome(t, dir);
+  try {
+    const legacy = legacyDataFile();
+    const oldStore = new TaskCardStore({
+      file: legacy,
+      now: () => 1_700_000_000_000,
+      idFactory: () => 'tc-legacy-race',
+    });
+    await oldStore.create({ title: '并发迁移', requirement: '多实例同时首次读取也要得到完整数据' });
+    const stores = Array.from({ length: 6 }, () => new TaskCardStore({ file: defaultDataFile() }));
+    const results = await Promise.all(stores.map(store => store.list()));
+    for (const cards of results) {
+      assert.equal(cards.length, 1);
+      assert.equal(cards[0].id, 'tc-legacy-race');
+    }
+    const files = await readdir(join(dir, 'makeit')).catch(() => []);
+    assert.deepEqual(files.filter(name => name.includes('.tmp')), []);
   } finally {
     restore();
   }

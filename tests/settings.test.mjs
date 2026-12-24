@@ -198,6 +198,10 @@ test('launch defaults are configurable and validated', () => {
   assert.equal(SETTING_DEFAULTS.defaultWorkspaceId, 'auto');
   assert.equal(SETTING_DEFAULTS.defaultAgentPreset, '');
   assert.equal(SETTING_DEFAULTS.defaultPermissionPreset, '');
+  assert.equal(SETTING_DEFAULTS.researchSearchProvider, '');
+  assert.equal(validateSettingsPatch({ researchSearchProvider: ' ddg ' }, SETTING_DEFAULTS).researchSearchProvider, 'ddg');
+  assert.throws(() => validateSettingsPatch({ researchSearchProvider: 1 }, SETTING_DEFAULTS), /联网搜索提供方必须是字符串/);
+  assert.throws(() => validateSettingsPatch({ researchSearchProvider: 'x'.repeat(201) }, SETTING_DEFAULTS), /不能超过 200 个字符/);
   const next = validateSettingsPatch({
     defaultWorkspaceId: 'ws-1', defaultAgentPreset: 'standard', defaultPermissionPreset: 'read-only',
   }, SETTING_DEFAULTS);

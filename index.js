@@ -5,6 +5,7 @@
  * - 提供 /makeit/api 给卡片 UI：现有会话列表/纳入感知、需求澄清、新建/返工；
  * - 「不满意 / 检查不通过」时取消勾选、按原始需求反馈生成新提示词，创建新会话并发送。
  */
+import { createHash } from 'node:crypto';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import z from '@deepseek-ai/schemastery';
 import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText } from './lib/store.js';
@@ -26,6 +27,7 @@ import {
   resolveDataFilePath,
 } from './lib/settings.js';
 import { listModelCatalog, checkModelSelection, selectedModelRoute, createModelCatalogCache } from './lib/model-catalog.js';
+import { listWebSearchProviders, createResearchWeb } from './lib/web-providers.js';
 
 export const name = 'dsh-makeit';
 export const inject = ['tools', 'webServer'];
@@ -79,6 +81,7 @@ export const Config = z.object({
     .max(SETTING_RULES.researchMaxSources.max)
     .default(SETTING_DEFAULTS.researchMaxSources)
     .volatile(),
+  researchSearchProvider: z.string().default(SETTING_DEFAULTS.researchSearchProvider).volatile(),
   entryLocation: z.union(ENTRY_LOCATIONS).default(SETTING_DEFAULTS.entryLocation).volatile(),
   defaultAgentPreset: z.string().default(SETTING_DEFAULTS.defaultAgentPreset).volatile(),
   defaultPermissionPreset: z.string().default(SETTING_DEFAULTS.defaultPermissionPreset).volatile(),
@@ -744,12 +747,27 @@ export function apply(ctx, config = {}) {
   });
   const clarifyGenerate = args => clarifyModel.generate(args);
   const judgeGenerate = args => judgeModel.generate(args);
-  const resolveResearch = async input => {
-    if (input && input.research !== undefined && input.research !== null) {
-      const provided = normalizeResearch(input.research);
-      if (provided) return provided;
+  const researchCache = new Map();
+  const researchCacheKey = ({ requirement, title, provider, maxQueries, maxSources }) => createHash('sha256')
+    .update(JSON.stringify([provider, maxQueries, maxSources, title, requirement]))
+    .digest('hex');
+  const trimResearchCache = () => {
+    const now = Date.now();
+    for (const [key, entry] of researchCache) {
+      if (!entry || entry.expiresAt <= now) researchCache.delete(key);
     }
+    while (researchCache.size >= 64) {
+      const first = researchCache.keys().next().value;
+      if (first === undefined) break;
+      researchCache.delete(first);
+    }
+  };
+  const resolveResearch = async (input, { cacheOnly = false } = {}) => {
     const active = currentSettings();
+    const limits = {
+      maxQueries: active.researchMaxQueries,
+      maxSources: active.researchMaxSources,
+    };
     if (!active.researchEnabled) {
       return normalizeResearch({
         status: 'skipped',
@@ -760,28 +778,43 @@ export function apply(ctx, config = {}) {
         },
         reason: '建卡前自动联网做功课已在设置中关闭',
         at: Date.now(),
-      });
+      }, limits);
     }
     const requirement = cleanText(input?.requirement, {
       field: '需求描述',
       max: MAX_REQUIREMENT_CHARS,
       required: true,
     });
+    const title = typeof input?.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_CHARS) : '';
+    const provider = typeof active.researchSearchProvider === 'string' ? active.researchSearchProvider.trim() : '';
+    const key = researchCacheKey({ requirement, title, provider, ...limits });
+    const cached = researchCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return normalizeResearch(cached.value, limits) ?? cached.value;
+    }
+    if (cached) researchCache.delete(key);
+    if (cacheOnly) return undefined;
     const runtimeRoute = resolveDefaultRoute(ctx);
     const llmProvider = active.modelProvider || runtimeRoute?.provider;
     const result = await researchRequirement({
       requirement,
-      title: typeof input?.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_CHARS) : '',
-      web: getOptionalService(ctx, 'web'),
+      title,
+      web: createResearchWeb(ctx, provider),
       generate: clarifyGenerate,
       timeoutMs: active.modelTimeoutMs,
-      maxQueries: active.researchMaxQueries,
-      maxSources: active.researchMaxSources,
+      maxQueries: limits.maxQueries,
+      maxSources: limits.maxSources,
       llmProvider,
       sessionId: typeof input?.sessionId === 'string' && input.sessionId ? input.sessionId : undefined,
       now: Date.now,
     });
-    return normalizeResearch(result) ?? result;
+    const normalized = normalizeResearch(result, limits) ?? result;
+    trimResearchCache();
+    researchCache.set(key, {
+      value: normalized,
+      expiresAt: Date.now() + (normalized.status === 'error' ? 60_000 : 10 * 60_000),
+    });
+    return normalized;
   };
   const clarifier = async input => {
     const active = currentSettings();
@@ -908,6 +941,7 @@ export function apply(ctx, config = {}) {
         defaults: { ...SETTING_DEFAULTS },
         writable,
         modelCatalog: cached || emptyModelCatalog(),
+        searchProviders: listWebSearchProviders(ctx).providers,
         ...(!cached ? { modelCatalogPending: true } : {}),
         ...(writable ? {} : { reason: '当前 DSH 环境缺少配置编辑器或插件条目，无法在面板内保存设置。' }),
       };
@@ -933,6 +967,13 @@ export function apply(ctx, config = {}) {
         const selection = await checkModelSelection(getLlm(), candidate[providerKey], candidate[modelKey]);
         if (!selection.ok) throw new Error(`${label}：${selection.error}`);
       }
+      if ((candidate.researchSearchProvider || '') !== (current.researchSearchProvider || '') && candidate.researchSearchProvider) {
+        const catalog = listWebSearchProviders(ctx);
+        if (catalog.error) throw new Error(`无法读取联网搜索提供方目录：${catalog.error}`);
+        if (!catalog.providers.some(provider => provider.id === candidate.researchSearchProvider)) {
+          throw new Error(`联网搜索提供方不存在或未注册：${candidate.researchSearchProvider}`);
+        }
+      }
       await validateLaunchDefaults(ctx, candidate);
       await editor.edit(entry, raw => {
         const base = raw && typeof raw === 'object' ? raw : {};
@@ -946,6 +987,7 @@ export function apply(ctx, config = {}) {
         defaults: { ...SETTING_DEFAULTS },
         writable: true,
         modelCatalogPending: true,
+        searchProviders: listWebSearchProviders(ctx).providers,
       };
     },
   };
@@ -955,6 +997,7 @@ export function apply(ctx, config = {}) {
     perceptor,
     settings: settingsService,
     launchOptions: ({ sessionId }) => launchOptionsFor(ctx, currentSettings(), sessionId),
+    researchResolver: input => resolveResearch(input, { cacheOnly: true }),
   });
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/makeit/api', handler }), 'dsh-makeit: HTTP API');
   ctx.effect(() => ctx.tools.register(createTaskCardsTool(operations)), 'dsh-makeit: makeit tool');

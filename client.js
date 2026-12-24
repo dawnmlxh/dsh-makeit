@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
       researchEnabled: true,
       researchMaxQueries: 3,
       researchMaxSources: 5,
+      researchSearchProvider: '',
       entryLocation: 'both',
       defaultAgentPreset: '',
       defaultPermissionPreset: '',
@@ -131,6 +132,7 @@ window.__ModuleLoader__.load({
         parentSessionId: typeof card.parentSessionId === 'string' ? card.parentSessionId : '',
         sessions: Array.isArray(card.sessions) ? card.sessions : [],
         completionSummary: typeof card.completionSummary === 'string' ? card.completionSummary : '',
+        completionSource: typeof card.completionSource === 'string' ? card.completionSource : '',
         lastFeedback: typeof card.lastFeedback === 'string' ? card.lastFeedback : '',
         createdAt: card.createdAt,
         updatedAt: card.updatedAt,
@@ -178,6 +180,7 @@ window.__ModuleLoader__.load({
         }
       }
       if (ENTRY_LOCATION_VALUES.includes(source.entryLocation)) result.entryLocation = source.entryLocation;
+      if (typeof source.researchSearchProvider === 'string') result.researchSearchProvider = source.researchSearchProvider.trim();
       if (typeof source.defaultAgentPreset === 'string') result.defaultAgentPreset = source.defaultAgentPreset.trim();
       if (typeof source.defaultPermissionPreset === 'string') result.defaultPermissionPreset = source.defaultPermissionPreset.trim();
       if (typeof source.defaultWorkspaceId === 'string' && source.defaultWorkspaceId.trim()) {
@@ -200,6 +203,7 @@ window.__ModuleLoader__.load({
         judgeModelProvider: value.judgeModelProvider,
         judgeModelName: value.judgeModelName,
         entryLocation: value.entryLocation,
+        researchSearchProvider: value.researchSearchProvider,
         defaultAgentPreset: value.defaultAgentPreset,
         defaultPermissionPreset: value.defaultPermissionPreset,
         defaultWorkspaceId: value.defaultWorkspaceId,
@@ -221,6 +225,7 @@ window.__ModuleLoader__.load({
         judgeModelProvider: typeof form.judgeModelProvider === 'string' ? form.judgeModelProvider.trim() : '',
         judgeModelName: typeof form.judgeModelName === 'string' ? form.judgeModelName.trim() : '',
         entryLocation: ENTRY_LOCATION_VALUES.includes(form.entryLocation) ? form.entryLocation : 'both',
+        researchSearchProvider: typeof form.researchSearchProvider === 'string' ? form.researchSearchProvider.trim() : '',
         defaultAgentPreset: typeof form.defaultAgentPreset === 'string' ? form.defaultAgentPreset.trim() : '',
         defaultPermissionPreset: typeof form.defaultPermissionPreset === 'string' ? form.defaultPermissionPreset.trim() : '',
         defaultWorkspaceId: typeof form.defaultWorkspaceId === 'string' && form.defaultWorkspaceId.trim()
@@ -257,6 +262,22 @@ window.__ModuleLoader__.load({
         ? { provider: route.provider, model: route.model }
         : null;
       return { providers, errors, defaultRoute };
+    }
+
+    /** 清洗宿主 web 搜索提供方目录，保留下拉渲染需要的 id/title/description。 */
+    function normalizeSearchProviders(value) {
+      const seen = new Set();
+      const result = [];
+      for (const item of Array.isArray(value) ? value : []) {
+        if (!item || typeof item.id !== 'string' || !item.id.trim() || seen.has(item.id)) continue;
+        seen.add(item.id);
+        result.push({
+          id: item.id,
+          title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : item.id,
+          description: typeof item.description === 'string' ? item.description : '',
+        });
+      }
+      return result;
     }
 
     /** 模型选择的 option value 用 JSON 数组编码，避免 provider/model 含分隔符时冲突。 */
@@ -526,6 +547,10 @@ window.__ModuleLoader__.load({
         settingResearchEnabledHint: '先用检索整理通常做法、成品面与验收点；搜索或模型失败只降级提示，不阻塞创建',
         settingResearchMaxQueries: '最多检索式数量',
         settingResearchMaxSources: '最多来源数量',
+        settingResearchProvider: '联网功课搜索提供方',
+        settingResearchProviderDefault: '跟随 DSH 宿主设置',
+        settingResearchProviderUnknown: '{id}（当前未注册）',
+        settingResearchProviderHint: '默认跟随 DSH 当前 web 搜索提供方；也可以选择宿主已注册的搜索提供方（包括其他搜索插件注册的引擎）。',
         cardDetailsShow: '展开详情',
         cardDetailsHide: '收起详情',
         moreActions: '更多操作',
@@ -609,7 +634,7 @@ window.__ModuleLoader__.load({
         settingModelCatalogError: '部分提供方的模型目录读取失败：',
         settingModelNoOptions: '当前没有可选的模型目录；仍可跟随 DSH 默认模型。',
         settingEntryLocation: '做出来入口显示位置',
-        settingEntryLocationHint: '选择入口出现在侧边栏、DSH 设置页，或两边同时显示；保存后立即迁移并持久化。',
+        settingEntryLocationHint: '选择入口出现在侧边栏、DSH 设置页，或两边同时显示；原生右侧栏的「做出来」小卡片始终可用，不受此项影响。保存后立即迁移并持久化。',
         settingEntryBoth: '侧边栏与设置页（both）',
         settingEntrySidebar: '仅侧边栏（sidebar）',
         settingEntrySettings: '仅设置页（settings）',
@@ -868,6 +893,10 @@ window.__ModuleLoader__.load({
         settingResearchEnabledHint: 'Collect common approach, deliverable and acceptance points first; failures degrade with a notice and never block creation',
         settingResearchMaxQueries: 'Maximum search queries',
         settingResearchMaxSources: 'Maximum sources',
+        settingResearchProvider: 'Research search provider',
+        settingResearchProviderDefault: 'Follow DSH host setting',
+        settingResearchProviderUnknown: '{id} (not registered now)',
+        settingResearchProviderHint: 'By default this follows the DSH web search provider; you can also pick any search provider registered on the host, including engines registered by other search plugins.',
         cardDetailsShow: 'Show details',
         cardDetailsHide: 'Hide details',
         moreActions: 'More actions',
@@ -951,7 +980,7 @@ window.__ModuleLoader__.load({
         settingModelCatalogError: 'Some provider catalogs failed to load: ',
         settingModelNoOptions: 'No selectable model catalog is available right now; you can still follow the DSH default model.',
         settingEntryLocation: 'MakeIt entry location',
-        settingEntryLocationHint: 'Show the entry in the sidebar, the DSH Settings page, or both. The change applies immediately and persists.',
+        settingEntryLocationHint: 'Show the entry in the sidebar, the DSH Settings page, or both. The MakeIt card in the native right sidebar is always available regardless of this setting. The change applies immediately and persists.',
         settingEntryBoth: 'Sidebar and Settings page (both)',
         settingEntrySidebar: 'Sidebar only (sidebar)',
         settingEntrySettings: 'Settings page only (settings)',
@@ -1536,6 +1565,7 @@ window.__ModuleLoader__.load({
           const [settingsForm, setSettingsForm] = useState(() => settingsToForm(DEFAULT_SETTINGS));
           const [modelCatalog, setModelCatalog] = useState(EMPTY_MODEL_CATALOG);
           const [modelCatalogReady, setModelCatalogReady] = useState(false);
+          const [webSearchProviders, setWebSearchProviders] = useState([]);
           const [launchCatalog, setLaunchCatalog] = useState(EMPTY_LAUNCH_OPTIONS);
           const [launchLoading, setLaunchLoading] = useState(true);
           const [launchError, setLaunchError] = useState('');
@@ -1681,6 +1711,7 @@ window.__ModuleLoader__.load({
                   void loadModelCatalog({ refresh });
                 }
               }
+              if (Array.isArray(data.searchProviders)) setWebSearchProviders(normalizeSearchProviders(data.searchProviders));
               setSettingsLoaded(true);
               const writable = data.writable === true;
               setSettingsWritable(writable);
@@ -2131,6 +2162,7 @@ window.__ModuleLoader__.load({
                 setModelCatalogReady(true);
               }
               setSettingsLoaded(true);
+              if (Array.isArray(data.searchProviders)) setWebSearchProviders(normalizeSearchProviders(data.searchProviders));
               setSettingsWritable(data.writable === true);
               setSettingsUnavailable('');
               setSettingsForm(settingsToForm(next));
@@ -4113,6 +4145,18 @@ window.__ModuleLoader__.load({
             settingWorkspaceOptions.push(h('option', { key: `missing-${settingsForm.defaultWorkspaceId}`, value: settingsForm.defaultWorkspaceId },
               withCurrent(fillTemplate(text.launchWorkspaceUnknown, { id: settingsForm.defaultWorkspaceId }), text.launchPresetUnavailable)));
           }
+          const settingResearchProviderOptions = [
+            h('option', { key: 'default', value: '' }, text.settingResearchProviderDefault),
+            ...webSearchProviders.map(provider => h('option', { key: provider.id, value: provider.id },
+              provider.title && provider.title !== provider.id ? `${provider.title} (${provider.id})` : provider.id)),
+          ];
+          if (settingsForm.researchSearchProvider
+            && !webSearchProviders.some(provider => provider.id === settingsForm.researchSearchProvider)) {
+            settingResearchProviderOptions.push(h('option', {
+              key: `missing-${settingsForm.researchSearchProvider}`,
+              value: settingsForm.researchSearchProvider,
+            }, fillTemplate(text.settingResearchProviderUnknown, { id: settingsForm.researchSearchProvider })));
+          }
 
           let settingsPanel = null;
           if (settingsOpen) {
@@ -4179,6 +4223,7 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'tc-settings-grid' },
                     numberSettingField('researchMaxQueries', text.settingResearchMaxQueries, 1, 5),
                     numberSettingField('researchMaxSources', text.settingResearchMaxSources, 1, 10)),
+                  selectSettingField('researchSearchProvider', text.settingResearchProvider, settingResearchProviderOptions, text.settingResearchProviderHint),
                   toggleSettingField('autoJudgeEnabled', text.settingAutoJudge, text.settingAutoJudgeHint),
                   h('div', { className: 'tc-settings-grid' },
                     numberSettingField('existingPageSize', text.settingPageSize, 1, 50),

@@ -114,6 +114,7 @@ test('list projection hides heavy fields and detail returns full cards including
   assert.equal(item.autoCheck.summary, '自动摘要');
   assert.equal(item.autoCheck.model, 'judge/model-a');
   assert.equal(typeof item.autoCheck.at, 'number');
+  assert.equal(item.completionSource, 'agent_tool');
   for (const key of ['lastPrompt', 'history']) assert.equal(Object.hasOwn(item, key), false, key);
   for (const key of ['queries', 'sources', 'dossier']) assert.equal(Object.hasOwn(item.research, key), false, key);
   for (const key of ['issues', 'acceptance', 'scope']) assert.equal(Object.hasOwn(item.reworkBrief, key), false, key);
@@ -227,39 +228,57 @@ test('POST create validates same-origin and JSON content type', async t => {
   assert.equal(unknown.json.error, '未知操作');
 });
 
-test('POST create persists only whitelisted research fields', async t => {
-  const { ops, handler } = await setup(t, async () => ({ sessionId: 'unused' }));
+test('POST create persists only server-resolved research fields and ignores client research', async t => {
+  const { ops } = await setup(t, async () => ({ sessionId: 'unused' }));
+  let resolverInput = null;
+  const trustedResearch = {
+    status: 'ok',
+    queries: ['q1', 'q2'],
+    sources: [{ url: 'https://example.com/a', title: 'A', snippet: 'S', unknown: 'drop' }],
+    dossier: {
+      deliverable: '可打开的搜索页',
+      howToRun: '打开本地地址',
+      acceptance: ['能搜索'],
+      referenceDesigns: [{ what: '参考', sourceUrl: 'https://example.com/a' }],
+      unknown: 'drop',
+    },
+    at: 456,
+    unknownField: 'drop',
+  };
+  const handler = createTaskCardsHandler(ops, {
+    researchResolver: async input => {
+      resolverInput = input;
+      return trustedResearch;
+    },
+  });
   const created = await request(handler, {
     method: 'POST',
     body: {
       action: 'create',
       title: '带功课的任务',
       requirement: '做一个搜索页',
+      sessionId: 'sess-create',
       research: {
         status: 'ok',
-        queries: ['q1', 'q2'],
-        sources: [{ url: 'https://example.com/a', title: 'A', snippet: 'S', unknown: 'drop' }],
-        dossier: {
-          deliverable: '可打开的搜索页',
-          howToRun: '打开本地地址',
-          acceptance: ['能搜索'],
-          referenceDesigns: [{ what: '参考', sourceUrl: 'https://example.com/a' }],
-          unknown: 'drop',
-        },
-        at: 123,
-        unknownField: 'drop',
+        queries: ['forged'],
+        sources: [{ url: 'https://evil.example/x', title: '伪造', snippet: '伪造' }],
+        dossier: { deliverable: '伪造的功课' },
+        at: 999,
       },
     },
   });
   assert.equal(created.status, 200);
+  assert.deepEqual(resolverInput, { requirement: '做一个搜索页', title: '带功课的任务', sessionId: 'sess-create' });
   const card = (await ops.requireCard(created.json.card.id));
   assert.equal(card.research.status, 'ok');
+  assert.deepEqual(card.research.queries, ['q1', 'q2']);
   assert.equal(card.research.sources[0].url, 'https://example.com/a');
   assert.equal(card.research.sources[0].unknown, undefined);
   assert.equal(card.research.unknownField, undefined);
   assert.equal(card.research.dossier.deliverable, '可打开的搜索页');
   assert.deepEqual(card.research.dossier.referenceDesigns, [{ what: '参考', sourceUrl: 'https://example.com/a' }]);
   assert.equal(created.json.card.research.status, 'ok');
+  assert.equal(JSON.stringify(card.research).includes('evil.example'), false);
 });
 
 test('POST create with start sends prompt via starter; revise unchecks and starts a session', async t => {
