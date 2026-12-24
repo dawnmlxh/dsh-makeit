@@ -495,7 +495,6 @@ window.__ModuleLoader__.load({
         emptyStep2: '2. AI 会先查资料、问清边界，等你确认后再动手做。',
         emptyStep3: '3. 做出来你看成品：行就完成，不满意就写反馈让它一次改完。',
         exampleIdeas: ['做一个能拖入 Excel 自动汇总的报销表网页', '给我做一个个人作品主页，能直接打开看', '把这 50 个文件按日期重命名并整理好，告诉我怎么用'],
-        exampleIdeasLabel: '试试这些例子',
         noticeCreatedStarted: '已创建任务卡片并开启新会话。',
         noticeCreatedNoStart: '已创建任务卡片。之后可以点击「开始任务（新会话）」。',
         noticeStarted: '已开启新会话并发送任务提示词。',
@@ -870,7 +869,6 @@ window.__ModuleLoader__.load({
         emptyStep2: '2. The AI researches it and asks about the boundaries; it starts only after you confirm.',
         emptyStep3: '3. Look at the result: accept it, or write feedback and it fixes everything in one pass.',
         exampleIdeas: ['Build a web page that sums up an expense sheet when I drag an Excel file onto it', 'Make me a personal portfolio page I can just open and show', 'Rename and sort these 50 files by date, then tell me how to use them'],
-        exampleIdeasLabel: 'Try one of these',
         noticeCreatedStarted: 'Task card created and a new session started.',
         noticeCreatedNoStart: 'Task card created. Use “Start task (new session)” when you are ready.',
         noticeStarted: 'New session started with the task prompt.',
@@ -1331,7 +1329,6 @@ window.__ModuleLoader__.load({
       ".tc-empty-steps{display:flex;flex-direction:column;gap:4px;margin:4px 0 0;padding:0;list-style:none;color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
       ".tc-empty-actions{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:8px;margin-top:4px;}",
       ".tc-examples{display:flex;flex-direction:column;gap:8px;min-width:0;margin-top:4px;}",
-      ".tc-examples-label{color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.5;}",
       ".tc-examples-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;min-width:0;}",
       ".tc-example{align-self:auto;max-width:100%;min-height:32px;padding:4px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
       ".tc-example:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);}",
@@ -3368,7 +3365,6 @@ window.__ModuleLoader__.load({
             const ideas = Array.isArray(text.exampleIdeas) ? text.exampleIdeas.filter(item => typeof item === 'string' && item) : [];
             if (ideas.length === 0) return null;
             return h('div', { className: 'tc-examples' },
-              h('span', { className: 'tc-examples-label' }, text.exampleIdeasLabel),
               h('div', { className: 'tc-examples-list' },
                 ideas.map((idea, index) => h('button', {
                   key: index,

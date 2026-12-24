@@ -1897,7 +1897,6 @@ test('zh and en dictionaries both provide three example starters', () => {
     assert.equal(Array.isArray(ideas), true, `${lang}.exampleIdeas is an array`);
     assert.equal(ideas.length, 3, `${lang} has three example starters`);
     for (const idea of ideas) assert.equal(typeof idea, 'string');
-    assert.equal(typeof dicts[lang].exampleIdeasLabel, 'string');
     assert.equal(typeof dicts[lang].launchComposeSummary, 'string');
   }
   assert.deepEqual(dicts.en.exampleIdeas, dicts.en.exampleIdeas);
