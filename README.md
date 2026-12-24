@@ -1,8 +1,24 @@
-# 做出来（dsh-makeit）
+# 做出来（MakeIt）
 
-> MakeIt (做出来) for DeepSeek Harness — turn an idea into a visible, finished deliverable: clarify requirements, research before creating, execute across sessions, verify and sign off as a human, and rework all issues in one shot when unsatisfied.
+**把想法做成看得见的成品 —— DeepSeek Harness 插件**
 
-**做出来（MakeIt）** 是 DeepSeek Harness（DSH）插件：把想法做成看得见的成品。它把分散在多个会话里的任务记录成卡片：创建前用所选**澄清模型**（或跟随 DSH 默认模型）澄清需求边界、按需联网做功课，关联会话回合结束后用独立的**完成判定模型**自动判断任务是否完成；模型/Agent 验收通过后卡片进入「待确认」，展示完成说明、判定依据与判定模型，由用户勾选复选框完成人工签收（模型 + 人双签）。模型尚未验收时用户也可勾选，但须在卡片内就地确认后记为人工覆写并留痕；人工签署后完成状态冻结，不会被后续模型判断静默撤销。不满意时一次性列清全部问题、取消确认、重新生成提示词并开启返工新会话。面板顶部提供总进度条与状态分布（含「待确认」筛选与计数），支持搜索、筛选、排序，以及编辑、优先级/截止日期、归档/恢复、删除移入回收站、恢复或永久删除和每张卡片的操作历史。写入与按卡操作带跨进程文件锁，多个 store 实例共享同一数据文件时不会丢写或并发启动同一卡片。入口可放在侧边栏、DSH 设置页或两处同时显示；面板右上角「设置」包含位置、模型等参数，修改即时生效并持久化。
+简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
+
+**做出来（dsh-makeit）** 把「探索一个东西」的过程变成一条能收尾的工作流：
+
+> 想法 → 需求澄清 → 联网做功课 → 跨会话执行 → 模型/Agent 验收 → 人工签收 → 不满意一次性返工
+
+每个想法是一张本地持久化的任务卡。创建前，插件用所选**澄清模型**（或跟随 DSH 默认模型）把需求边界问清，并按需联网做功课；创建后开新会话执行，关联会话回合结束时由独立的**完成判定模型**按「需求 + 用户消息 + 执行轨迹」自动判断完成度；模型/Agent 验收通过后进入「待确认」，由你勾选签收（模型 + 人双签）。人工签署后完成状态冻结，不会被后续模型判断静默撤销；模型尚未验收时你也能勾选，但须在卡片内再次确认，记为人工覆写并留痕。不满意时一次列清全部问题，插件整理返工单、取消确认、重新生成提示词并开启返工新会话。
+
+面板提供进度总览与状态分布（含「待确认」筛选与计数）、搜索/筛选/排序、编辑、优先级/截止日期、归档/恢复、回收站（恢复或永久删除）与每张卡片的操作历史；入口可放在侧边栏、DSH 设置页或两处同时显示，也可以从原生右侧栏的小卡片进入。写入与按卡操作带跨进程文件锁，多个 store 实例共享同一数据文件时不会丢写或并发启动同一卡片；面板右上角「设置」中的位置、模型等参数修改即时生效并持久化。
+
+**快速安装（已发布到 npm）**
+
+```sh
+dsh plugin --profile web add dsh-makeit
+```
+
+Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更多说明见[安装](#安装)。
 
 ## 功能
 
@@ -35,6 +51,20 @@
 - 包名是 `dsh-makeit`（显示名「做出来」/ MakeIt），仓库为 `dawnmlxh/dsh-makeit`；已发布到 npm，也可从本仓库源码链接安装。DSH 的插件 API 仍在演进，其他版本请先在独立的 DSH profile 中试用确认。
 
 ## 安装
+
+**要求**：DSH NEXT `0.3.0-rc.3`（或兼容的 `0.3.x`），Node.js 24。支持 `web`（CLI）与 `desktop`（DSH Desktop）两种 profile，两者互相独立，装进哪个 profile 只在哪个生效。
+
+### 从 npm 安装（推荐）
+
+```sh
+dsh plugin --profile web add dsh-makeit
+```
+
+- DSH Desktop：在应用内 **Plugins → Add plugin** 搜索 `dsh-makeit`，或运行 `dsh plugin --profile desktop add dsh-makeit`。
+- 发布不足 24 小时的版本 pnpm 不会自动选中，可写明确版本号：`dsh plugin --profile web add dsh-makeit@<版本>`。
+- 确认插件列表中 `dsh-makeit` 已启用，然后刷新页面。侧栏出现「做出来」图标即加载成功。
+
+### 从源码安装
 
 1. 克隆本仓库到本机任意目录（建议路径不含空格）。
 2. 在 DSH Desktop 打开 **Plugins → Add plugin**，选择本目录；或在 Agent 会话中调用插件管理器的 `install_bundle`，把 `target` 指向本目录绝对路径。
@@ -138,6 +168,10 @@ docs/                 功能细节与设计文档
 ## 贡献
 
 欢迎通过 Issue 反馈问题或提出改进，也欢迎提交 Pull Request。提交前请确认改动可正常加载运行，不要提交 `cards.json`、真实会话内容或任何凭据。
+
+## 收录声明
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
 ## 许可证
 
