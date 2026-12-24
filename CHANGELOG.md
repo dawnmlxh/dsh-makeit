@@ -25,4 +25,5 @@
 
 - `node --check client.js index.js lib/*.js` 通过。
 - `node --test`：**158 通过 / 0 失败**（含真实子进程并发、迁移、模型目录缓存、设置与模型目录解耦、右侧栏引导卡片注册与无浏览器客户端渲染行为测试）。
+- 在隔离 DSH 0.3.0-rc.3 Web profile 完成真实安装冒烟：`dsh plugin add link:...` 成功、`--dump-config` 解析到 `dsh-makeit`、启动无导入警告、`/makeit/api` 返回 200、侧栏面板与原生右侧栏引导小卡片/紧凑面板可见；`peerDependencies` 修复了 linked 插件的宿主包解析。
 - 真实 DSH 页面的首屏几何、主题、可访问性、动效与入口位置验收记录保存在本地，不随公开仓库分发。

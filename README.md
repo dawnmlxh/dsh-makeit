@@ -31,7 +31,7 @@
 ## 环境与兼容性
 
 - 在 **DSH NEXT 0.3.0-rc.3**（Windows、Node.js v24.20.0）上开发并验证。
-- 不需要额外的 npm 运行时依赖或构建步骤；运行时使用 DSH 自带的 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` 与宿主服务（`tools`、`webServer`、`configEditor`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`agentDefaultModel`、`llm`）。
+- 不需要额外安装 npm 运行时依赖或构建步骤；`package.json` 通过 `peerDependencies` 声明宿主提供的 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery`，由 DSH 运行时模块路由解析（linked 插件缺这层声明会报 `ERR_MODULE_NOT_FOUND`）；同时使用宿主服务（`tools`、`webServer`、`configEditor`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`agentDefaultModel`、`llm`）。
 - 包名是 `dsh-makeit`（显示名「做出来」/ MakeIt），仓库为 `dawnmlxh/dsh-makeit`；当前为源码/本地链接 bundle，尚未发布到 npm。DSH 的插件 API 仍在演进，其他版本请先在测试 profile 中验证。
 
 ## 安装
@@ -125,6 +125,16 @@ node --test
 
 当前结果：**158 个测试全部通过**（含真实 Node 子进程并发测试、研究降级/来源校验、返工单、澄清选项、终判占位、回收站会话过滤与启动失败会话关联、旧默认数据一次性迁移、模型目录缓存 TTL/失效、独立模型目录与设置解耦，以及无浏览器的客户端渲染行为测试 `tests/client.test.mjs`，覆盖详情预取/摘要先行/设置即时表单/右侧栏引导卡片注册/澄清选项）；同一套测试也由 [CI](.github/workflows/test.yml) 在每次推送时运行。
 
+### 真实 DSH 安装冒烟（隔离 profile）
+
+```bash
+DSH_HOME=/path/to/dsh-test-home dsh --profile makeit-test --from-default-profile web --help
+DSH_HOME=/path/to/dsh-test-home dsh plugin --profile makeit-test add link:/path/to/dsh-makeit
+DSH_HOME=/path/to/dsh-test-home dsh --profile makeit-test --no-open --host 127.0.0.1 --port 51712
+```
+
+启动日志出现 `dsh web: http://127.0.0.1:51712/?token=...` 且没有 `task-cards (dsh-makeit): failed to import` 警告即加载成功；用该 token 打开页面后，侧栏出现 MakeIt 入口，原生右侧栏引导页出现 MakeIt 小卡片。`.github/workflows/test.yml` 只跑 `node --test`，不启动 DSH；真实 DSH 冒烟需手工或本地脚本执行，不使用也不提交任何真实 profile 数据。
+
 ## 已知限制与边界
 
 当前行为、配置与限制以本 README、[docs/DETAIL.md](docs/DETAIL.md) 与 [CHANGELOG.md](CHANGELOG.md) 为准。本节只列仍然成立的验证范围、平台/产品边界与并发/模型目录约束；历史缺陷修复和本机验收过程不在这里重复。
@@ -142,7 +152,7 @@ node --test
   - 自动判定依赖所选辅助模型或 DSH 默认模型路由；需求与会话轨迹摘要会发送给对应模型提供方。使用前请确认数据边界。模型下拉列出适配器目录中的全部条目，需选择支持文本生成的对话模型；不支持文本生成的条目调用会失败（澄清降级为保留原需求，自动判断记录错误且不勾选）。
   - 模型目录在宿主内存缓存：成功（含部分提供方失败）默认 60 秒、失败结果 5 秒内不重复拉取全部提供方（单个提供方查询仍超时 4 秒）；模型目录通过 `modelCatalog` 动作独立加载与刷新，设置读取和保存不等待它。保存设置时只重新校验发生变化的模型选择；未变更模型对时可直接保存其他设置。若已保存的模型从目录消失或提供方暂不可用，需改回默认或选中可用模型后才能更新模型选择。
   - 需求澄清（`modelProvider/modelName`）与完成判定（`judgeModelProvider/judgeModelName`）已拆成两对独立设置，各有独立下拉与保存校验；两者可分别跟随 DSH 默认模型或选择不同目录模型。
-  - `settings` 模式与原生右侧栏小卡片在 DSH 0.3.0-rc.3 上验证可用（分别使用 `settings.section`、`sidebarRightTabs` 与 `sidebar.right.pane.tab` 槽位；更早版本未验证）；缺少右侧栏服务时卡片静默跳过。入口位置切换会注销/重注册当前客户端槽位（不重启插件、不改任务数据）。英文界面与设置页内嵌形态未做独立真机截图验证。
+  - `settings` 模式与原生右侧栏小卡片在 DSH 0.3.0-rc.3 上验证可用（分别使用 `settings.section`、`sidebarRightTabs` 与 `sidebar.right.pane.tab` 槽位；更早版本未验证）；已在隔离 Web profile 完成 `dsh plugin add`、插件激活、HTTP API、侧栏面板、设置即时打开（约 76ms）、原生右侧栏引导卡片与紧凑面板实测；Desktop 设置页内嵌形态未单独截图验证。缺少右侧栏服务时卡片静默跳过。入口位置切换会注销/重注册当前客户端槽位（不重启插件、不改任务数据）。
   - 关闭自动判断不会取消正在进行的模型调用；重新开启后不会立即补跑关闭期间的历史回合，需等该会话下一次回合结束或重载插件。人工确认后的卡片不再自动评估。
   - 完成状态常规路径采用模型/Agent 机器验收 + 人工终审的双签规则：模型不能替用户终审，人也不能静默推翻机器验收——模型未验收时人工勾选会明确记为覆写（`overridden=true` 与 `human_overridden` 历史）；人工签署后完成状态冻结，后续模型异议只记录为 `auto_dissent`。卡片管理目前不包含看板拖拽、标签、子任务/依赖或多人协作；删除为软删除到回收站，永久删除需在回收站二次确认。
   - 归档即隐藏并停止自动感知：归档卡不读会话、不调用判定模型、不更新 `autoCheck`/验收，且需先恢复才能人工确认完成；恢复归档后，在该会话下一次回合结束或插件启动补偿时继续自动判断。优先级与截止日期是计划信息，不参与自动完成判断。

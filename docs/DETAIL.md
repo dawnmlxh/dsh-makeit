@@ -109,7 +109,7 @@ DeepSeek Harness 插件 **做出来（MakeIt）**：把想法做成看得见的�
 
 ## 环境要求与边界
 
-- 需要 `tools`、`webServer`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`llm` 与 `agentDefaultModel` 服务；`sessionQuery` / `sessionProjections` 在每次使用时经 `ctx.get` 解析（服务晚就绪也会恢复），失败清理另需 `workspaceRegistry.archiveSession`；模型选择另需 `llm.listProviders` / `llm.listModels`，设置保存另需 `configEditor`（缺失时面板只读）。已在 DSH NEXT 0.3.0-rc.3 上验证，其他版本未验证。
+- 需要 `tools`、`webServer`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`llm` 与 `agentDefaultModel` 服务；`sessionQuery` / `sessionProjections` 在每次使用时经 `ctx.get` 解析（服务晚就绪也会恢复），失败清理另需 `workspaceRegistry.archiveSession`；模型选择另需 `llm.listProviders` / `llm.listModels`，设置保存另需 `configEditor`（缺失时面板只读）。`package.json` 的 `peerDependencies` 声明 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm` 与 `@deepseek-ai/schemastery`，DSH 的 linked 插件模块路由依赖这份声明解析宿主包。已在 DSH NEXT 0.3.0-rc.3 隔离 Web profile 通过 `dsh plugin add` 安装并激活验证，其他版本未验证。
 - 自动判断使用 `judgeModelProvider/judgeModelName` 的完成判定模型，澄清使用 `modelProvider/modelName` 的澄清模型；各自留空时跟随 DSH 默认模型路由。判断调用不会向会话写入消息，但会在模型的 `sessionId` 路由提示中附带会话标识。
 - 澄清轮数/每轮问题数各可在 1–10 配置（默认 3/3），最后一轮强制收敛；返工提示词由确定性模板生成，可由判定模型补充一次性返工单。
 - 面板每 3.5 秒轮询任务列表（窗口聚焦时也刷新）；现有会话列表不参与轮询，只在面板打开、搜索防抖（300ms）、翻页、刷新或操作后读取。
