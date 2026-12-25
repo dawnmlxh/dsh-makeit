@@ -59,6 +59,158 @@ window.__ModuleLoader__.load({
     const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'clarifyAutoRounds', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled'];
     const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources', 'maxConcurrentJobs', 'sttTimeoutMs', 'attachmentMaxFileMB', 'attachmentMaxTotalMB', 'attachmentContextChars', 'researchMaxRounds', 'researchTimeoutMs', 'skillRecommendationCount'];
     const SETTING_STRING_KEYS = ['sttEngine', 'sttProviderId', 'sttLanguage', 'sttCommand', 'sttPythonPath', 'sttModelDir', 'attachmentPython', 'visionBaseUrl', 'visionModel', 'visionApiKey'];
+    /** 宿主贴图（@deepseek-ai/dsh-attachment）支持的栅格图片 MIME；与宿主 ImageMediaType 白名单一致。 */
+    const HOST_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    const HOST_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+    /** 默认附件限额：图片沿用宿主默认（50MB/张、20 张/消息、200MB/消息），其余沿用插件设置默认值。 */
+    const DEFAULT_ATTACHMENT_LIMITS = {
+      maxImageBytes: 50 * 1024 * 1024,
+      maxImagesPerBatch: 20,
+      maxMessageImageBytes: 200 * 1024 * 1024,
+      maxFileBytes: 25 * 1024 * 1024,
+      maxTotalBytes: 100 * 1024 * 1024,
+      maxTotalContextChars: 24000,
+      maxSingleContextChars: 6000,
+    };
+
+    /** 判断浏览器 File 是否走宿主图片附件路径（按 MIME 或扩展名，与后端 classify 判定保持一致）。 */
+    function attachmentIsImageFile(file) {
+      const type = String(file?.type || '').toLowerCase();
+      if (HOST_IMAGE_MIME_TYPES.includes(type)) return true;
+      const name = String(file?.name || '').toLowerCase();
+      return HOST_IMAGE_EXTENSIONS.some(ext => name.endsWith(ext));
+    }
+
+    /** 用插件设置覆盖默认限额；后端返回 limitsApplied（已合并宿主图片策略）后以其为准。 */
+    function attachmentLimitsFromSettings(settings, previous) {
+      const base = previous && typeof previous === 'object' ? previous : DEFAULT_ATTACHMENT_LIMITS;
+      const maxFileMB = Number(settings?.attachmentMaxFileMB) > 0 ? Number(settings.attachmentMaxFileMB) : 25;
+      const maxTotalMB = Number(settings?.attachmentMaxTotalMB) > 0 ? Number(settings.attachmentMaxTotalMB) : 100;
+      const maxContextChars = Number(settings?.attachmentContextChars) > 0 ? Number(settings.attachmentContextChars) : 24000;
+      return {
+        ...base,
+        maxFileBytes: Math.round(maxFileMB * 1024 * 1024),
+        maxTotalBytes: Math.round(maxTotalMB * 1024 * 1024),
+        maxTotalContextChars: Math.round(maxContextChars),
+        maxSingleContextChars: 6000,
+      };
+    }
+
+    /** 人类可读的附件大小（与插件既有列表一致）。 */
+    function formatAttachmentSize(bytes) {
+      const size = Number(bytes) || 0;
+      if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(size / 1024).toFixed(1)} KB`;
+    }
+
+    /**
+     * 按「已有队列 + 本批」累计校验候选文件的大小、数量与类型限额。
+     * 规则与后端 processBatch 一致，累计范围覆盖已有队列，避免连续拖入绕过单条消息的图片数量/总大小上限。
+     */
+    function checkAttachmentCandidates(files, existingItems, limits) {
+      const active = { ...DEFAULT_ATTACHMENT_LIMITS, ...(limits || {}) };
+      const items = Array.isArray(existingItems) ? existingItems : [];
+      let imageCount = items.filter(item => item && item.kind === 'image').length;
+      let imageBytes = items.filter(item => item && item.kind === 'image').reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+      let totalBytes = items.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+      const results = [];
+      for (const file of files) {
+        const name = String(file?.name || '未命名文件');
+        const size = Math.max(0, Number(file?.size) || 0);
+        if (attachmentIsImageFile(file)) {
+          if (size > active.maxImageBytes) {
+            results.push({ ok: false, name, reason: `图片大小 ${formatAttachmentSize(size)} 超过单张上限 ${formatAttachmentSize(active.maxImageBytes)}` });
+            continue;
+          }
+          if (imageCount + 1 > active.maxImagesPerBatch) {
+            results.push({ ok: false, name, reason: `图片数量超过单条消息上限（最多 ${active.maxImagesPerBatch} 张）` });
+            continue;
+          }
+          if (imageBytes + size > active.maxMessageImageBytes) {
+            results.push({ ok: false, name, reason: `图片累计大小超过上限 ${formatAttachmentSize(active.maxMessageImageBytes)}` });
+            continue;
+          }
+          if (totalBytes + size > active.maxTotalBytes) {
+            results.push({ ok: false, name, reason: `附件累计总大小超过上限 ${formatAttachmentSize(active.maxTotalBytes)}` });
+            continue;
+          }
+          imageCount += 1;
+          imageBytes += size;
+          totalBytes += size;
+          results.push({ ok: true, name, file, image: true });
+          continue;
+        }
+        if (size > active.maxFileBytes) {
+          results.push({ ok: false, name, reason: `文件大小 ${formatAttachmentSize(size)} 超过单文件上限 ${formatAttachmentSize(active.maxFileBytes)}` });
+          continue;
+        }
+        if (totalBytes + size > active.maxTotalBytes) {
+          results.push({ ok: false, name, reason: `附件累计总大小超过上限 ${formatAttachmentSize(active.maxTotalBytes)}` });
+          continue;
+        }
+        totalBytes += size;
+        results.push({ ok: true, name, file, image: false });
+      }
+      return results;
+    }
+
+    /**
+     * 按当前保留的附件重新生成上下文文本，规则与后端 processBatch 的预算分配一致。
+     * 单个移除/清空后重新组装，保证被移除附件不会残留在后续消息里。
+     */
+    function assembleAttachmentContext(items, limits) {
+      const list = Array.isArray(items) ? items : [];
+      const maxTotal = Number(limits?.maxTotalContextChars) > 0 ? Number(limits.maxTotalContextChars) : DEFAULT_ATTACHMENT_LIMITS.maxTotalContextChars;
+      const maxSingle = Number(limits?.maxSingleContextChars) > 0 ? Number(limits.maxSingleContextChars) : DEFAULT_ATTACHMENT_LIMITS.maxSingleContextChars;
+      const manifestLines = list.map((item, index) =>
+        `${index + 1}. ${item.name}（类型：${item.kind}，大小：${item.size} B，状态：${item.status}${item.reason ? `，说明：${item.reason}` : ''}）${item.truncated ? ' [已截断]' : ''}`);
+      const header = ['【附件上下文清单】', ...manifestLines].join('\n');
+      let budget = Math.max(1000, maxTotal) - header.length;
+      const contextBlocks = [];
+      for (const item of list) {
+        const content = item.text || item.summary || '';
+        if (!String(content).trim()) continue;
+        const label = `【附件：${item.name}】`;
+        if (budget <= label.length + 20) {
+          contextBlocks.push(`${label}\n[因上下文总预算耗尽，本附件正文未展开；处理状态见上方清单]`);
+          continue;
+        }
+        const allowed = Math.min(budget - label.length - 1, maxSingle * 2);
+        const body = content.length > allowed
+          ? `${content.slice(0, allowed)}\n…[上下文预算截断：已保留前 ${allowed} 字符，完整文件请执行会话按引用读取]`
+          : content;
+        contextBlocks.push(`${label}\n${body}`);
+        budget -= label.length + 1 + body.length + 2;
+      }
+      return `${header}\n\n${contextBlocks.join('\n\n')}`;
+    }
+
+    /** 可随消息发送/保存的合法附件：ok 与 empty（扫描件 PDF、暂无视觉描述的图片）保留，failed/unsupported 不进入消息。 */
+    function isSendableAttachmentItem(item) {
+      return Boolean(item) && (item.status === 'ok' || item.status === 'empty');
+    }
+
+    /** 由当前队列组装发送给后端的结果（items + 重新计算的 contextText + counts），并去掉仅前端使用的字段。 */
+    function buildAttachmentResult(items, limits) {
+      const valid = (Array.isArray(items) ? items : []).filter(isSendableAttachmentItem);
+      if (valid.length === 0) return null;
+      const counts = {};
+      for (const item of valid) counts[item.status] = (counts[item.status] || 0) + 1;
+      return {
+        items: valid.map(item => {
+          const copy = { ...item };
+          delete copy._rawData;
+          delete copy._rawMediaType;
+          delete copy._contentHash;
+          delete copy.preview;
+          delete copy.attachmentRef;
+          return copy;
+        }),
+        contextText: assembleAttachmentContext(valid, limits),
+        counts,
+      };
+    }
+
     const ENTRY_LOCATION_VALUES = ['both', 'sidebar', 'settings'];
     const UI_LANGUAGE_VALUES = ['auto', 'zh', 'en'];
     let sharedUiLanguageOverride = ''; // '' means follow DSH locale
@@ -1789,6 +1941,22 @@ window.__ModuleLoader__.load({
       ".tc-att-badge-ok{border-color:var(--dsw-alias-state-success-primary);}",
       ".tc-att-badge-failed,.tc-att-badge-error{border-color:var(--dsw-alias-state-error-primary);}",
       ".tc-att-reason{color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-compose{position:relative;}",
+      ".tc-compose.tc-drop-active{border-color:var(--tc-brand);}",
+      ".tc-drop-mask{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:16px;border:2px dashed var(--tc-brand);border-radius:var(--tc-radius-panel);background:color-mix(in srgb,var(--tc-brand) 10%,var(--dsw-alias-bg-base));pointer-events:none;transition:opacity 160ms ease;}",
+      ".tc-drop-card{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:100%;padding:16px 24px;border:1px solid var(--tc-line-strong);border-radius:16px;background:var(--tc-surface);color:var(--tc-text);text-align:center;}",
+      ".tc-drop-title{font-size:15px;font-weight:600;line-height:1.4;}",
+      ".tc-drop-desc{font-size:12px;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-att-item{gap:8px 12px;}",
+      ".tc-att-item .tc-att-reason{flex:1 1 100%;}",
+      ".tc-att-thumb{flex:0 0 48px;width:48px;height:48px;object-fit:cover;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-att-filecard{flex:0 0 48px;display:flex;align-items:center;justify-content:center;width:48px;height:48px;border:1px solid var(--tc-line-strong);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.2;overflow:hidden;text-overflow:ellipsis;}",
+      ".tc-att-size{flex:0 0 auto;color:var(--tc-sub);font-size:12px;line-height:1.5;white-space:nowrap;}",
+      ".tc-att-remove{flex:0 0 auto;min-height:32px;padding:0 8px;}",
+      ".tc-att-notices{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
+      ".tc-att-notice{padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--tc-text);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-att-notice-duplicate{border-color:var(--dsw-alias-state-warn-primary);}",
+      ".tc-att-notice-rejected,.tc-att-notice-read-failed{border-color:var(--dsw-alias-state-error-primary);}",
       ".tc-jobs-list{display:flex;flex-direction:column;gap:8px;min-width:0;}",
       ".tc-job-item{padding:12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:8px;min-width:0;}",
       ".tc-job-item.tc-job-active{border-left:2px solid var(--tc-brand);}",
@@ -2147,7 +2315,14 @@ window.__ModuleLoader__.load({
           const [attachmentsDraft, setAttachmentsDraft] = useState([]); // 已解析项（含 base64 原始 data 供后台作业使用）
           const [attachmentBusy, setAttachmentBusy] = useState(false);
           const [attachmentError, setAttachmentError] = useState('');
+          const [attachmentNotices, setAttachmentNotices] = useState([]); // 去重 / 读取失败 / 限额 / 不支持的逐项提示
+          const [dropActive, setDropActive] = useState(false); // 拖拽悬停在输入区时的高亮遮罩
           const attachmentFileInputRef = useRef(null);
+          const attachmentsDraftRef = useRef([]); // 队列的同步镜像，供串行处理与发送读取最新值
+          const attachmentLimitsRef = useRef(attachmentLimitsFromSettings(DEFAULT_SETTINGS, null));
+          const attachmentQueueRef = useRef([]); // 待处理的文件队列：连续拖入按顺序排队
+          const attachmentPumpRef = useRef(false);
+          const dropDepthRef = useRef(0); // 嵌套子元素 dragenter/dragleave 计数，避免高亮闪烁
           // ===== 后台多需求并行做功课队列 =====
           const [workJobs, setWorkJobs] = useState([]);
           const [workJobStats, setWorkJobStats] = useState({ running: 0, queued: 0, waitingUser: 0, maxConcurrent: 3 });
@@ -2592,35 +2767,216 @@ window.__ModuleLoader__.load({
             }
           };
 
-          const handleAttachmentFileChange = async event => {
-            const files = event?.target?.files ? Array.from(event.target.files) : [];
-            if (event?.target) event.target.value = '';
-            if (!files.length || attachmentBusy) return;
-            setAttachmentBusy(true);
-            setAttachmentError('');
+          /** 同步更新附件队列与 ref，保证连续拖入、移除、发送读到的是同一份最新队列。 */
+          const updateAttachmentsDraft = updater => {
+            const next = typeof updater === 'function' ? updater(attachmentsDraftRef.current) : updater;
+            attachmentsDraftRef.current = Array.isArray(next) ? next : [];
+            if (aliveRef.current) setAttachmentsDraft(attachmentsDraftRef.current);
+            return attachmentsDraftRef.current;
+          };
+
+          /** 追加逐项提示（去重/读取失败/限额/不支持）；不清空用户已输入的文字与已有附件。 */
+          const pushAttachmentNotices = notices => {
+            if (!notices || notices.length === 0) return;
+            if (aliveRef.current) setAttachmentNotices(prev => [...prev, ...notices]);
+          };
+
+          /** 计算内容指纹：优先 SHA-256（对解码后的字节），不可用时退化为 base64 全量比较键。 */
+          const hashAttachmentData = async data => {
             try {
-              const payloadFiles = [];
-              for (const file of files.slice(0, 50)) {
-                const data = await readFileAsBase64(file);
-                payloadFiles.push({ name: file.name, size: file.size, mediaType: file.type || '', data });
+              const subtle = globalThis.crypto && globalThis.crypto.subtle;
+              if (subtle && typeof subtle.digest === 'function' && typeof atob === 'function') {
+                const binary = atob(data);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+                const digest = await subtle.digest('SHA-256', bytes);
+                return 'sha256:' + Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
               }
-              const res = await apiRequest('POST', { action: 'processAttachments', attachments: payloadFiles });
-              if (!aliveRef.current) return;
-              const processedItems = res?.attachmentResult?.items || [];
-              // 保留原始 base64（用于创建后台作业时无需用户重新选文件），但只把结构化结果展示出来
-              const merged = processedItems.map((item, idx) => ({
-                ...item,
-                preview: undefined,
-                attachmentRef: undefined,
-                _rawData: payloadFiles[idx]?.data || '',
-                _rawMediaType: payloadFiles[idx]?.mediaType || '',
-              }));
-              setAttachmentsDraft(prev => [...prev, ...merged]);
-            } catch (error) {
-              if (aliveRef.current) setAttachmentError(`附件处理失败：${errorMessage(error)}（不影响直接输入纯文本需求）`);
+            } catch {
+              // 退化到 base64 比较键
+            }
+            return 'b64:' + data;
+          };
+
+          /** 把点击选择或拖入的文件追加到串行处理队列；连续拖入不会互相覆盖或丢失。 */
+          const enqueueAttachmentFiles = files => {
+            const list = Array.from(files || []).filter(Boolean);
+            if (list.length === 0) return;
+            attachmentQueueRef.current = [...attachmentQueueRef.current, ...list];
+            if (!attachmentPumpRef.current) void pumpAttachmentQueue();
+          };
+
+          /** 串行消费附件队列：每批最多 100 个（后端单次上限），批内逐项读取、限额校验、内容去重。 */
+          async function pumpAttachmentQueue() {
+            if (attachmentPumpRef.current) return;
+            attachmentPumpRef.current = true;
+            if (aliveRef.current) setAttachmentBusy(true);
+            try {
+              while (attachmentQueueRef.current.length > 0) {
+                if (!aliveRef.current) break;
+                const batch = attachmentQueueRef.current.splice(0, 100);
+                await processAttachmentBatch(batch);
+              }
             } finally {
+              attachmentPumpRef.current = false;
               if (aliveRef.current) setAttachmentBusy(false);
             }
+          }
+
+          /** 处理一批候选文件：读取失败/超限/重复/后端不支持都只跳过该项并提示，合法项按顺序进入同一附件队列。 */
+          async function processAttachmentBatch(files) {
+            const settingsLimits = attachmentLimitsFromSettings(settings, attachmentLimitsRef.current);
+            attachmentLimitsRef.current = settingsLimits;
+            const checks = checkAttachmentCandidates(files, attachmentsDraftRef.current, settingsLimits);
+            const notices = [];
+            const payloadFiles = [];
+            const existingHashes = new Set(attachmentsDraftRef.current.map(item => item && item._contentHash).filter(Boolean));
+            const batchHashes = new Map();
+            for (const check of checks) {
+              if (!check.ok) {
+                notices.push({ name: check.name, kind: 'rejected', reason: check.reason });
+                continue;
+              }
+              let data = '';
+              try {
+                data = await readFileAsBase64(check.file);
+              } catch (error) {
+                notices.push({ name: check.name, kind: 'read-failed', reason: `读取失败：${errorMessage(error)}` });
+                continue;
+              }
+              const hash = await hashAttachmentData(data);
+              if (existingHashes.has(hash)) {
+                const existing = attachmentsDraftRef.current.find(item => item && item._contentHash === hash);
+                notices.push({ name: check.name, kind: 'duplicate', reason: `内容与已添加的「${existing?.name || '同名附件'}」完全相同，已跳过` });
+                continue;
+              }
+              if (batchHashes.has(hash)) {
+                notices.push({ name: check.name, kind: 'duplicate', reason: `内容与本批已添加的「${batchHashes.get(hash)}」完全相同，已跳过` });
+                continue;
+              }
+              batchHashes.set(hash, check.name);
+              payloadFiles.push({ name: check.name, size: Number(check.file.size) || 0, mediaType: check.file.type || '', data, _contentHash: hash });
+            }
+            pushAttachmentNotices(notices);
+            if (payloadFiles.length === 0) return;
+            try {
+              const res = await apiRequest('POST', {
+                action: 'processAttachments',
+                attachments: payloadFiles.map(file => ({ name: file.name, size: file.size, mediaType: file.mediaType, data: file.data })),
+              });
+              if (!aliveRef.current) return;
+              const processed = res?.attachmentResult?.items || [];
+              if (res?.attachmentResult?.limitsApplied && typeof res.attachmentResult.limitsApplied === 'object') {
+                attachmentLimitsRef.current = { ...attachmentLimitsRef.current, ...res.attachmentResult.limitsApplied };
+              }
+              const accepted = [];
+              const rejectedNotices = [];
+              payloadFiles.forEach((payload, idx) => {
+                const item = processed[idx];
+                if (!item) {
+                  rejectedNotices.push({ name: payload.name, kind: 'rejected', reason: '附件处理失败：服务端未返回结果' });
+                  return;
+                }
+                if (item.status === 'unsupported' || item.status === 'failed' || item.status === 'cancelled') {
+                  rejectedNotices.push({ name: item.name || payload.name, kind: 'rejected', reason: item.reason || item.summary || '附件处理失败' });
+                  return;
+                }
+                accepted.push({
+                  ...item,
+                  // 保留宿主附件引用与缩略图用于预览；原始 base64 只留在浏览器内存，供后台作业与重试使用
+                  _rawData: payload.data,
+                  _rawMediaType: payload.mediaType || '',
+                  _contentHash: payload._contentHash,
+                });
+              });
+              if (accepted.length > 0) updateAttachmentsDraft(prev => [...prev, ...accepted]);
+              pushAttachmentNotices(rejectedNotices);
+            } catch (error) {
+              if (aliveRef.current) setAttachmentError(`附件处理失败：${errorMessage(error)}（不影响直接输入纯文本需求）`);
+              pushAttachmentNotices(payloadFiles.map(file => ({ name: file.name, kind: 'rejected', reason: `附件处理请求失败：${errorMessage(error)}` })));
+            }
+          }
+
+          /** 点击选择入口：与拖拽共用同一队列与同一处理链路。 */
+          const handleAttachmentFileChange = event => {
+            const files = event?.target?.files ? Array.from(event.target.files) : [];
+            if (event?.target) event.target.value = '';
+            if (!files.length) return;
+            enqueueAttachmentFiles(files);
+          };
+
+          /** 移除队列中的单个附件；后续发送只使用当前保留项。 */
+          const removeAttachment = idx => {
+            if (inputsLocked) return;
+            updateAttachmentsDraft(prev => prev.filter((_, i) => i !== idx));
+          };
+
+          /** 清空附件队列与提示；不清空已输入的文字。 */
+          const clearAttachments = () => {
+            if (inputsLocked) return;
+            updateAttachmentsDraft([]);
+            setAttachmentNotices([]);
+            setAttachmentError('');
+          };
+
+          /** 只接管携带文件的拖拽；页面内文本拖拽保持原样。 */
+          const dragTransferHasFiles = event => {
+            const dt = event?.dataTransfer;
+            if (!dt) return false;
+            try {
+              return Array.from(dt.types || []).includes('Files');
+            } catch {
+              return false;
+            }
+          };
+          /** 通知宿主拖拽结束：宿主在 window 上监听 dragend 重置全视口遮罩，避免我们接管 drop 后遮罩残留。 */
+          const resetHostDragOverlay = () => {
+            try {
+              if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                const evt = typeof DragEvent === 'function' ? new DragEvent('dragend') : new Event('dragend');
+                window.dispatchEvent(evt);
+              }
+            } catch {
+              // 宿主不支持 DragEvent 时忽略：不影响插件自身的拖拽状态
+            }
+          };
+          const onComposeDragEnter = event => {
+            if (!dragTransferHasFiles(event)) return;
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (typeof event.stopPropagation === 'function') event.stopPropagation();
+            dropDepthRef.current += 1;
+            if (dropDepthRef.current === 1) {
+              resetHostDragOverlay();
+              if (!inputsLocked && aliveRef.current) setDropActive(true);
+            }
+          };
+          const onComposeDragOver = event => {
+            if (!dragTransferHasFiles(event)) return;
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (typeof event.stopPropagation === 'function') event.stopPropagation();
+            try {
+              if (event.dataTransfer) event.dataTransfer.dropEffect = inputsLocked ? 'none' : 'copy';
+            } catch {
+              // 只读 dataTransfer 时忽略
+            }
+          };
+          const onComposeDragLeave = event => {
+            if (!dragTransferHasFiles(event)) return;
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (typeof event.stopPropagation === 'function') event.stopPropagation();
+            dropDepthRef.current = Math.max(0, dropDepthRef.current - 1);
+            if (dropDepthRef.current === 0 && aliveRef.current) setDropActive(false);
+          };
+          const onComposeDrop = event => {
+            if (!dragTransferHasFiles(event)) return;
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (typeof event.stopPropagation === 'function') event.stopPropagation();
+            dropDepthRef.current = 0;
+            if (aliveRef.current) setDropActive(false);
+            resetHostDragOverlay();
+            if (inputsLocked) return;
+            const files = event.dataTransfer && event.dataTransfer.files ? Array.from(event.dataTransfer.files) : [];
+            if (files.length > 0) enqueueAttachmentFiles(files);
           };
 
           const updateJobDraft = (jobId, updater) => {
@@ -2677,21 +3033,15 @@ window.__ModuleLoader__.load({
               const confirmedTranscriptions = transcriptDrafts
                 .filter(item => item.status === 'confirmed' || item.text.trim())
                 .map(item => ({ name: item.name, text: item.text, confirmedText: item.text, status: 'confirmed', engine: item.engine }));
-              // 给后台的作业附件只需原始 base64 与文件名/类型，服务端会重新按预算解析并持久化清单
-              const attachmentsPayload = attachmentsDraft
-                .filter(item => item._rawData)
-                .map(item => ({ name: item.name, mediaType: item.mediaType || item._rawMediaType || '', data: item._rawData }));
-              // 如果没有附件原始数据（例如是预览恢复态），改传已处理结果
-              const preprocessed = attachmentsPayload.length === 0 && attachmentsDraft.length > 0
-                ? { items: attachmentsDraft.map(item => ({ ...item, preview: undefined, attachmentRef: undefined })), contextText: '', counts: {} }
-                : null;
+              // 直接提交已处理结果，后台作业不再重复解析；内容与当前附件队列、预览顺序一致
+              const attachmentResult = buildAttachmentResult(attachmentsDraftRef.current, attachmentLimitsRef.current);
               const launchConfig = cleanLaunchForm(launchForm);
               const data = await apiRequest('POST', {
                 action: 'createWorkJob',
                 title: form.title.trim(),
                 requirement,
-                attachments: attachmentsPayload,
-                attachmentResult: preprocessed,
+                attachments: [],
+                attachmentResult,
                 transcriptions: confirmedTranscriptions,
                 language: lang,
                 ...(settings.clarifyAutoRounds === false ? { maxRounds: settings.clarifyMaxRounds || 3 } : {}),
@@ -2706,7 +3056,9 @@ window.__ModuleLoader__.load({
               if (data.stats) setWorkJobStats(data.stats);
               setForm(previous => ({ ...previous, title: '', requirement: '', start: settings.defaultStartNewSession }));
               setTranscriptDrafts([]);
-              setAttachmentsDraft([]);
+              updateAttachmentsDraft([]);
+              setAttachmentNotices([]);
+              setAttachmentError('');
               setSttNotice('');
               setSttError('');
               setNotice(lang === 'en'
@@ -3342,6 +3694,7 @@ window.__ModuleLoader__.load({
             setFormErrorField('');
             setNotice('');
             try {
+              const attachmentResult = buildAttachmentResult(attachmentsDraftRef.current, attachmentLimitsRef.current);
               const payload = {
                 action: 'create',
                 language: lang,
@@ -3365,6 +3718,7 @@ window.__ModuleLoader__.load({
                     }
                   : {}),
                 ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+                ...(attachmentResult ? { attachments: attachmentResult } : {}),
               };
               if (title) payload.title = title;
               const data = await apiRequest('POST', payload);
@@ -3376,6 +3730,9 @@ window.__ModuleLoader__.load({
                 requirement: '',
                 start: settings.defaultStartNewSession === true,
               }));
+              updateAttachmentsDraft([]);
+              setAttachmentNotices([]);
+              setAttachmentError('');
               startTouchedRef.current = false;
               launchTouchedRef.current = false;
               setLaunchForm(cleanLaunchForm({
@@ -3529,12 +3886,14 @@ window.__ModuleLoader__.load({
             setFormErrorField('');
             setNotice('');
             try {
+              const attachmentResult = buildAttachmentResult(attachmentsDraftRef.current, attachmentLimitsRef.current);
               const data = await apiRequest('POST', {
                 action: 'clarify',
                 requirement,
                 title,
                 history: [],
                 language: lang,
+                ...(attachmentResult ? { attachmentContext: attachmentResult.contextText } : {}),
                 ...browserContext(ctx),
               });
               if (!aliveRef.current) return;
@@ -3640,12 +3999,14 @@ window.__ModuleLoader__.load({
             setClarifyBusy(true);
             setClarifyError('');
             try {
+              const attachmentResult = buildAttachmentResult(attachmentsDraftRef.current, attachmentLimitsRef.current);
               const data = await apiRequest('POST', {
                 action: 'clarify',
                 requirement: form.requirement.trim(),
                 title: form.title.trim(),
                 history,
                 language: lang,
+                ...(attachmentResult ? { attachmentContext: attachmentResult.contextText } : {}),
                 ...(forceFinalize ? { forceFinalize: true } : {}),
                 ...browserContext(ctx),
               });
@@ -4558,13 +4919,23 @@ window.__ModuleLoader__.load({
                   ? h('button', {
                       type: 'button',
                       className: 'tc-btn tc-btn-ghost',
-                      onClick: () => setAttachmentsDraft([]),
+                      disabled: inputsLocked,
+                      onClick: clearAttachments,
                     }, text.attachmentClearAll)
                   : null),
               h('div', { className: 'tc-media-note' }, sttBadge),
               sttError ? h('div', { className: 'tc-inline-error', role: 'alert', id: 'tc-stt-error' }, sttError) : null,
               sttNotice ? h('div', { className: 'tc-inline-note', role: 'status' }, sttNotice) : null,
               attachmentError ? h('div', { className: 'tc-inline-error', role: 'alert', id: 'tc-attachment-error' }, attachmentError) : null,
+              attachmentNotices.length > 0
+                ? h('div', { className: 'tc-att-notices', 'data-testid': 'attachment-notices' },
+                    ...attachmentNotices.map((notice, idx) => h('div', {
+                      key: `${notice.kind}-${idx}`,
+                      className: `tc-att-notice tc-att-notice-${notice.kind}`,
+                      'data-notice-kind': notice.kind,
+                      role: notice.kind === 'duplicate' ? 'status' : 'alert',
+                    }, `${notice.name}：${notice.reason}`)))
+                : null,
               transcriptDrafts.length > 0
                 ? h('div', { className: 'tc-stt-review' },
                     h('div', { className: 'tc-stt-head' }, h('strong', null, text.sttPanelTitle)),
@@ -4605,11 +4976,33 @@ window.__ModuleLoader__.load({
               attachmentsDraft.length > 0
                 ? h('div', { className: 'tc-attachment-panel', 'data-testid': 'attachment-status-list' },
                     h('div', { className: 'tc-stt-head' }, h('strong', null, text.attachmentListTitle)),
-                    ...attachmentsDraft.map((item, idx) => h('div', { key: `${item.name}-${idx}`, className: 'tc-att-row', 'data-att-status': item.status },
-                      h('span', { className: 'tc-att-name' }, item.name),
-                      h('span', { className: `tc-att-badge tc-att-badge-${item.status}` }, attachStatusLabel(item.status)),
-                      h('span', { className: 'tc-att-reason' },
-                        `${(Number(item.size || 0) / 1024).toFixed(1)} KB · ${item.reason || item.summary || ''}`))))
+                    ...attachmentsDraft.map((item, idx) => {
+                      const isImage = item.kind === 'image';
+                      const previewSrc = isImage && typeof item.preview === 'string' && item.preview ? item.preview : '';
+                      const extLabel = String(item.ext || '').replace(/^\./, '').toUpperCase() || String(item.kind || 'FILE').toUpperCase();
+                      return h('div', {
+                        key: item.id || `${item.name}-${idx}`,
+                        className: 'tc-att-row tc-att-item',
+                        'data-att-status': item.status,
+                        'data-att-index': idx,
+                        'data-att-kind': item.kind || 'file',
+                      },
+                        previewSrc
+                          ? h('img', { className: 'tc-att-thumb', src: previewSrc, alt: item.name, width: 48, height: 48 })
+                          : h('span', { className: 'tc-att-filecard', 'aria-hidden': 'true' }, extLabel),
+                        h('span', { className: 'tc-att-name' }, item.name),
+                        h('span', { className: 'tc-att-size' }, formatAttachmentSize(item.size)),
+                        h('span', { className: `tc-att-badge tc-att-badge-${item.status}` }, attachStatusLabel(item.status)),
+                        h('span', { className: 'tc-att-reason' }, item.reason || item.summary || ''),
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost tc-att-remove',
+                          'aria-label': `${lang === 'en' ? 'Remove attachment' : '移除附件'} ${item.name}`,
+                          title: lang === 'en' ? 'Remove' : '移除',
+                          disabled: inputsLocked,
+                          onClick: () => removeAttachment(idx),
+                        }, '✕'));
+                    }))
                 : null);
           }
 
@@ -6590,8 +6983,13 @@ window.__ModuleLoader__.load({
                 : null,
               overview,
               composeExpanded ? h('form', {
-                className: `tc-compose${composeExpanded ? '' : ' tc-panel-collapsed'}`,
+                className: `tc-compose${composeExpanded ? '' : ' tc-panel-collapsed'}${dropActive ? ' tc-drop-active' : ''}`,
                 onSubmit: submitCreate,
+                onDragEnter: onComposeDragEnter,
+                onDragOver: onComposeDragOver,
+                onDragLeave: onComposeDragLeave,
+                onDrop: onComposeDrop,
+                'data-drop-active': dropActive ? 'true' : 'false',
                 noValidate: true,
                 'aria-describedby': formError ? 'tc-create-error' : undefined,
               },
@@ -6704,7 +7102,15 @@ window.__ModuleLoader__.load({
                               disabled: creating || clarifyBusy || form.requirement.trim().length === 0,
                               'aria-busy': (creating || clarifyBusy) ? 'true' : undefined,
                             }, (creating || clarifyBusy) ? text.analyzing : text.create)))
-                  : null)
+                  : null,
+                  dropActive
+                    ? h('div', { className: 'tc-drop-mask', 'data-testid': 'attachment-drop-mask', role: 'status', 'aria-live': 'polite' },
+                        h('div', { className: 'tc-drop-card' },
+                          h('strong', { className: 'tc-drop-title' }, lang === 'en' ? 'Drop files to add attachments' : '松开鼠标，把文件添加到附件'),
+                          h('span', { className: 'tc-drop-desc' }, lang === 'en'
+                            ? 'PNG / JPEG / WebP / GIF images and TXT / MD / PDF / DOCX / ZIP or other text files. Files with identical content are skipped.'
+                            : '支持 PNG / JPEG / WebP / GIF 图片，以及 TXT / MD / PDF / DOCX / ZIP 等文本文件；内容完全相同的附件会自动去重')))
+                    : null)
                 : null,
               renderWorkJobsPanel(),
               existingOpen ? existingPanel : null,

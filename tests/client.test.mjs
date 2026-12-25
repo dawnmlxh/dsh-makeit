@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 
 const CLIENT_SOURCE = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
@@ -321,6 +322,7 @@ function bootClient(options = {}) {
   const listeners = new Map();
   const state = {
     cards: options.cards || [],
+    windowEvents: [],
     detailHandler: options.onDetail || null,
     actionHandler: options.onAction || null,
     settingsHandler: options.onSettings || null,
@@ -333,6 +335,11 @@ function bootClient(options = {}) {
     },
     removeEventListener(type, fn) {
       listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(event) {
+      state.windowEvents.push(event?.type || '');
+      for (const fn of listeners.get(event?.type) || []) fn(event);
+      return true;
     },
     __ModuleLoader__: { load() {} },
   };
@@ -394,6 +401,29 @@ function bootClient(options = {}) {
     window: windowStub,
     document: { hidden: false },
     fetch: fetchImpl,
+    crypto: webcrypto,
+    atob: globalThis.atob,
+    Event: class MockEvent { constructor(type) { this.type = type; } },
+    DragEvent: class MockDragEvent { constructor(type) { this.type = type; } },
+    FileReader: class MockFileReader {
+      constructor() {
+        this.onload = null;
+        this.onerror = null;
+        this.result = null;
+      }
+      readAsDataURL(file) {
+        queueMicrotask(() => {
+          try {
+            if (!file || file._fail || !file._bytes) throw new Error('mock read failure');
+            const base64 = Buffer.from(file._bytes).toString('base64');
+            this.result = `data:${file.type || 'application/octet-stream'};base64,${base64}`;
+            if (typeof this.onload === 'function') this.onload();
+          } catch (error) {
+            if (typeof this.onerror === 'function') this.onerror({ target: this, error });
+          }
+        });
+      }
+    },
     setTimeout: () => 0,
     clearTimeout: () => {},
     setInterval: () => 0,
@@ -2496,6 +2526,344 @@ test('client removes irrelevant clarify questions, keeps remaining answers, and 
   assert.deepEqual(submitted.history[0].questions.map(item => item.id), ['q2']);
   assert.equal(submitted.history[0].answers.q2, '要离线');
   assert.ok(textOf(boot.tree()).includes('确认需求边界'));
+  boot.unmount();
+});
+
+// ===== 拖拽附件：输入区拖入、队列、去重、限额、移除、发送与重试 =====
+const DRAG_LIMITS = {
+  maxImageBytes: 50 * 1024 * 1024,
+  maxImagesPerBatch: 20,
+  maxMessageImageBytes: 200 * 1024 * 1024,
+  maxFileBytes: 25 * 1024 * 1024,
+  maxTotalBytes: 100 * 1024 * 1024,
+  maxTotalContextChars: 24000,
+  maxSingleContextChars: 6000,
+};
+
+/** 构造测试用 File：带原始字节，供注入的 FileReader mock 读取。 */
+function dragFile(name, type, content) {
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+  return { name, type, size: bytes.length, _bytes: bytes };
+}
+
+/** 模拟后端 processAttachments 的逐项结果：图片带 preview/attachmentRef，未知二进制返回 unsupported。 */
+function fakeAttachmentItems(attachments) {
+  return (attachments || []).map((att, idx) => {
+    const name = String(att.name || '附件');
+    const lower = name.toLowerCase();
+    const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.')) : '';
+    const size = Buffer.from(String(att.data || ''), 'base64').length;
+    if (/^\.(png|jpe?g|webp|gif)$/.test(ext) || /^image\/(png|jpeg|webp|gif)$/i.test(att.mediaType || '')) {
+      return {
+        id: `att-img-${idx}`, name, kind: 'image', ext: ext || '.png', mediaType: att.mediaType || 'image/png', size, status: 'ok',
+        text: `【图片视觉理解结果】\n图片 ${name} 的内容描述`, summary: `图片 ${name} 已理解`, reason: '',
+        preview: `data:image/png;base64,${att.data}`, attachmentId: 'sha256-' + idx,
+        attachmentRef: { attachmentId: 'sha256-' + idx, mediaType: 'image/png', bytes: size, width: 4, height: 4 },
+      };
+    }
+    if (/^\.(exe|mp4|bmp|svg|heic)$/.test(ext)) {
+      return { id: `att-unsup-${idx}`, name, kind: 'unsupported', ext, mediaType: att.mediaType || '', size, status: 'unsupported', text: '', summary: '', reason: `不支持的附件格式「${ext}」` };
+    }
+    return {
+      id: `att-file-${idx}`, name, kind: 'text', ext, mediaType: att.mediaType || 'text/plain', size, status: 'ok',
+      text: `文本 ${name} 的正文`, summary: `已提取正文 ${name}`, reason: '',
+    };
+  });
+}
+
+/** 构造拖拽事件：记录 preventDefault/stopPropagation 调用次数，供断言默认行为被阻止。 */
+function makeDragEvent(types, files = []) {
+  const calls = { preventDefault: 0, stopPropagation: 0 };
+  return {
+    event: {
+      dataTransfer: { types, files, dropEffect: '' },
+      preventDefault() { calls.preventDefault += 1; },
+      stopPropagation() { calls.stopPropagation += 1; },
+    },
+    calls,
+  };
+}
+
+async function waitForBoot(boot, predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await boot.settle(2);
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  throw new Error('waitForBoot timeout: ' + textOf(boot.tree()).slice(0, 400));
+}
+
+function composeForm(boot) {
+  return findAll(boot.tree(), node => hasClass(node, 'tc-compose'))[0];
+}
+
+function attachmentItems(boot) {
+  return findAll(boot.tree(), node => hasClass(node, 'tc-att-item'));
+}
+
+function attachmentNotices(boot) {
+  return findAll(boot.tree(), node => hasClass(node, 'tc-att-notice'));
+}
+
+function attachmentNames(boot) {
+  return attachmentItems(boot).map(node => textOf(findAll(node, n => hasClass(n, 'tc-att-name'))[0] || ''));
+}
+
+async function dropOnCompose(boot, files) {
+  const form = composeForm(boot);
+  assert.ok(form, 'compose form should be rendered');
+  const drop = makeDragEvent(['Files'], files);
+  boot.runtime.act(() => form.props.onDrop(drop.event));
+  assert.equal(drop.calls.preventDefault, 1, 'drop 必须阻止浏览器默认打开文件');
+  assert.equal(drop.calls.stopPropagation, 1, 'drop 不得冒泡给宿主 document 监听');
+}
+
+test('compose drop target highlights on file drag, keeps state across nested enter/leave and clears on leave/drop', async () => {
+  const boot = bootClient({ cards: [], onAction: async () => ({ ok: true }) });
+  await boot.settle();
+  let form = composeForm(boot);
+  assert.ok(form, 'compose form rendered for empty library');
+  for (const prop of ['onDragEnter', 'onDragOver', 'onDragLeave', 'onDrop']) {
+    assert.equal(typeof form.props[prop], 'function', `${prop} bound on compose form`);
+  }
+  // 非文件拖拽不接管
+  const textDrag = makeDragEvent(['text/plain']);
+  boot.runtime.act(() => form.props.onDragEnter(textDrag.event));
+  assert.equal(textDrag.calls.preventDefault, 0);
+  assert.equal(textDrag.calls.stopPropagation, 0);
+  assert.equal(findAll(boot.tree(), n => hasClass(n, 'tc-drop-mask')).length, 0);
+  // 文件拖入 → 高亮遮罩 + 通知宿主重置全视口遮罩
+  const enter1 = makeDragEvent(['Files']);
+  boot.runtime.act(() => form.props.onDragEnter(enter1.event));
+  assert.equal(enter1.calls.preventDefault, 1);
+  assert.equal(enter1.calls.stopPropagation, 1);
+  assert.equal(findAll(boot.tree(), n => hasClass(n, 'tc-drop-mask')).length, 1);
+  assert.equal(composeForm(boot).props['data-drop-active'], 'true');
+  assert.ok(boot.state.windowEvents.includes('dragend'), 'dispatch dragend to reset host overlay');
+  // 嵌套子元素间移动：enter 新元素 + leave 旧元素，高亮不闪烁不消失
+  boot.runtime.act(() => form.props.onDragEnter(makeDragEvent(['Files']).event));
+  boot.runtime.act(() => form.props.onDragLeave(makeDragEvent(['Files']).event));
+  assert.equal(findAll(boot.tree(), n => hasClass(n, 'tc-drop-mask')).length, 1, 'nested move keeps highlight');
+  // 拖离输入区 → 清除
+  const leaveOut = makeDragEvent(['Files']);
+  boot.runtime.act(() => form.props.onDragLeave(leaveOut.event));
+  assert.equal(leaveOut.calls.stopPropagation, 1);
+  assert.equal(findAll(boot.tree(), n => hasClass(n, 'tc-drop-mask')).length, 0);
+  assert.equal(composeForm(boot).props['data-drop-active'], 'false');
+  // 再次拖入并 dragover → preventDefault + dropEffect=copy
+  boot.runtime.act(() => composeForm(boot).props.onDragEnter(makeDragEvent(['Files']).event));
+  const over = makeDragEvent(['Files']);
+  boot.runtime.act(() => composeForm(boot).props.onDragOver(over.event));
+  assert.equal(over.calls.preventDefault, 1);
+  assert.equal(over.calls.stopPropagation, 1);
+  assert.equal(over.event.dataTransfer.dropEffect, 'copy');
+  // 无文件 drop → 阻止默认、清除高亮
+  const emptyDrop = makeDragEvent(['Files'], []);
+  boot.runtime.act(() => composeForm(boot).props.onDrop(emptyDrop.event));
+  assert.equal(emptyDrop.calls.preventDefault, 1);
+  assert.equal(findAll(boot.tree(), n => hasClass(n, 'tc-drop-mask')).length, 0);
+  boot.unmount();
+});
+
+test('dropped files join one ordered queue with image previews, file cards, content dedupe and per-item notices', async () => {
+  const boot = bootClient({ cards: [], onAction: async body => {
+    if (body.action === 'processAttachments') {
+      return { ok: true, attachmentResult: { items: fakeAttachmentItems(body.attachments), contextText: '', counts: {}, limitsApplied: DRAG_LIMITS } };
+    }
+    return { ok: true };
+  } });
+  await boot.settle();
+  const textarea = findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0];
+  boot.change(textarea, '请帮我分析这些文件');
+  // 单拖图片
+  await dropOnCompose(boot, [dragFile('photo.png', 'image/png', 'PNGDATA-1')]);
+  await waitForBoot(boot, () => attachmentItems(boot).length === 1);
+  let items = attachmentItems(boot);
+  assert.equal(items[0].props['data-att-kind'], 'image');
+  assert.equal(items[0].props['data-att-status'], 'ok');
+  const thumb = findAll(items[0], n => hasClass(n, 'tc-att-thumb'))[0];
+  assert.ok(thumb && thumb.type === 'img' && String(thumb.props.src).startsWith('data:image/png;base64,'), 'image shows thumbnail preview');
+  assert.equal(attachmentNames(boot)[0], 'photo.png');
+  // 多拖：非图片 + 与已有内容相同的不同名文件 + 同名不同内容 + 不支持类型 + 读取失败
+  await dropOnCompose(boot, [
+    dragFile('notes.txt', 'text/plain', 'hello world'),
+    dragFile('photo-copy.png', 'image/png', 'PNGDATA-1'),
+    dragFile('photo.png', 'image/png', 'PNGDATA-2'),
+    dragFile('virus.exe', 'application/octet-stream', 'MZ...'),
+    { name: 'broken.png', type: 'image/png', size: 5, _fail: true },
+  ]);
+  await waitForBoot(boot, () => attachmentItems(boot).length === 3 && attachmentNotices(boot).length >= 3);
+  assert.deepEqual(attachmentNames(boot), ['photo.png', 'notes.txt', 'photo.png'], 'queue order preserved; same name with different content allowed');
+  items = attachmentItems(boot);
+  assert.equal(items[1].props['data-att-kind'], 'text');
+  assert.equal(findAll(items[1], n => hasClass(n, 'tc-att-thumb')).length, 0);
+  assert.equal(textOf(findAll(items[1], n => hasClass(n, 'tc-att-filecard'))[0]), 'TXT', 'non-image shows file card');
+  const noticesText = attachmentNotices(boot).map(n => textOf(n));
+  assert.ok(noticesText.some(t => t.includes('photo-copy.png') && t.includes('完全相同')), 'content duplicate reported');
+  assert.ok(noticesText.some(t => t.includes('virus.exe') && t.includes('不支持')), 'unsupported type reported');
+  assert.ok(noticesText.some(t => t.includes('broken.png') && t.includes('读取失败')), 'read failure reported per item');
+  // 文字未被清空
+  assert.equal(findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0].props.value, '请帮我分析这些文件');
+  // 连续拖入：再拖同内容 photo.png（PNGDATA-2）→ 去重提示，不新增
+  await dropOnCompose(boot, [dragFile('photo-again.png', 'image/png', 'PNGDATA-2')]);
+  await waitForBoot(boot, () => attachmentNotices(boot).length >= 4);
+  assert.equal(attachmentItems(boot).length, 3, 'duplicate by content does not enter queue');
+  // 单个移除：移除第二个 photo.png（同名不同内容）
+  const removeButtons = findAll(attachmentItems(boot)[2], n => hasClass(n, 'tc-att-remove'));
+  assert.equal(removeButtons.length, 1);
+  boot.click(removeButtons[0]);
+  await boot.settle(3);
+  assert.deepEqual(attachmentNames(boot), ['photo.png', 'notes.txt']);
+  // 清空：队列与提示一起清空，文字保留
+  const clearLabel = boot.dicts().zh.attachmentClearAll;
+  const clearBtn = findAll(boot.tree(), n => n.type === 'button' && textOf(n) === clearLabel)[0];
+  assert.ok(clearBtn, 'clear button present');
+  boot.click(clearBtn);
+  await boot.settle(3);
+  assert.equal(attachmentItems(boot).length, 0);
+  assert.equal(attachmentNotices(boot).length, 0);
+  assert.equal(findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0].props.value, '请帮我分析这些文件');
+  boot.unmount();
+});
+
+test('attachments are sent with the background job, kept on send failure, retried without duplication and cleared on success', async () => {
+  const calls = [];
+  let workJobAttempts = 0;
+  const boot = bootClient({ cards: [], onAction: async body => {
+    calls.push(body);
+    if (body.action === 'processAttachments') {
+      return { ok: true, attachmentResult: { items: fakeAttachmentItems(body.attachments), contextText: '', counts: {}, limitsApplied: DRAG_LIMITS } };
+    }
+    if (body.action === 'createWorkJob') {
+      workJobAttempts += 1;
+      if (workJobAttempts === 1) return { ok: false, error: '模拟发送失败' };
+      return { ok: true, job: { id: 'job-1', status: 'queued', title: body.title || '', requirement: body.requirement, attachments: body.attachmentResult }, stats: { running: 0, queued: 1, waitingUser: 0, maxConcurrent: 3 } };
+    }
+    return { ok: true };
+  } });
+  await boot.settle();
+  const textarea = findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0];
+  boot.change(textarea, '分析两个附件并给结论');
+  await dropOnCompose(boot, [dragFile('photo.png', 'image/png', 'PNGDATA-1'), dragFile('notes.txt', 'text/plain', 'hello')]);
+  await waitForBoot(boot, () => attachmentItems(boot).length === 2);
+  const findQueueBtn = () => findAll(boot.tree(), n => n.type === 'button' && textOf(n).includes('后台做功课并继续新建'))[0];
+  boot.click(findQueueBtn());
+  await waitForBoot(boot, () => calls.filter(c => c.action === 'createWorkJob').length === 1);
+  const first = calls.filter(c => c.action === 'createWorkJob')[0];
+  assert.deepEqual(first.attachments, [], '后台作业不再重传原始 base64');
+  assert.ok(first.attachmentResult && Array.isArray(first.attachmentResult.items));
+  assert.deepEqual(first.attachmentResult.items.map(i => i.name), ['photo.png', 'notes.txt'], '发送顺序与队列一致');
+  assert.ok(first.attachmentResult.contextText.includes('photo.png') && first.attachmentResult.contextText.includes('notes.txt'));
+  assert.equal(first.attachmentResult.items.some(i => 'preview' in i || '_rawData' in i), false, '发送体不带仅前端字段');
+  // 发送失败：文字与全部附件保留
+  await boot.settle(4);
+  assert.equal(findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0].props.value, '分析两个附件并给结论');
+  assert.equal(attachmentItems(boot).length, 2);
+  assert.ok(textOf(boot.tree()).includes('模拟发送失败'));
+  // 重试成功：请求不重复追加附件，成功后清空文字与附件
+  boot.click(findQueueBtn());
+  await waitForBoot(boot, () => calls.filter(c => c.action === 'createWorkJob').length === 2 && attachmentItems(boot).length === 0);
+  const second = calls.filter(c => c.action === 'createWorkJob')[1];
+  assert.deepEqual(second.attachmentResult.items.map(i => i.name), ['photo.png', 'notes.txt']);
+  assert.equal(findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0].props.value, '');
+  boot.unmount();
+});
+
+test('clarify and final create carry the attachment context; failed create keeps text and attachments for retry', async () => {
+  const calls = [];
+  let createAttempts = 0;
+  const boot = bootClient({ cards: [], onAction: async body => {
+    calls.push(body);
+    if (body.action === 'processAttachments') {
+      return { ok: true, attachmentResult: { items: fakeAttachmentItems(body.attachments), contextText: '', counts: {}, limitsApplied: DRAG_LIMITS } };
+    }
+    if (body.action === 'clarify') {
+      return { ok: true, status: 'clear', refinedRequirement: '整合后的需求：分析 photo.png 与 notes.txt', summary: '已整理', recommendedSkills: [], skillRecommendations: [] };
+    }
+    if (body.action === 'create') {
+      createAttempts += 1;
+      if (createAttempts === 1) return { ok: false, error: '模拟建卡失败' };
+      return { ok: true, card: summaryCard({ id: 'card-drag-1', title: body.title || '新任务', requirement: body.requirement, attachments: body.attachments || null }), sessionId: null };
+    }
+    return { ok: true };
+  } });
+  await boot.settle();
+  const textarea = findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0];
+  boot.change(textarea, '分析这两个附件');
+  await dropOnCompose(boot, [dragFile('photo.png', 'image/png', 'PNGDATA-1'), dragFile('notes.txt', 'text/plain', 'hello')]);
+  await waitForBoot(boot, () => attachmentItems(boot).length === 2);
+  // 提交 → clarify 携带 attachmentContext（含两个附件，顺序一致）
+  boot.submit(composeForm(boot));
+  await waitForBoot(boot, () => calls.some(c => c.action === 'clarify'));
+  const clarifyCall = calls.filter(c => c.action === 'clarify')[0];
+  assert.ok(typeof clarifyCall.attachmentContext === 'string');
+  assert.ok(clarifyCall.attachmentContext.indexOf('photo.png') >= 0 && clarifyCall.attachmentContext.indexOf('notes.txt') >= 0);
+  assert.ok(clarifyCall.attachmentContext.indexOf('photo.png') < clarifyCall.attachmentContext.indexOf('notes.txt'));
+  const findConfirmBtn = () => findAll(boot.tree(), n => n.type === 'button' && textOf(n) === '确认并创建任务卡片')[0];
+  await waitForBoot(boot, () => Boolean(findConfirmBtn()));
+  // 第一次建卡失败 → 文字与附件保留
+  boot.click(findConfirmBtn());
+  await waitForBoot(boot, () => calls.filter(c => c.action === 'create').length === 1);
+  await boot.settle(4);
+  assert.equal(findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0].props.value, '分析这两个附件');
+  assert.equal(attachmentItems(boot).length, 2);
+  assert.ok(textOf(boot.tree()).includes('模拟建卡失败'));
+  const firstCreate = calls.filter(c => c.action === 'create')[0];
+  assert.deepEqual(firstCreate.attachments.items.map(i => i.name), ['photo.png', 'notes.txt']);
+  assert.ok(firstCreate.attachments.contextText.includes('photo.png'));
+  // 重试成功 → 清空文字与附件，建卡请求 attachments 仍只含两项
+  boot.click(findConfirmBtn());
+  await waitForBoot(boot, () => calls.filter(c => c.action === 'create').length === 2 && attachmentItems(boot).length === 0);
+  const secondCreate = calls.filter(c => c.action === 'create')[1];
+  assert.deepEqual(secondCreate.attachments.items.map(i => i.name), ['photo.png', 'notes.txt']);
+  assert.equal(findAll(boot.tree(), n => n.props?.id === 'tc-requirement-input')[0].props.value, '');
+  boot.unmount();
+});
+
+test('attachment limits follow host/settings rules, reject per item with notices and queue consecutive drops in order', async () => {
+  const processCalls = [];
+  const boot = bootClient({
+    cards: [],
+    onSettings: async () => ({ ok: true, settings: { attachmentMaxFileMB: 1, attachmentMaxTotalMB: 1, attachmentContextChars: 24000 }, defaults: {}, writable: true, modelCatalog: { providers: [], errors: [], defaultRoute: null } }),
+    onAction: async body => {
+      if (body.action === 'processAttachments') {
+        processCalls.push(body);
+        return { ok: true, attachmentResult: { items: fakeAttachmentItems(body.attachments), contextText: '', counts: {}, limitsApplied: { ...DRAG_LIMITS, maxFileBytes: 1024 * 1024, maxTotalBytes: 1024 * 1024 } } };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  // 连续两批拖入（第一批尚未处理完就 drop 第二批）→ 顺序保持、不丢失
+  await dropOnCompose(boot, [dragFile('first.txt', 'text/plain', 'first')]);
+  await dropOnCompose(boot, [dragFile('second.txt', 'text/plain', 'second')]);
+  await waitForBoot(boot, () => attachmentItems(boot).length === 2);
+  assert.deepEqual(attachmentNames(boot), ['first.txt', 'second.txt'], 'consecutive drops queued in order');
+  // 单文件超限（1.5MB > 1MB）→ 前端直接拒绝并提示，同批合法文件照常处理
+  await dropOnCompose(boot, [dragFile('big.txt', 'text/plain', Buffer.alloc(1024 * 1024 + 512 * 1024, 0x41)), dragFile('small.txt', 'text/plain', 'ok')]);
+  await waitForBoot(boot, () => attachmentNames(boot).includes('small.txt'));
+  assert.equal(attachmentNames(boot).includes('big.txt'), false);
+  let notices = attachmentNotices(boot).map(n => textOf(n));
+  assert.ok(notices.some(t => t.includes('big.txt') && t.includes('超过单文件上限')), 'oversize file reported');
+  const lastProcess = processCalls[processCalls.length - 1];
+  assert.equal(lastProcess.attachments.some(a => a.name === 'big.txt'), false, 'oversize file not sent to backend');
+  // 累计总量超限：再拖 0.9MB + 0.5MB，第一个通过，第二个因累计 >1MB 被拒
+  await dropOnCompose(boot, [dragFile('half-a.bin', 'application/octet-stream', Buffer.alloc(900 * 1024, 0x42)), dragFile('half-b.txt', 'text/plain', Buffer.alloc(512 * 1024, 0x43))]);
+  await waitForBoot(boot, () => attachmentNames(boot).includes('half-a.bin') && attachmentNotices(boot).some(n => textOf(n).includes('half-b.txt')));
+  assert.equal(attachmentNames(boot).includes('half-b.txt'), false);
+  notices = attachmentNotices(boot).map(n => textOf(n));
+  assert.ok(notices.some(t => t.includes('half-b.txt') && t.includes('累计总大小')), 'cumulative total limit reported');
+  // 图片数量上限（宿主默认 20 张/消息）：再拖 21 张不同内容的图片 → 前 20 张进入队列，第 21 张逐项提示
+  const images = Array.from({ length: 21 }, (_, i) => dragFile(`pic-${i + 1}.png`, 'image/png', `PNG-CONTENT-${i + 1}`));
+  await dropOnCompose(boot, images);
+  await waitForBoot(boot, () => attachmentItems(boot).filter(n => n.props['data-att-kind'] === 'image').length === 20 && attachmentNotices(boot).some(n => textOf(n).includes('pic-21.png')));
+  notices = attachmentNotices(boot).map(n => textOf(n));
+  assert.ok(notices.some(t => t.includes('pic-21.png') && t.includes('图片数量超过单条消息上限')), 'image count limit reported');
+  const imageProcess = processCalls.filter(c => c.attachments.some(a => a.name.startsWith('pic-')));
+  assert.equal(imageProcess.length, 1);
+  assert.equal(imageProcess[0].attachments.length, 20);
+  assert.equal(imageProcess[0].attachments.some(a => a.name === 'pic-21.png'), false);
   boot.unmount();
 });
 
