@@ -33,6 +33,10 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      - name: Install Node dependencies
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm install --omit=peer --no-package-lock --no-audit --no-fund --registry=https://registry.npmjs.org
 
       # 解析本次发布的 tag 并导出 TAG / VERSION 给后续步骤。
       # 原实现直接拿 GITHUB_REF_NAME 和 package.json 比对：tag 推送时没问题，
