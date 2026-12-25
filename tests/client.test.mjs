@@ -2442,3 +2442,106 @@ test('UI language switch lives in settings and applies after saving', async () =
   assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-title'))[0].children[0], '做出来');
   boot.unmount();
 });
+
+test('client removes irrelevant clarify questions, keeps remaining answers, and submits only the remaining ones', async () => {
+  const calls = [];
+  let clarifyRound = 0;
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      calls.push(body);
+      if (body.action === 'clarify') {
+        clarifyRound += 1;
+        if (clarifyRound === 1) {
+          return {
+            status: 'needs_clarification', round: 1, maxRounds: 3,
+            questionItems: [
+              { id: 'q1', question: '目标平台是什么？', options: [{ label: 'Web' }, { label: '桌面' }] },
+              { id: 'q2', question: '要不要支持离线？', options: [{ label: '要' }, { label: '不要' }] },
+              { id: 'q3', question: '预算多少？' },
+            ],
+            questions: ['目标平台是什么？', '要不要支持离线？', '预算多少？'],
+            skillRecommendations: [], recommendedSkills: [],
+          };
+        }
+        return { status: 'clear', refinedRequirement: '做一个网页', summary: 'ok', skillRecommendations: [], recommendedSkills: [] };
+      }
+      if (body.action === 'skillCatalog') return { skills: [] };
+      if (body.action === 'rankSkills') return { items: [], window: [], total: 0, count: 8, offset: 0, reranked: false, rerankError: '', skillRecommendations: [], recommendedSkills: [] };
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0], '帮我做一个网页');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle(6);
+  let tree = boot.tree();
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-question-item')).length, 3);
+  // 给第 2 题填写补充答案
+  boot.change(findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-clarify-other-1')[0], '要离线');
+  tree = boot.tree();
+  // 删除第 1 题（平台）与第 3 题（预算），只保留第 2 题
+  boot.click(findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-question-delete'))[0]);
+  tree = boot.tree();
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-question-item')).length, 2);
+  boot.click(findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-question-delete'))[1]);
+  tree = boot.tree();
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-question-item')).length, 1);
+  assert.equal(findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-clarify-other-0')[0].props.value, '要离线');
+  boot.click(findAll(tree, node => node.type === 'button' && textOf(node) === '提交回答，继续澄清')[0]);
+  await boot.settle(6);
+  const clarifyCalls = calls.filter(call => call.action === 'clarify');
+  const submitted = clarifyCalls[clarifyCalls.length - 1];
+  assert.equal(submitted.history.length, 1);
+  assert.deepEqual(submitted.history[0].questions.map(item => item.id), ['q2']);
+  assert.equal(submitted.history[0].answers.q2, '要离线');
+  assert.ok(textOf(boot.tree()).includes('确认需求边界'));
+  boot.unmount();
+});
+
+test('client lets the user remove every clarify question and generate the final requirement directly', async () => {
+  const calls = [];
+  let clarifyRound = 0;
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      calls.push(body);
+      if (body.action === 'clarify') {
+        clarifyRound += 1;
+        if (clarifyRound === 1) {
+          return {
+            status: 'needs_clarification', round: 1, maxRounds: 3,
+            questionItems: [{ id: 'q1', question: '目标平台是什么？' }, { id: 'q2', question: '预算多少？' }],
+            questions: ['目标平台是什么？', '预算多少？'],
+            skillRecommendations: [], recommendedSkills: [],
+          };
+        }
+        return { status: 'clear', refinedRequirement: '保留原始需求', summary: '', skillRecommendations: [], recommendedSkills: [] };
+      }
+      if (body.action === 'skillCatalog') return { skills: [] };
+      if (body.action === 'rankSkills') return { items: [], window: [], total: 0, count: 8, offset: 0, reranked: false, rerankError: '', skillRecommendations: [], recommendedSkills: [] };
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0], '做一个网页');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle(6);
+  let tree = boot.tree();
+  for (let i = 0; i < 2; i += 1) {
+    boot.click(findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-question-delete'))[0]);
+    tree = boot.tree();
+  }
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-question-item')).length, 0);
+  assert.ok(findAll(tree, node => hasClass(node, 'tc-clarify-empty')).some(node => textOf(node).includes('已删除全部问题')));
+  const generate = findAll(tree, node => node.type === 'button' && textOf(node) === '直接生成需求')[0];
+  assert.ok(generate, 'empty question list offers direct final generation');
+  boot.click(generate);
+  await boot.settle(6);
+  const clarifyCalls = calls.filter(call => call.action === 'clarify');
+  const submitted = clarifyCalls[clarifyCalls.length - 1];
+  assert.equal(submitted.forceFinalize, true);
+  assert.equal(submitted.history.length, 0);
+  assert.ok(textOf(boot.tree()).includes('确认需求边界'));
+  boot.unmount();
+});

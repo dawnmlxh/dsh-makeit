@@ -555,6 +555,9 @@ window.__ModuleLoader__.load({
         clarifyCancel: '取消澄清',
         clarifyErrAnswer: '请先回答上面的问题。',
         clarifyErrRefined: '澄清后的需求不能为空。',
+        clarifyDeleteQuestion: '删除问题',
+        clarifyNoQuestions: '已删除全部问题。可以点击下方「直接生成需求」继续，或取消后重新填写。',
+        clarifyGenerateFinal: '直接生成需求',
         clarifyContinueHint: '请先完成上方需求澄清',
         clarifyReviewHeading: '确认需求边界',
         clarifyReviewIntro: '请确认下面的完整需求；确认后才会创建任务卡片。你可以直接修改文字。',
@@ -1089,6 +1092,9 @@ window.__ModuleLoader__.load({
         clarifyCancel: 'Cancel clarification',
         clarifyErrAnswer: 'Answer the questions above first.',
         clarifyErrRefined: 'The clarified requirement cannot be empty.',
+        clarifyDeleteQuestion: 'Remove question',
+        clarifyNoQuestions: 'All questions were removed. Choose "Generate requirement" below to continue, or cancel and edit the request.',
+        clarifyGenerateFinal: 'Generate requirement',
         clarifyContinueHint: 'Finish the clarification above first',
         clarifyReviewHeading: 'Confirm the requirement boundary',
         clarifyReviewIntro: 'Review the complete requirement below. The task card is created only after you confirm; you can edit the text directly.',
@@ -1751,6 +1757,10 @@ window.__ModuleLoader__.load({
       ".tc-questions{display:flex;flex-direction:column;gap:8px;margin:0;padding-left:20px;color:var(--tc-text);font-size:13px;line-height:1.6;min-width:0;}",
       ".tc-questions li::marker{color:var(--tc-sub);font-weight:600;}",
       ".tc-question-item{margin:0;min-width:0;}",
+      ".tc-question-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;}",
+      ".tc-question-head .tc-question-text{flex:1 1 auto;min-width:0;}",
+      ".tc-question-delete{flex:0 0 auto;min-height:28px;padding:0 8px;font-size:12px;white-space:nowrap;}",
+      ".tc-clarify-empty{margin:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
       ".tc-question-text{color:var(--tc-text);font-weight:600;overflow-wrap:anywhere;}",
       ".tc-question-why{margin:4px 0 8px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
       ".tc-option-group{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
@@ -3537,6 +3547,36 @@ window.__ModuleLoader__.load({
             } finally {
               if (aliveRef.current) setClarifyBusy(false);
             }
+          };
+
+          /**
+           * 删除当前轮里与需求无关的澄清问题：只改本地待提交的问题列表与对应答案，
+           * 不写入历史；被删问题不会出现在本轮提交的 history 中。
+           */
+          const removeClarifyQuestion = itemId => {
+            if (clarifyBusy || creating) return;
+            setClarify(previous => {
+              if (!previous || previous.stage !== 'questions') return previous;
+              const currentItems = Array.isArray(previous.items) && previous.items.length > 0
+                ? previous.items
+                : normalizeClarifyItems({ questions: previous.questions });
+              const nextItems = currentItems.filter(item => item.id !== itemId);
+              if (nextItems.length === currentItems.length) return previous;
+              return { ...previous, items: nextItems, questions: nextItems.map(item => item.question) };
+            });
+            setClarifyAnswers(previous => {
+              if (!Object.prototype.hasOwnProperty.call(previous, itemId)) return previous;
+              const next = { ...previous };
+              delete next[itemId];
+              return next;
+            });
+            setClarifyOtherAnswers(previous => {
+              if (!Object.prototype.hasOwnProperty.call(previous, itemId)) return previous;
+              const next = { ...previous };
+              delete next[itemId];
+              return next;
+            });
+            if (clarifyError) setClarifyError('');
           };
 
           const submitClarifyAnswer = async ({ recommendedOnly = false, forceFinalize = false } = {}) => {
@@ -5614,7 +5654,16 @@ window.__ModuleLoader__.load({
                   const hasOptions = Array.isArray(item.options) && item.options.length > 0;
                   const answerId = `tc-clarify-${hasOptions ? 'other' : 'free'}-${itemIndex}`;
                   return h('li', { key: item.id, className: 'tc-question-item' },
-                    h('div', { className: 'tc-question-text' }, item.question),
+                    h('div', { className: 'tc-question-head' },
+                      h('div', { className: 'tc-question-text' }, item.question),
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost tc-question-delete',
+                        disabled: clarifyBusy || creating,
+                        'aria-label': `${text.clarifyDeleteQuestion}：${item.question}`,
+                        title: text.clarifyDeleteQuestion,
+                        onClick: () => removeClarifyQuestion(item.id),
+                      }, text.clarifyDeleteQuestion)),
                     item.why ? h('p', { className: 'tc-question-why' }, `${text.clarifyWhy}：${item.why}`) : null,
                     hasOptions
                       ? h('div', { className: 'tc-option-group' },
@@ -5666,6 +5715,9 @@ window.__ModuleLoader__.load({
                         },
                       })));
                 })),
+                items.length === 0
+                  ? h('p', { className: 'tc-clarify-empty', role: 'status' }, text.clarifyNoQuestions)
+                  : null,
                 h('div', { className: 'tc-field' },
                   h('label', { className: 'tc-label', htmlFor: 'tc-clarify-answer' }, text.clarifyAnswerLabel),
                   h('textarea', {
@@ -5693,7 +5745,7 @@ window.__ModuleLoader__.load({
                     className: 'tc-btn tc-btn-ghost',
                     disabled: clarifyBusy || creating,
                     onClick: () => { void submitClarifyAnswer({ recommendedOnly: true, forceFinalize: true }); },
-                  }, text.clarifySkipRecommended),
+                  }, items.length === 0 ? text.clarifyGenerateFinal : text.clarifySkipRecommended),
                   h('button', {
                     type: 'button',
                     className: 'tc-btn tc-btn-ghost',
