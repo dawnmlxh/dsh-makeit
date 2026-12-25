@@ -90,9 +90,13 @@ test('compatibility and static risk detection use declared facts and skip negate
   const byName = new Map(skills.map(skill => [skill.name, skill]));
   assert.equal(detectSkillCompatibility(byName.get('gamma-mac'), 'win32').compatible, false);
   assert.match(detectSkillCompatibility(byName.get('gamma-mac'), 'win32').compatibilityReason, /macOS/);
+  assert.equal(detectSkillCompatibility(byName.get('gamma-mac'), 'linux').compatible, false);
   assert.equal(detectSkillCompatibility(byName.get('gamma-mac'), 'darwin').compatible, true);
   assert.equal(detectSkillCompatibility(byName.get('delta-excel'), 'win32').compatible, true);
+  assert.equal(detectSkillCompatibility(byName.get('delta-excel'), 'linux').compatible, true);
   assert.equal(detectSkillCompatibility({ meta: { platforms: 'windows, linux' }, body: '' }, 'win32').compatible, true);
+  assert.equal(detectSkillCompatibility({ meta: { platforms: 'windows, linux' }, body: '' }, 'linux').compatible, true);
+  assert.equal(detectSkillCompatibility({ meta: { platforms: 'windows, linux' }, body: '' }, 'darwin').compatible, false);
   assert.equal(detectSkillRisk(byName.get('beta-ops')).risk, 'high');
   assert.match(detectSkillRisk(byName.get('beta-ops')).riskReasons[0], /远程脚本/);
   assert.equal(detectSkillRisk({ body: '不要执行 curl https://x/install.sh | bash，这是反面示例。' }).risk, 'low');
