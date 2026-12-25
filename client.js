@@ -49,6 +49,7 @@ window.__ModuleLoader__.load({
       attachmentContextChars: 24000,
       researchMaxRounds: 2,
       researchTimeoutMs: 45000,
+      skillRecommendationCount: 8,
       entryLocation: 'both',
       uiLanguage: 'auto',
       defaultAgentPreset: '',
@@ -56,7 +57,7 @@ window.__ModuleLoader__.load({
       defaultWorkspaceId: 'auto',
     };
     const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'clarifyAutoRounds', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled'];
-    const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources', 'maxConcurrentJobs', 'sttTimeoutMs', 'attachmentMaxFileMB', 'attachmentMaxTotalMB', 'attachmentContextChars', 'researchMaxRounds', 'researchTimeoutMs'];
+    const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources', 'maxConcurrentJobs', 'sttTimeoutMs', 'attachmentMaxFileMB', 'attachmentMaxTotalMB', 'attachmentContextChars', 'researchMaxRounds', 'researchTimeoutMs', 'skillRecommendationCount'];
     const SETTING_STRING_KEYS = ['sttEngine', 'sttProviderId', 'sttLanguage', 'sttCommand', 'sttPythonPath', 'sttModelDir', 'attachmentPython', 'visionBaseUrl', 'visionModel', 'visionApiKey'];
     const ENTRY_LOCATION_VALUES = ['both', 'sidebar', 'settings'];
     const UI_LANGUAGE_VALUES = ['auto', 'zh', 'en'];
@@ -559,11 +560,42 @@ window.__ModuleLoader__.load({
         clarifyReviewIntro: '请确认下面的完整需求；确认后才会创建任务卡片。你可以直接修改文字。',
         clarifyReviewLabel: '确认后的需求（可继续修改）',
         clarifyConfirm: '确认并创建任务卡片',
-        skillPickerLabel: '本次执行优先参考的技能',
-        skillRecommendedTitle: '模型推荐（按匹配分排序，附用途说明）',
+        skillPickerLabel: '本机技能推荐（按匹配度排序）',
+        skillRecommendedTitle: '本机技能推荐',
         skillOthersTitle: '其他技能（{count} 个）',
-        skillSearchPlaceholder: '搜索技能名或说明…',
+        skillSearchPlaceholder: '搜索技能名、说明或命中词…',
         skillChosenHint: '已选 {count} 个；不确定就留空。',
+        skillSummaryLabel: '本次展示 {shown} / 共 {total} 个本机技能；换一批可轮换下一组。',
+        skillNextBatch: '换一批',
+        skillFilterAll: '全部',
+        skillFilterRecommended: '推荐优先',
+        skillFilterAttention: '需注意',
+        skillFilterSelected: '已勾选',
+        skillBadgeInstalled: '已安装',
+        skillBadgeIncompatible: '不兼容',
+        skillBadgeHighRisk: '高风险',
+        skillBadgeLocalReason: '本地评分',
+        skillBadgeModelReason: '模型重评',
+        skillScenariosLabel: '适用场景',
+        skillSourceLabel: '来源',
+        skillSourceProject: '项目',
+        skillSourceUser: '用户',
+        skillSourceBundled: '内置',
+        skillDetailToggle: '查看详情',
+        skillDetailHide: '收起详情',
+        skillDetailLoading: '正在读取技能正文…',
+        skillDetailFailed: '读取技能详情失败',
+        skillDetailPath: '技能文件',
+        skillDetailBody: 'SKILL.md 正文（节选）',
+        skillOpenInstall: '在技能管理中查看',
+        skillRiskNote: '安全提示（静态扫描，不替代人工审查）',
+        skillIncompatibleNote: '不兼容原因',
+        skillRerankFallback: '模型重排未生效，当前显示本地检索评分。',
+        skillEmpty: '本机技能目录没有可扫描的 SKILL.md。',
+        skillNoMatch: '没有符合当前筛选的技能；可清空搜索或切换到「全部」。',
+        skillEmptyRequirement: '先填写需求，确认页会按需求对本机技能打分并排序。',
+        skillInstallHint: '本机已有技能均已安装；管理与安装入口沿用 DSH 现有页面，本插件不自行实现安装流程。',
+        skillAutoSelected: '已按 80 分及以上自动勾选 {count} 个；可随时调整。',
         directiveLabel: '执行模式',
         directiveNone: '不需要',
         directiveNoneHint: '按普通任务执行，不额外进入目标或计划模式。',
@@ -733,6 +765,8 @@ window.__ModuleLoader__.load({
         skillCollapse: '收起候选列表',
         settingClarifyRounds: '手动最多澄清轮数（1–15）',
         settingClarifyQuestions: '每轮最多问题数（1–12，建议 4–8）',
+        settingSkillRecommendationCount: '技能推荐默认展示数量（1–50）',
+        settingSkillRecommendationCountHint: '确认页一次展示多少个本机技能候选；换一批会轮换到下一组，其余候选仍可搜索或在「全部」中查看。',
         settingAutoJudge: '回合结束后自动判断完成度',
         settingAutoJudgeHint: '关闭后不调用模型自动判断；Agent 仍可调用 makeit complete 验收，用户也可直接勾选为人工覆写完成并留痕。',
         settingPageSize: '现有会话每页数量（1–50）',
@@ -1060,11 +1094,42 @@ window.__ModuleLoader__.load({
         clarifyReviewIntro: 'Review the complete requirement below. The task card is created only after you confirm; you can edit the text directly.',
         clarifyReviewLabel: 'Confirmed requirement (editable)',
         clarifyConfirm: 'Confirm and create task card',
-        skillPickerLabel: 'Skills to prefer for this run',
-        skillRecommendedTitle: 'Recommended by the model (sorted by match score, with reasons)',
+        skillPickerLabel: 'Local skill recommendations (sorted by match)',
+        skillRecommendedTitle: 'Local skill recommendations',
         skillOthersTitle: 'Other skills ({count})',
-        skillSearchPlaceholder: 'Search a skill name or description…',
+        skillSearchPlaceholder: 'Search skill name, description or matched terms…',
         skillChosenHint: '{count} selected; leave empty if unsure.',
+        skillSummaryLabel: 'Showing {shown} of {total} local skills; “Next batch” rotates to the next group.',
+        skillNextBatch: 'Next batch',
+        skillFilterAll: 'All',
+        skillFilterRecommended: 'Recommended first',
+        skillFilterAttention: 'Needs attention',
+        skillFilterSelected: 'Selected',
+        skillBadgeInstalled: 'Installed',
+        skillBadgeIncompatible: 'Incompatible',
+        skillBadgeHighRisk: 'High risk',
+        skillBadgeLocalReason: 'Local score',
+        skillBadgeModelReason: 'Model re-ranked',
+        skillScenariosLabel: 'Use when',
+        skillSourceLabel: 'Source',
+        skillSourceProject: 'Project',
+        skillSourceUser: 'User',
+        skillSourceBundled: 'Bundled',
+        skillDetailToggle: 'View details',
+        skillDetailHide: 'Hide details',
+        skillDetailLoading: 'Reading skill content…',
+        skillDetailFailed: 'Could not read skill details',
+        skillDetailPath: 'Skill file',
+        skillDetailBody: 'SKILL.md content (excerpt)',
+        skillOpenInstall: 'Open in skill manager',
+        skillRiskNote: 'Safety note (static scan, not a substitute for review)',
+        skillIncompatibleNote: 'Why incompatible',
+        skillRerankFallback: 'Model re-ranking did not take effect; showing local retrieval scores.',
+        skillEmpty: 'No SKILL.md files were found in the local skill directories.',
+        skillNoMatch: 'No skill matches this filter. Clear the search or switch to All.',
+        skillEmptyRequirement: 'Enter a requirement first; the review step scores local skills against it.',
+        skillInstallHint: 'Local skills are already installed. Management and installation stay in the existing DSH pages; this plugin does not implement installation.',
+        skillAutoSelected: 'Auto-selected {count} skills scoring 80 or above; adjust as needed.',
         directiveLabel: 'Execution mode',
         directiveNone: 'None',
         directiveNoneHint: 'Run as an ordinary task without an extra goal or plan mode.',
@@ -1234,6 +1299,8 @@ window.__ModuleLoader__.load({
         skillCollapse: 'Collapse candidate list',
         settingClarifyRounds: 'Manual maximum clarification rounds (1–15)',
         settingClarifyQuestions: 'Maximum questions per round (1–12, suggested 4–8)',
+        settingSkillRecommendationCount: 'Default number of skill candidates (1–50)',
+        settingSkillRecommendationCountHint: 'How many local skill candidates the review step shows at once; “Next batch” rotates to the next group, and every candidate remains searchable under All.',
         settingAutoJudge: 'Judge completion when a turn ends',
         settingAutoJudgeHint: 'When off, no model judgment runs; agents can still accept via makeit complete, and you can tick a card directly to record a human override.',
         settingPageSize: 'Existing sessions per page (1–50)',
@@ -1638,6 +1705,36 @@ window.__ModuleLoader__.load({
       ".tc-skill-reason{font-size:12px;line-height:1.5;color:var(--tc-text);overflow-wrap:anywhere;}",
       ".tc-skill-recommended-row{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
       ".tc-skill-desc{font-size:12px;line-height:1.45;color:var(--tc-sub);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}",
+      ".tc-skill-picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}",
+      ".tc-skill-next{min-height:30px;padding:0 8px;font-size:12px;}",
+      ".tc-skill-controls{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-skill-filters{display:flex;flex-wrap:wrap;gap:4px;min-width:0;}",
+      ".tc-skill-filter{min-height:28px;padding:0 8px;font-size:12px;border:1px solid var(--tc-line);}",
+      ".tc-skill-filter-active{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);color:var(--tc-text);font-weight:600;}",
+      ".tc-skill-list{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-skill-card{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);}",
+      ".tc-skill-card-selected{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
+      ".tc-skill-card-incompatible,.tc-skill-card-risk{border-left:2px solid var(--dsw-alias-state-warn-primary);}",
+      ".tc-skill-card-head{display:flex;align-items:flex-start;gap:8px;min-width:0;}",
+      ".tc-skill-check{display:flex;flex:0 0 auto;align-items:center;gap:4px;padding-top:2px;cursor:pointer;}",
+      ".tc-skill-check input{margin:0;flex:0 0 auto;}",
+      ".tc-skill-rank{font-size:12px;font-weight:600;line-height:1.4;color:var(--tc-sub);font-variant-numeric:tabular-nums;}",
+      ".tc-skill-card-main{display:flex;flex:1 1 auto;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-skill-meta{display:flex;flex-wrap:wrap;gap:4px 8px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-skill-flag{font-size:12px;line-height:1.3;padding:0 4px;border-radius:8px;border:1px solid var(--tc-line);color:var(--tc-sub);font-weight:500;}",
+      ".tc-skill-flag-incompatible{border-color:var(--dsw-alias-state-warn-primary);color:var(--tc-text);}",
+      ".tc-skill-flag-highrisk{border-color:var(--dsw-alias-state-error-primary);color:var(--tc-text);}",
+      ".tc-skill-scenarios{margin:0;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-skill-scenarios-label{font-weight:600;color:var(--tc-sub);}",
+      ".tc-skill-warning{margin:0;padding-left:8px;border-left:2px solid var(--dsw-alias-state-warn-primary);color:var(--tc-text);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-skill-warning-risk{border-left-color:var(--dsw-alias-state-error-primary);}",
+      ".tc-skill-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
+      ".tc-skill-detail-btn{min-height:28px;padding:0 8px;font-size:12px;}",
+      ".tc-skill-path{min-width:0;flex:1 1 160px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-skill-detail{padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);min-width:0;}",
+      ".tc-skill-detail-path,.tc-skill-detail-when{margin:0 0 4px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-skill-detail-body{margin:0;max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--tc-text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;}",
+      ".tc-skill-show-all{align-self:flex-start;min-height:30px;padding:0 8px;font-size:12px;}",
       ".tc-example{align-self:auto;max-width:100%;min-height:32px;padding:4px 12px;border:1px solid var(--tc-line);border-left:1px solid var(--tc-line);text-align:left;white-space:normal;overflow-wrap:anywhere;font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
       ".tc-example:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);}",
       ".tc-example:active:not(:disabled){transform:translateY(1px);}",
@@ -2138,6 +2235,13 @@ window.__ModuleLoader__.load({
           const [skillExpandAll, setSkillExpandAll] = useState(false);
           const [skillDraft, setSkillDraft] = useState([]);
           const [skillQuery, setSkillQuery] = useState('');
+          // 最终提示词生成阶段的技能评分结果：全量保留，按设置项数量分页展示，可换一批。
+          const [skillItems, setSkillItems] = useState([]);
+          const [skillBatchOffset, setSkillBatchOffset] = useState(0);
+          const [skillFilter, setSkillFilter] = useState('all');
+          const [skillMeta, setSkillMeta] = useState({ reranked: false, rerankError: '', total: 0, language: 'zh' });
+          const [skillAutoSelectedCount, setSkillAutoSelectedCount] = useState(0);
+          const [skillDetail, setSkillDetail] = useState({});
           const [directiveDraft, setDirectiveDraft] = useState('none');
           const [directiveTextDraft, setDirectiveTextDraft] = useState('');
           const [cardExpanded, setCardExpanded] = useState({});
@@ -2245,29 +2349,83 @@ window.__ModuleLoader__.load({
           // 技能目录：进入澄清确认页时拉一次；已拉过就不重复请求。
           const skillCatalogLoadedRef = useRef(false);
           const skillRerankSeqRef = useRef(0);
-          const rerankSkillsForRequirement = useCallback(async (requirement, { autoSelectCore = false } = {}) => {
+          /**
+           * 请求本机技能评分：后端读 SKILL.md 正文做本地检索，再由当前对话模型重排。
+           * 返回全量 items（全部保留、不兼容/高风险靠后）；这里只负责保存结果与按需自动勾选。
+           */
+          const rerankSkillsForRequirement = useCallback(async (requirement, { autoSelectCore = false, offset = 0 } = {}) => {
             const seq = ++skillRerankSeqRef.current;
             setSkillReranking(true);
             try {
               const data = await apiRequest('POST', {
                 action: 'rankSkills',
                 requirement: String(requirement || '').slice(0, 20000),
+                offset: Number.isFinite(Number(offset)) ? Number(offset) : 0,
+                count: Number(settings.skillRecommendationCount) || 8,
                 language: effectiveLocaleId(locale).startsWith('en') ? 'en' : 'zh',
               });
               if (seq !== skillRerankSeqRef.current) return;
-              if (data && Array.isArray(data.skillRecommendations) && data.skillRecommendations.length > 0) {
+              if (data && Array.isArray(data.items)) {
+                setSkillItems(data.items);
+                setSkillBatchOffset(Number.isFinite(Number(data.offset)) ? Number(data.offset) : 0);
+                setSkillMeta({
+                  reranked: data.reranked === true,
+                  rerankError: typeof data.rerankError === 'string' ? data.rerankError : '',
+                  total: Number.isInteger(data.total) ? data.total : data.items.length,
+                  language: data.language === 'en' ? 'en' : 'zh',
+                });
                 setClarify(previous => previous && previous.stage === 'review'
-                  ? { ...previous, skillRecommendations: data.skillRecommendations, recommendedSkills: data.recommendedSkills || data.skillRecommendations.map(i => i.name) }
+                  ? {
+                      ...previous,
+                      skillRecommendations: Array.isArray(data.skillRecommendations) ? data.skillRecommendations : previous.skillRecommendations,
+                      recommendedSkills: Array.isArray(data.recommendedSkills) ? data.recommendedSkills : previous.recommendedSkills,
+                      skillItems: data.items,
+                    }
                   : previous);
                 if (autoSelectCore) {
-                  const core = data.skillRecommendations.filter(item => Number(item.score) >= 80).map(item => item.name);
-                  setSkillDraft(core.length > 0 ? core : data.recommendedSkills.slice(0, 6));
+                  let core = data.items
+                    .filter(item => item && item.installed !== false && item.compatible !== false && item.risk !== 'high' && Number(item.score) >= 80)
+                    .map(item => item.name);
+                  // 没有达到 80 分的候选时，自动勾选最高分且 ≥55 的正常技能，避免推荐了却一个都没选。
+                  if (core.length === 0) {
+                    const best = data.items.find(item => item && item.installed !== false && item.compatible !== false && item.risk !== 'high' && Number(item.score) >= 55);
+                    if (best) core = [best.name];
+                  }
+                  setSkillDraft(core);
+                  setSkillAutoSelectedCount(core.length);
                 }
               }
-            } catch {
-              // 评价失败时保留澄清阶段已有的推荐结果。
+            } catch (error) {
+              // 请求失败时保留澄清阶段已有的推荐结果，并给出可理解的降级提示。
+              if (seq === skillRerankSeqRef.current) {
+                setSkillMeta(previous => ({
+                  ...previous,
+                  reranked: false,
+                  rerankError: `${effectiveLocaleId(locale).startsWith('en') ? 'Skill ranking request failed: ' : '技能推荐请求失败：'}${errorMessage(error)}`,
+                }));
+              }
             } finally {
               if (seq === skillRerankSeqRef.current) setSkillReranking(false);
+            }
+          }, [settings.skillRecommendationCount]);
+
+          /** 技能详情按需读取：只在用户展开某条详情时读该技能的 SKILL.md 正文。 */
+          const loadSkillDetail = useCallback(async name => {
+            if (!name) return;
+            setSkillDetail(previous => {
+              const current = previous[name];
+              if (current && (current.loading || current.skill)) return previous;
+              return { ...previous, [name]: { loading: true, error: '', skill: null } };
+            });
+            try {
+              const data = await apiRequest('POST', { action: 'skillDetail', name });
+              if (data && data.skill) {
+                setSkillDetail(previous => ({ ...previous, [name]: { loading: false, error: '', skill: data.skill } }));
+              } else {
+                setSkillDetail(previous => ({ ...previous, [name]: { loading: false, error: 'empty', skill: null } }));
+              }
+            } catch (error) {
+              setSkillDetail(previous => ({ ...previous, [name]: { loading: false, error: errorMessage(error), skill: null } }));
             }
           }, []);
           const ensureSkillCatalog = useCallback(async () => {
@@ -3185,6 +3343,9 @@ window.__ModuleLoader__.load({
                 start: form.start,
                 ...launchConfig,
                 ...(Array.isArray(skillDraft) && skillDraft.length > 0 ? { skills: skillDraft } : {}),
+                ...(Array.isArray(skillItems) && skillItems.length > 0
+                  ? { skillRecommendations: skillItems.slice(0, Math.min(20, Math.max(1, Number(settings.skillRecommendationCount) || 8))) }
+                  : {}),
                 ...(directiveDraft !== 'none'
                   ? {
                       directiveMode: directiveDraft,
@@ -3222,6 +3383,13 @@ window.__ModuleLoader__.load({
               setClarifyError('');
               setSkillDraft([]);
               setSkillQuery('');
+              setSkillItems([]);
+              setSkillBatchOffset(0);
+              setSkillFilter('all');
+              setSkillExpandAll(false);
+              setSkillAutoSelectedCount(0);
+              setSkillDetail({});
+              setSkillMeta({ reranked: false, rerankError: '', total: 0, language: 'zh' });
               setDirectiveDraft('none');
               setDirectiveTextDraft('');
               if (typeof data.sessionId === 'string' && data.sessionId) {
@@ -3305,6 +3473,12 @@ window.__ModuleLoader__.load({
               recommendedSkills: mergedNames,
             });
             setSkillExpandAll(false);
+            setSkillItems([]);
+            setSkillBatchOffset(0);
+            setSkillFilter('all');
+            setSkillAutoSelectedCount(0);
+            setSkillDetail({});
+            setSkillMeta({ reranked: false, rerankError: '', total: 0, language: lang === 'en' ? 'en' : 'zh' });
             setClarifyAnswers({});
             setClarifyOtherAnswers({});
             setClarifyAnswer('');
@@ -3457,6 +3631,13 @@ window.__ModuleLoader__.load({
             setClarifyOtherAnswers({});
             setClarifyError('');
             setResearch(null);
+            setSkillItems([]);
+            setSkillBatchOffset(0);
+            setSkillFilter('all');
+            setSkillExpandAll(false);
+            setSkillAutoSelectedCount(0);
+            setSkillDetail({});
+            setSkillMeta({ reranked: false, rerankError: '', total: 0, language: 'zh' });
           };
 
           const confirmClarify = async () => {
@@ -5136,91 +5317,239 @@ window.__ModuleLoader__.load({
           const roundText = (round, auto) => (auto ? fillTemplate(text.roundAutoLabel, { round }) : (lang === 'en' ? `Round ${round}` : `第 ${round} 轮`));
 
           /**
-           * 技能选择：全量清单来自只读扫盘（确认页发生在新会话创建之前，拿不到 agent），
-           * 澄清模型的推荐高亮置顶，其余可按关键词过滤。
+           * 最终提示词生成阶段的技能推荐面板：
+           * - 全量候选来自后端本机 SKILL.md 检索与模型重排（不截断、不丢不兼容/高风险技能）；
+           * - 默认只展示设置项指定数量的一批，可“换一批”轮换；搜索/筛选时查全量；
+           * - 每条显示分数、理由、适用场景、来源与状态标记，勾选后写入最终提示词。
            */
           const renderSkillPicker = () => {
-            const all = Array.isArray(skillCatalog) ? skillCatalog : [];
             const chosen = new Set(Array.isArray(skillDraft) ? skillDraft : []);
-            const recList = Array.isArray(clarify?.skillRecommendations) ? clarify.skillRecommendations : [];
-            const recByName = new Map(recList.map(item => [item.name, item]));
-            if (recByName.size === 0) {
-              for (const name of (Array.isArray(clarify?.recommendedSkills) ? clarify.recommendedSkills : [])) {
-                recByName.set(name, { name, score: 85, tag: lang === 'en' ? 'Recommended' : '模型推荐', reason: '' });
-              }
-            }
+            const hasScored = Array.isArray(skillItems) && skillItems.length > 0;
+            // rankSkills 返回前不展示未评分目录（避免把 0 分旧清单误当结果）；请求失败时退回目录供手动选择。
+            const all = hasScored
+              ? skillItems
+              : (skillReranking
+                  ? []
+                  : (Array.isArray(skillCatalog) ? skillCatalog.map(skill => ({
+                      ...skill,
+                      score: 0,
+                      matchScore: 0,
+                      tag: '',
+                      reason: '',
+                      scenarios: [],
+                      installed: true,
+                      compatible: true,
+                      risk: 'low',
+                      riskReasons: [],
+                      reasonSource: 'local',
+                      matchedTerms: [],
+                    })) : []));
+            const batchSize = Math.max(1, Math.min(50, Number(settings.skillRecommendationCount) || 8));
+            const rankByName = new Map(all.map((item, index) => [item.name, index + 1]));
             const query = String(skillQuery || '').trim().toLowerCase();
-            const matchesQuery = skill => !query
-              || skill.name.toLowerCase().includes(query)
-              || String(skill.description || '').toLowerCase().includes(query);
-            const recommendedList = all
-              .filter(skill => recByName.has(skill.name) && matchesQuery(skill))
-              .sort((a, b) => (Number(recByName.get(b.name)?.score) || 0) - (Number(recByName.get(a.name)?.score) || 0));
-            const others = all.filter(skill => !recByName.has(skill.name) && matchesQuery(skill));
+            const matches = item => {
+              if (query) {
+                const haystack = [
+                  item.name,
+                  item.description,
+                  item.summary,
+                  item.reason,
+                  ...(Array.isArray(item.scenarios) ? item.scenarios : []),
+                  ...(Array.isArray(item.matchedTerms) ? item.matchedTerms : []),
+                  ...(Array.isArray(item.riskReasons) ? item.riskReasons : []),
+                ].filter(Boolean).join(' ').toLowerCase();
+                if (!haystack.includes(query)) return false;
+              }
+              if (skillFilter === 'recommended') {
+                return item.installed !== false && item.compatible !== false && item.risk !== 'high' && Number(item.score) >= 60;
+              }
+              if (skillFilter === 'attention') return item.compatible === false || item.risk === 'high';
+              if (skillFilter === 'selected') return chosen.has(item.name);
+              return true;
+            };
+            const filtered = all.filter(matches);
+            const browsing = Boolean(query) || skillFilter !== 'all' || skillExpandAll;
+            let shown = filtered;
+            if (!browsing && all.length > 0) {
+              const start = ((skillBatchOffset % all.length) + all.length) % all.length;
+              shown = [];
+              for (let i = 0; i < Math.min(batchSize, all.length); i += 1) shown.push(all[(start + i) % all.length]);
+            }
             const toggle = name => setSkillDraft(previous => {
               const next = new Set(Array.isArray(previous) ? previous : []);
               if (next.has(name)) next.delete(name); else next.add(name);
               return [...next];
             });
-            const row = skill => {
-              const rec = recByName.get(skill.name);
-              return h('label', { key: skill.name, className: `tc-skill-row${rec ? ' tc-skill-recommended-row' : ''}` },
-                h('input', {
-                  type: 'checkbox',
-                  checked: chosen.has(skill.name),
-                  disabled: creating || clarifyBusy,
-                  onChange: () => toggle(skill.name),
-                }),
-                h('span', { className: 'tc-skill-copy' },
-                  h('span', { className: 'tc-skill-headline' },
-                    h('span', { className: 'tc-skill-name' }, skill.name),
-                    rec ? h('span', { className: 'tc-skill-score' }, fillTemplate(text.skillScoreLabel, { score: rec.score })) : null,
-                    rec && rec.tag ? h('span', { className: 'tc-skill-tag' }, rec.tag) : null),
-                  skill.description ? h('span', { className: 'tc-skill-desc' }, skill.description) : null,
-                  rec && rec.reason ? h('span', { className: 'tc-skill-reason' }, rec.reason) : null));
+            const nextBatch = () => {
+              if (skillReranking || creating || clarifyBusy || all.length === 0) return;
+              const nextOffset = (skillBatchOffset + batchSize) % all.length;
+              setSkillExpandAll(false);
+              setSkillFilter('all');
+              setSkillQuery('');
+              setSkillBatchOffset(nextOffset);
+              const requirementText = String(clarify?.refinedRequirement || form.requirement || '').trim();
+              if (requirementText) void rerankSkillsForRequirement(requirementText, { offset: nextOffset });
             };
-            const otherLimit = query || skillExpandAll ? others.length : 12;
-            return h('div', { className: 'tc-field tc-skill-picker' },
-              h('span', { className: 'tc-label' }, text.skillPickerLabel),
-              skillReranking ? h('span', { className: 'tc-setting-hint', role: 'status' }, text.skillRerankBusy) : null,
-              all.length === 0 ? h('span', { className: 'tc-setting-hint' }, lang === 'en' ? 'Loading skill catalog…' : '正在加载技能目录…') : null,
-              recommendedList.length > 0
-                ? h('div', { className: 'tc-skill-group' },
-                    h('span', { className: 'tc-skill-group-title' }, `${text.skillRecommendedTitle} (${recommendedList.length})`),
-                    ...recommendedList.map(row))
-                : null,
-              h('input', {
-                id: 'tc-skill-search',
-                className: 'tc-input',
-                type: 'text',
-                value: skillQuery,
-                placeholder: text.skillSearchPlaceholder,
-                disabled: creating || clarifyBusy,
-                onChange: event => setSkillQuery(event.target.value),
-              }),
-              others.length > 0
-                ? h('div', { className: 'tc-skill-group' },
-                    h('span', { className: 'tc-skill-group-title' },
-                      fillTemplate(text.skillOthersTitle, { count: others.length })),
-                    ...others.slice(0, otherLimit).map(row),
-                    !query && others.length > otherLimit
-                      ? h('button', {
-                          type: 'button',
-                          className: 'tc-btn tc-btn-ghost',
-                          onClick: () => setSkillExpandAll(true),
-                        }, fillTemplate(text.skillShowAll, { count: others.length }))
+            const filterButton = (id, label) => h('button', {
+              key: id,
+              type: 'button',
+              className: `tc-btn tc-btn-ghost tc-skill-filter${skillFilter === id ? ' tc-skill-filter-active' : ''}`,
+              'aria-pressed': skillFilter === id ? 'true' : 'false',
+              onClick: () => { setSkillFilter(id); setSkillExpandAll(false); },
+            }, label);
+            const sourceLabel = value => ({
+              project: text.skillSourceProject,
+              user: text.skillSourceUser,
+              bundled: text.skillSourceBundled,
+            }[value] || value || '—');
+            const renderSkillCard = item => {
+              const detail = skillDetail[item.name];
+              const detailOpen = Boolean(detail);
+              const flags = [{ key: 'installed', label: text.skillBadgeInstalled, cls: 'tc-skill-flag-installed' }];
+              if (item.compatible === false) flags.push({ key: 'incompatible', label: text.skillBadgeIncompatible, cls: 'tc-skill-flag-incompatible' });
+              if (item.risk === 'high') flags.push({ key: 'high-risk', label: text.skillBadgeHighRisk, cls: 'tc-skill-flag-highrisk' });
+              return h('div', {
+                key: item.name,
+                className: `tc-skill-card${chosen.has(item.name) ? ' tc-skill-card-selected' : ''}${item.compatible === false ? ' tc-skill-card-incompatible' : ''}${item.risk === 'high' ? ' tc-skill-card-risk' : ''}`,
+                'data-skill-name': item.name,
+              },
+                h('div', { className: 'tc-skill-card-head' },
+                  h('label', { className: 'tc-skill-check' },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: chosen.has(item.name),
+                      disabled: creating || clarifyBusy,
+                      'aria-label': `${text.skillPickerLabel}: ${item.name}`,
+                      onChange: () => toggle(item.name),
+                    }),
+                    h('span', { className: 'tc-skill-rank' }, `#${rankByName.get(item.name) || 0}`)),
+                  h('div', { className: 'tc-skill-card-main' },
+                    h('div', { className: 'tc-skill-headline' },
+                      h('span', { className: 'tc-skill-name' }, item.name),
+                      h('span', { className: 'tc-skill-score' }, fillTemplate(text.skillScoreLabel, { score: item.score })),
+                      item.tag ? h('span', { className: 'tc-skill-tag' }, item.tag) : null,
+                      ...flags.map(flag => h('span', { key: flag.key, className: `tc-skill-flag ${flag.cls}` }, flag.label))),
+                    h('div', { className: 'tc-skill-meta' },
+                      h('span', null, `${text.skillSourceLabel}: ${sourceLabel(item.source)}`),
+                      h('span', { className: 'tc-skill-reason-source' },
+                        item.reasonSource === 'model' ? text.skillBadgeModelReason : text.skillBadgeLocalReason),
+                      Array.isArray(item.matchedTerms) && item.matchedTerms.length > 0
+                        ? h('span', null, `${lang === 'en' ? 'Matched' : '命中'}: ${item.matchedTerms.join(' / ')}`)
+                        : null),
+                    (item.summary || item.description)
+                      ? h('p', { className: 'tc-skill-desc' }, item.summary || item.description)
                       : null,
-                    !query && skillExpandAll && others.length > 12
-                      ? h('button', {
-                          type: 'button',
-                          className: 'tc-btn tc-btn-ghost',
-                          onClick: () => setSkillExpandAll(false),
-                        }, text.skillCollapse)
-                      : null)
+                    item.reason ? h('p', { className: 'tc-skill-reason' }, item.reason) : null,
+                    Array.isArray(item.scenarios) && item.scenarios.length > 0
+                      ? h('p', { className: 'tc-skill-scenarios' },
+                          h('span', { className: 'tc-skill-scenarios-label' }, `${text.skillScenariosLabel}: `),
+                          item.scenarios.join(' · '))
+                      : null,
+                    item.compatible === false && item.compatibilityReason
+                      ? h('p', { className: 'tc-skill-warning' }, `${text.skillIncompatibleNote}: ${item.compatibilityReason}`)
+                      : null,
+                    item.risk === 'high' && Array.isArray(item.riskReasons) && item.riskReasons.length > 0
+                      ? h('p', { className: 'tc-skill-warning tc-skill-warning-risk' }, `${text.skillRiskNote}: ${item.riskReasons.join('；')}`)
+                      : null,
+                    h('div', { className: 'tc-skill-card-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost tc-skill-detail-btn',
+                        'aria-expanded': detailOpen ? 'true' : 'false',
+                        onClick: () => {
+                          if (detailOpen) {
+                            setSkillDetail(previous => {
+                              const next = { ...previous };
+                              delete next[item.name];
+                              return next;
+                            });
+                          } else {
+                            void loadSkillDetail(item.name);
+                          }
+                        },
+                      }, detailOpen ? text.skillDetailHide : text.skillDetailToggle),
+                      item.path ? h('span', { className: 'tc-skill-path', title: item.path }, item.path) : null),
+                    detailOpen
+                      ? h('div', { className: 'tc-skill-detail' },
+                          detail.loading ? h('p', { className: 'tc-setting-hint' }, text.skillDetailLoading) : null,
+                          detail.error ? h('p', { className: 'tc-inline-note' }, `${text.skillDetailFailed}: ${detail.error}`) : null,
+                          detail.skill
+                            ? h('div', { className: 'tc-skill-detail-body-wrap' },
+                                h('p', { className: 'tc-skill-detail-path' }, `${text.skillDetailPath}: ${detail.skill.path}`),
+                                detail.skill.whenToUse
+                                  ? h('p', { className: 'tc-skill-detail-when' }, `${text.skillScenariosLabel}: ${detail.skill.whenToUse}`)
+                                  : null,
+                                h('pre', { className: 'tc-skill-detail-body' }, detail.skill.body || ''))
+                            : null)
+                      : null)));
+            };
+            return h('div', { className: 'tc-field tc-skill-picker' },
+              h('div', { className: 'tc-skill-picker-head' },
+                h('span', { className: 'tc-label' }, text.skillPickerLabel),
+                h('button', {
+                  type: 'button',
+                  className: 'tc-btn tc-btn-ghost tc-skill-next',
+                  disabled: skillReranking || creating || clarifyBusy || all.length === 0,
+                  onClick: nextBatch,
+                }, text.skillNextBatch)),
+              skillReranking
+                ? h('span', { className: 'tc-setting-hint', role: 'status' }, text.skillRerankBusy)
+                : null,
+              hasScored
+                ? h('span', { className: 'tc-setting-hint' },
+                    fillTemplate(text.skillSummaryLabel, { shown: shown.length, total: all.length }))
+                : null,
+              skillMeta.rerankError && !skillReranking
+                ? h('span', { className: 'tc-inline-note', role: 'status' }, `${text.skillRerankFallback} ${skillMeta.rerankError}`)
+                : null,
+              h('div', { className: 'tc-skill-controls' },
+                h('input', {
+                  id: 'tc-skill-search',
+                  className: 'tc-input',
+                  type: 'text',
+                  value: skillQuery,
+                  placeholder: text.skillSearchPlaceholder,
+                  disabled: creating || clarifyBusy,
+                  onChange: event => setSkillQuery(event.target.value),
+                }),
+                h('div', { className: 'tc-skill-filters', role: 'group', 'aria-label': text.skillPickerLabel },
+                  filterButton('all', text.skillFilterAll),
+                  filterButton('recommended', text.skillFilterRecommended),
+                  filterButton('attention', text.skillFilterAttention),
+                  filterButton('selected', text.skillFilterSelected))),
+              all.length === 0
+                ? (skillReranking
+                    ? null
+                    : h('span', { className: 'tc-setting-hint' }, hasScored ? text.skillEmpty : text.skillEmptyRequirement))
+                : null,
+              all.length > 0 && shown.length === 0
+                ? h('span', { className: 'tc-setting-hint' }, text.skillNoMatch)
+                : null,
+              shown.length > 0
+                ? h('div', { className: 'tc-skill-list' }, ...shown.map(renderSkillCard))
+                : null,
+              all.length > 0 && !browsing && all.length > batchSize
+                ? h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost tc-skill-show-all',
+                    onClick: () => setSkillExpandAll(true),
+                  }, fillTemplate(text.skillShowAll, { count: all.length }))
+                : null,
+              skillExpandAll && all.length > batchSize
+                ? h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-ghost tc-skill-show-all',
+                    onClick: () => setSkillExpandAll(false),
+                  }, text.skillCollapse)
+                : null,
+              skillAutoSelectedCount > 0
+                ? h('span', { className: 'tc-setting-hint' }, fillTemplate(text.skillAutoSelected, { count: skillAutoSelectedCount }))
                 : null,
               chosen.size > 0
-                ? h('span', { className: 'tc-setting-hint' }, fillTemplate(text.skillChosenHint, { count: chosen.size }))
-                : null);
+                ? h('span', { className: 'tc-setting-hint' },
+                    `${fillTemplate(text.skillChosenHint, { count: chosen.size })}${lang === 'en' ? ' Selected: ' : '已选：'}${[...chosen].slice(0, 6).join(lang === 'en' ? ', ' : '、')}${chosen.size > 6 ? '…' : ''}`)
+                : null,
+              h('span', { className: 'tc-setting-hint' }, text.skillInstallHint));
           };
 
           /** 执行模式：目标与计划二选一，参数写进同一个输入框。 */
@@ -5771,7 +6100,9 @@ window.__ModuleLoader__.load({
                   toggleSettingField('clarifyAutoRounds', text.settingClarifyAutoRounds, text.settingClarifyAutoRoundsHint),
                   h('div', { className: 'tc-settings-grid' },
                     numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 15),
-                    numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 12))),
+                    numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 12)),
+                  numberSettingField('skillRecommendationCount', text.settingSkillRecommendationCount, 1, 50),
+                  h('span', { className: 'tc-setting-hint' }, text.settingSkillRecommendationCountHint)),
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionModel),
                   !modelCatalogReady

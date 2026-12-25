@@ -13,16 +13,14 @@ import { createTaskCardsHandler } from './lib/http.js';
 import { createModelRunner, resolveDefaultRoute } from './lib/llm.js';
 import { configureAndPromptCreatedSession, waitForAgent, applyDirectiveMode } from './lib/session-start.js';
 import { scanSkills } from './lib/skills-scan.js';
+import { rankSkillsForPrompt, normalizeSkillRecommendationCount } from './lib/skill-rank.js';
 import {
   clarifyRequirement,
   combineAnswersIntoRequirement,
   normalizeClarifyHistory,
   normalizeUiLanguage,
-  buildSkillRankPrompt,
-  parseSkillRecommendations,
 } from './lib/clarify.js';
 import { researchRequirement, normalizeResearch, researchCacheKey, runMultiRoundResearch } from './lib/research.js';
-import { extractJsonFlexible } from './lib/json-util.js';
 import { createSttService } from './lib/stt.js';
 import { createAttachmentRegistry, readHostAttachmentLimits } from './lib/attachments.js';
 import { WorkJobManager } from './lib/jobs.js';
@@ -145,6 +143,11 @@ export const Config = z.object({
     .min(SETTING_RULES.researchTimeoutMs.min)
     .max(SETTING_RULES.researchTimeoutMs.max)
     .default(SETTING_DEFAULTS.researchTimeoutMs)
+    .volatile(),
+  skillRecommendationCount: z.number().step(1)
+    .min(SETTING_RULES.skillRecommendationCount.min)
+    .max(SETTING_RULES.skillRecommendationCount.max)
+    .default(SETTING_DEFAULTS.skillRecommendationCount)
     .volatile(),
 });
 
@@ -1017,32 +1020,83 @@ export function apply(ctx, config = {}) {
     return { ...result, research };
   };
 
-  /** 已澄清需求后的独立技能重评：只看技能相关性与理由，不重复提问。 */
-  const skillRanker = async ({ requirement, language } = {}) => {
-    const lang = normalizeUiLanguage(language, currentSettings().uiLanguage);
+  /**
+   * 最终提示词生成阶段的本机技能推荐：读取 SKILL.md 正文做本地检索，
+   * 再由当前对话模型为候选生成理由与重排；模型失败时降级为本地评分。
+   * 返回全量 items（全部保留）、当前展示窗口 window 与兼容旧前端的推荐字段。
+   */
+  const skillRanker = async ({ requirement, language, offset, count } = {}) => {
+    const active = currentSettings();
+    const lang = normalizeUiLanguage(language, active.uiLanguage);
     let skills = [];
     try {
-      skills = await scanSkills();
+      skills = await scanSkills({ includeContent: true });
     } catch {
       skills = [];
     }
-    if (skills.length === 0 || !clarifyModel.available()) return { skillRecommendations: [], recommendedSkills: [] };
-    const prompt = buildSkillRankPrompt({ requirement: String(requirement ?? ''), skills, language: lang });
-    try {
-      const generated = await clarifyGenerate({ ...prompt, maxTokens: 2400, timeoutMs: currentSettings().modelTimeoutMs, purpose: 'skill_rank' });
-      const rawText = typeof generated === 'string' ? generated : generated?.text;
-      const obj = extractJsonFlexible(rawText || '', 'skillRecommendations');
-      const list = Array.isArray(obj.skillRecommendations) ? obj.skillRecommendations
-        : (Array.isArray(obj.skills) ? obj.skills
-          : (Array.isArray(obj.recommendedSkills) ? obj.recommendedSkills : (Array.isArray(obj.queries) ? obj.queries : [])));
-      const items = parseSkillRecommendations(list, skills.map(s => s.name));
+    const visibleCount = normalizeSkillRecommendationCount(count ?? active.skillRecommendationCount);
+    if (skills.length === 0) {
       return {
-        skillRecommendations: items,
-        recommendedSkills: items.map(item => item.name),
+        items: [], window: [], total: 0, count: visibleCount, offset: 0,
+        reranked: false, rerankError: '', language: lang,
+        skillRecommendations: [], recommendedSkills: [],
       };
-    } catch (err) {
-      return { skillRecommendations: [], recommendedSkills: [] };
     }
+    const result = await rankSkillsForPrompt({
+      requirement: String(requirement ?? ''),
+      skills,
+      language: lang,
+      generate: clarifyModel.available() ? clarifyGenerate : null,
+      count: visibleCount,
+      offset,
+      timeoutMs: active.modelTimeoutMs,
+    });
+    const skillRecommendations = result.window.map(item => ({
+      name: item.name,
+      score: item.score,
+      tag: item.tag,
+      reason: item.reason,
+      scenarios: item.scenarios,
+      installed: item.installed,
+      compatible: item.compatible,
+      compatibilityReason: item.compatibilityReason,
+      risk: item.risk,
+      riskReasons: item.riskReasons,
+      source: item.source,
+      path: item.path,
+      matchScore: item.matchScore,
+      reasonSource: item.reasonSource,
+    }));
+    return {
+      ...result,
+      skillRecommendations,
+      recommendedSkills: skillRecommendations.map(item => item.name),
+    };
+  };
+
+  /** 技能详情按需读取：点击“详情”时才读正文，避免把 300 份 SKILL.md 全量塞进列表响应。 */
+  const skillDetail = async ({ name } = {}) => {
+    const wanted = typeof name === 'string' ? name.trim() : '';
+    if (!wanted) throw new Error('缺少技能名');
+    let skills = [];
+    try {
+      skills = await scanSkills({ includeContent: true });
+    } catch {
+      skills = [];
+    }
+    const skill = skills.find(item => item.name === wanted);
+    if (!skill) throw new Error(`本机技能目录中找不到：${wanted}`);
+    return {
+      skill: {
+        name: skill.name,
+        description: skill.description,
+        whenToUse: skill.whenToUse,
+        source: skill.source,
+        path: skill.path,
+        meta: skill.meta || {},
+        body: String(skill.body || '').slice(0, 6000),
+      },
+    };
   };
   const judge = ({ card, analysis, events, sessionId }) => {
     const active = currentSettings();
@@ -1338,6 +1392,7 @@ export function apply(ctx, config = {}) {
     researchResolver: input => resolveResearch(input, { cacheOnly: true }),
     skillCatalog: async () => ({ skills: await scanSkills() }),
     skillRanker,
+    skillDetail,
     stt: sttService,
     attachments: attachmentRegistry,
     workJobs,
