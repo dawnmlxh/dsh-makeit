@@ -4,6 +4,8 @@
 
 English | [简体中文](README.md) · [Detailed Guide](docs/DETAIL.md) · [Changelog](CHANGELOG.md)
 
+**Current version**: 1.4.0 (see [CHANGELOG](CHANGELOG.md))
+
 **MakeIt (dsh-makeit)** turns the process of exploring something into a workflow that actually finishes:
 
 > Idea → requirement clarification → web research → cross-session execution → model/agent verification → human sign-off → one-shot rework when unsatisfied
