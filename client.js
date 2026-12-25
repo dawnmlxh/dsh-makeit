@@ -15,8 +15,9 @@ window.__ModuleLoader__.load({
     const PREFETCH_VISIBLE_LIMIT = 24;
     const DEFAULT_SETTINGS = {
       clarifyEnabled: true,
+      clarifyAutoRounds: true,
       clarifyMaxRounds: 3,
-      clarifyMaxQuestions: 3,
+      clarifyMaxQuestions: 6,
       autoJudgeEnabled: true,
       existingPageSize: 10,
       pollIntervalMs: 3500,
@@ -31,14 +32,40 @@ window.__ModuleLoader__.load({
       researchMaxQueries: 3,
       researchMaxSources: 5,
       researchSearchProvider: '',
+      maxConcurrentJobs: 3,
+      sttEngine: 'auto',
+      sttProviderId: '',
+      sttLanguage: 'auto',
+      sttCommand: '',
+      sttPythonPath: '',
+      sttModelDir: '',
+      visionBaseUrl: 'http://127.0.0.1:11434/v1',
+      visionModel: 'qwen3.5:4b',
+      visionApiKey: 'ollama',
+      sttTimeoutMs: 120000,
+      attachmentPython: '',
+      attachmentMaxFileMB: 25,
+      attachmentMaxTotalMB: 100,
+      attachmentContextChars: 24000,
+      researchMaxRounds: 2,
+      researchTimeoutMs: 45000,
       entryLocation: 'both',
+      uiLanguage: 'auto',
       defaultAgentPreset: '',
       defaultPermissionPreset: '',
       defaultWorkspaceId: 'auto',
     };
-    const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled'];
-    const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources'];
+    const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'clarifyAutoRounds', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled'];
+    const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources', 'maxConcurrentJobs', 'sttTimeoutMs', 'attachmentMaxFileMB', 'attachmentMaxTotalMB', 'attachmentContextChars', 'researchMaxRounds', 'researchTimeoutMs'];
+    const SETTING_STRING_KEYS = ['sttEngine', 'sttProviderId', 'sttLanguage', 'sttCommand', 'sttPythonPath', 'sttModelDir', 'attachmentPython', 'visionBaseUrl', 'visionModel', 'visionApiKey'];
     const ENTRY_LOCATION_VALUES = ['both', 'sidebar', 'settings'];
+    const UI_LANGUAGE_VALUES = ['auto', 'zh', 'en'];
+    let sharedUiLanguageOverride = ''; // '' means follow DSH locale
+    const sharedLanguageListeners = new Set();
+    function setSharedUiLanguage(value) {
+      sharedUiLanguageOverride = value || '';
+      for (const fn of [...sharedLanguageListeners]) { try { fn(); } catch {} }
+    }
     const LAUNCH_TARGETS = ['session', 'subagent'];
     const LAUNCH_TARGET_SUBAGENT = 'subagent';
     const LAUNCH_DEFAULTS = {
@@ -180,7 +207,11 @@ window.__ModuleLoader__.load({
         }
       }
       if (ENTRY_LOCATION_VALUES.includes(source.entryLocation)) result.entryLocation = source.entryLocation;
+      if (UI_LANGUAGE_VALUES.includes(source.uiLanguage)) result.uiLanguage = source.uiLanguage;
       if (typeof source.researchSearchProvider === 'string') result.researchSearchProvider = source.researchSearchProvider.trim();
+      for (const key of SETTING_STRING_KEYS) {
+        if (typeof source[key] === 'string') result[key] = source[key].trim();
+      }
       if (typeof source.defaultAgentPreset === 'string') result.defaultAgentPreset = source.defaultAgentPreset.trim();
       if (typeof source.defaultPermissionPreset === 'string') result.defaultPermissionPreset = source.defaultPermissionPreset.trim();
       if (typeof source.defaultWorkspaceId === 'string' && source.defaultWorkspaceId.trim()) {
@@ -203,12 +234,15 @@ window.__ModuleLoader__.load({
         judgeModelProvider: value.judgeModelProvider,
         judgeModelName: value.judgeModelName,
         entryLocation: value.entryLocation,
+        uiLanguage: value.uiLanguage,
         researchSearchProvider: value.researchSearchProvider,
         defaultAgentPreset: value.defaultAgentPreset,
         defaultPermissionPreset: value.defaultPermissionPreset,
         defaultWorkspaceId: value.defaultWorkspaceId,
       };
+      for (const key of SETTING_BOOLEAN_KEYS) form[key] = value[key] === true;
       for (const key of SETTING_INTEGER_KEYS) form[key] = String(value[key]);
+      for (const key of SETTING_STRING_KEYS) form[key] = value[key];
       return form;
     }
 
@@ -225,6 +259,7 @@ window.__ModuleLoader__.load({
         judgeModelProvider: typeof form.judgeModelProvider === 'string' ? form.judgeModelProvider.trim() : '',
         judgeModelName: typeof form.judgeModelName === 'string' ? form.judgeModelName.trim() : '',
         entryLocation: ENTRY_LOCATION_VALUES.includes(form.entryLocation) ? form.entryLocation : 'both',
+        uiLanguage: UI_LANGUAGE_VALUES.includes(form.uiLanguage) ? form.uiLanguage : 'auto',
         researchSearchProvider: typeof form.researchSearchProvider === 'string' ? form.researchSearchProvider.trim() : '',
         defaultAgentPreset: typeof form.defaultAgentPreset === 'string' ? form.defaultAgentPreset.trim() : '',
         defaultPermissionPreset: typeof form.defaultPermissionPreset === 'string' ? form.defaultPermissionPreset.trim() : '',
@@ -232,7 +267,9 @@ window.__ModuleLoader__.load({
           ? form.defaultWorkspaceId.trim()
           : 'auto',
       };
+      for (const key of SETTING_BOOLEAN_KEYS) payload[key] = form[key] === true;
       for (const key of SETTING_INTEGER_KEYS) payload[key] = Number(form[key]);
+      for (const key of SETTING_STRING_KEYS) payload[key] = typeof form[key] === 'string' ? form[key].trim() : '';
       return payload;
     }
 
@@ -523,8 +560,8 @@ window.__ModuleLoader__.load({
         clarifyReviewLabel: '确认后的需求（可继续修改）',
         clarifyConfirm: '确认并创建任务卡片',
         skillPickerLabel: '本次执行优先参考的技能',
-        skillRecommendedTitle: '模型推荐（依据澄清后的需求）',
-        skillOthersTitle: '全部技能（{count} 个）',
+        skillRecommendedTitle: '模型推荐（按匹配分排序，附用途说明）',
+        skillOthersTitle: '其他技能（{count} 个）',
         skillSearchPlaceholder: '搜索技能名或说明…',
         skillChosenHint: '已选 {count} 个；不确定就留空。',
         directiveLabel: '执行模式',
@@ -554,6 +591,57 @@ window.__ModuleLoader__.load({
         researchAcceptance: '验收点',
         researchOpenQuestions: '资料留下的问题',
         researchSources: '来源',
+        sttEntryLabel: '语音输入',
+        sttRecordStart: '录音',
+        sttRecordStop: '停止录音',
+        sttUploadLabel: '选择音频文件转写',
+        sttRecordingHint: '正在录音…说完点击「停止录音」即自动转写',
+        sttTranscribing: '正在语音识别…',
+        sttPanelTitle: '语音识别结果（请校对确认后注入需求）',
+        sttConfirmTranscript: '确认转写并追加到需求',
+        sttCancelTranscript: '丢弃这条转写',
+        sttEngineLabel: '语音识别引擎',
+        sttEngineAuto: '自动（优先宿主 speechToText，缺失时用本地引擎）',
+        sttEngineHost: '宿主统一语音服务 (speechToText)',
+        sttEngineLocal: '本地 faster-whisper 离线识别',
+        sttEngineExternal: '外部 STT 命令（可替换引擎）',
+        sttHostMissingNote: '宿主未挂载 speechToText；可在下方切换本地/外部引擎，或安装宿主 voice-input bundle。',
+        sttHostReadyNote: '宿主统一语音服务 speechToText 已就绪。',
+        settingSttCommand: '外部 STT 命令（{input} 为音频路径）',
+        settingSttPythonPath: '本地 STT Python 路径',
+        settingSttModelDir: '本地 Whisper 模型目录',
+        attachmentEntryLabel: '添加附件（图片 / PDF / DOCX / TXT / ZIP）',
+        attachmentProcessing: '附件解析中…',
+        attachmentClearAll: '清空附件',
+        attachmentListTitle: '附件处理状态与清单（建卡前确认）',
+        attachmentStatusOk: '已解析',
+        attachmentStatusEmpty: '内容为空/扫描件',
+        attachmentStatusFailed: '失败',
+        attachmentStatusUnsupported: '不支持',
+        attachmentStatusCancelled: '已取消',
+        multiSelectHint: '可多选（可同时点选多个组合适用的选项），并可在下方补充自定义说明',
+        jobQueueTitle: '并行做功课任务',
+        jobQueueEmpty: '还没有进行中的点子。提交一个点子后，它会在后台做功课；你可以立刻继续提交下一个（默认同时做 3 个，其余排队）。',
+        jobStatusQueued: '排队中',
+        jobStatusProcessing: '做功课中',
+        jobStatusNeedsClarification: '待你回答澄清',
+        jobStatusReview: '待确认需求',
+        jobStatusDone: '已建卡',
+        jobStatusCancelled: '已取消',
+        jobStatusError: '出错（可重试）',
+        jobAnswerSubmit: '提交回答，继续后台分析',
+        jobConfirmCreate: '确认需求并创建卡片',
+        jobCancelBtn: '取消',
+        jobRetryBtn: '重试',
+        jobRemoveFromList: '知道了',
+        settingMaxConcurrentJobs: '同时做功课的最大任务数',
+        settingMaxConcurrentJobsHint: '超出后自动排队；页面刷新或关闭不影响后台继续执行',
+        settingSttTimeoutMs: '语音识别超时（毫秒）',
+        settingAttachmentMaxFileMB: '附件单文件上限（MB）',
+        settingAttachmentMaxTotalMB: '附件总量上限（MB）',
+        settingAttachmentContextChars: '附件上下文预算（字符）',
+        settingResearchMaxRounds: '做功课检索轮次预算',
+        settingResearchMaxRoundsHint: '默认自动多路检索并交叉对比来源；设为 1 可减少轮次，搜索失败自动降级不阻塞流程',
         statusNotStarted: '待开工',
         reworkHeading: '一次性返工单',
         reworkScope: '本轮范围',
@@ -631,8 +719,20 @@ window.__ModuleLoader__.load({
         settingsSectionUi: '界面与入口',
         settingClarifyEnabled: '创建前自动澄清需求',
         settingClarifyEnabledHint: '关闭后点击创建会直接进入需求确认，不调用模型追问。',
-        settingClarifyRounds: '最多澄清轮数（1–10）',
-        settingClarifyQuestions: '每轮最多问题数（1–10）',
+        settingClarifyAutoRounds: '自动选择澄清轮数',
+        settingClarifyAutoRoundsHint: '开启后由模型按需求复杂度决定问几轮（安全上限 8 轮），不会在固定第 3 轮强行结束；关闭后严格按下方最多轮数。',
+        settingUiLanguage: '插件界面语言',
+        settingUiLanguageHint: '选择「跟随系统」则与 DSH 全局语言一致，也可单独指定中文或 English。',
+        uiLanguageAuto: '跟随系统（Auto）',
+        langZh: '中文',
+        langEn: 'EN',
+        roundAutoLabel: '第 {round} 轮（轮数自动决定）',
+        skillScoreLabel: '{score} 分',
+        skillRerankBusy: '正在按确认需求评价技能…',
+        skillShowAll: '展开全部 {count} 个相关候选',
+        skillCollapse: '收起候选列表',
+        settingClarifyRounds: '手动最多澄清轮数（1–15）',
+        settingClarifyQuestions: '每轮最多问题数（1–12，建议 4–8）',
         settingAutoJudge: '回合结束后自动判断完成度',
         settingAutoJudgeHint: '关闭后不调用模型自动判断；Agent 仍可调用 makeit complete 验收，用户也可直接勾选为人工覆写完成并留痕。',
         settingPageSize: '现有会话每页数量（1–50）',
@@ -961,8 +1061,8 @@ window.__ModuleLoader__.load({
         clarifyReviewLabel: 'Confirmed requirement (editable)',
         clarifyConfirm: 'Confirm and create task card',
         skillPickerLabel: 'Skills to prefer for this run',
-        skillRecommendedTitle: 'Recommended by the model (from the clarified requirement)',
-        skillOthersTitle: 'All skills ({count})',
+        skillRecommendedTitle: 'Recommended by the model (sorted by match score, with reasons)',
+        skillOthersTitle: 'Other skills ({count})',
         skillSearchPlaceholder: 'Search a skill name or description…',
         skillChosenHint: '{count} selected; leave empty if unsure.',
         directiveLabel: 'Execution mode',
@@ -992,6 +1092,57 @@ window.__ModuleLoader__.load({
         researchAcceptance: 'Acceptance points',
         researchOpenQuestions: 'Open questions from sources',
         researchSources: 'Sources',
+        sttEntryLabel: 'Voice input',
+        sttRecordStart: 'Record',
+        sttRecordStop: 'Stop recording',
+        sttUploadLabel: 'Upload audio file',
+        sttRecordingHint: 'Recording… click Stop recording to transcribe',
+        sttTranscribing: 'Transcribing audio…',
+        sttPanelTitle: 'Transcript (review and edit before adding to requirement)',
+        sttConfirmTranscript: 'Confirm and append to requirement',
+        sttCancelTranscript: 'Discard transcript',
+        sttEngineLabel: 'Speech-to-text engine',
+        sttEngineAuto: 'Auto (prefer host speechToText, fallback to local)',
+        sttEngineHost: 'Host speechToText service',
+        sttEngineLocal: 'Local faster-whisper (offline)',
+        sttEngineExternal: 'External STT command',
+        sttHostMissingNote: 'Host speechToText is not mounted; switch to local/external engine below or enable host voice-input bundle.',
+        sttHostReadyNote: 'Host speechToText service is ready.',
+        settingSttCommand: 'External STT command ({input} = audio path)',
+        settingSttPythonPath: 'Local STT Python path',
+        settingSttModelDir: 'Local Whisper model directory',
+        attachmentEntryLabel: 'Add attachments (images / PDF / DOCX / TXT / ZIP)',
+        attachmentProcessing: 'Processing attachments…',
+        attachmentClearAll: 'Clear attachments',
+        attachmentListTitle: 'Attachment processing status & manifest (confirm before creating)',
+        attachmentStatusOk: 'Processed',
+        attachmentStatusEmpty: 'Empty / scanned',
+        attachmentStatusFailed: 'Failed',
+        attachmentStatusUnsupported: 'Unsupported',
+        attachmentStatusCancelled: 'Cancelled',
+        multiSelectHint: 'Multiple choices allowed (combine options as needed), plus custom notes below',
+        jobQueueTitle: 'Parallel research jobs',
+        jobQueueEmpty: 'No active idea jobs. Submit an idea and it researches in the background while you start another (3 concurrent by default, others queued).',
+        jobStatusQueued: 'Queued',
+        jobStatusProcessing: 'Researching',
+        jobStatusNeedsClarification: 'Needs your answers',
+        jobStatusReview: 'Ready for confirmation',
+        jobStatusDone: 'Card created',
+        jobStatusCancelled: 'Cancelled',
+        jobStatusError: 'Error (retryable)',
+        jobAnswerSubmit: 'Submit answers and continue',
+        jobConfirmCreate: 'Confirm requirement and create card',
+        jobCancelBtn: 'Cancel',
+        jobRetryBtn: 'Retry',
+        jobRemoveFromList: 'Dismiss',
+        settingMaxConcurrentJobs: 'Max concurrent research jobs',
+        settingMaxConcurrentJobsHint: 'Extra jobs queue automatically; closing or refreshing the page does not stop them',
+        settingSttTimeoutMs: 'STT timeout (ms)',
+        settingAttachmentMaxFileMB: 'Max size per attachment (MB)',
+        settingAttachmentMaxTotalMB: 'Max total attachment size (MB)',
+        settingAttachmentContextChars: 'Attachment context budget (chars)',
+        settingResearchMaxRounds: 'Research round budget',
+        settingResearchMaxRoundsHint: 'Multi-source search and cross-check by default; failures degrade without blocking creation',
         statusNotStarted: 'Not started',
         reworkHeading: 'One-shot rework brief',
         reworkScope: 'Scope',
@@ -1069,8 +1220,20 @@ window.__ModuleLoader__.load({
         settingsSectionUi: 'Interface and entry point',
         settingClarifyEnabled: 'Clarify requirements before creating',
         settingClarifyEnabledHint: 'When off, Create goes straight to requirement confirmation without model questions.',
-        settingClarifyRounds: 'Maximum clarification rounds (1–10)',
-        settingClarifyQuestions: 'Maximum questions per round (1–10)',
+        settingClarifyAutoRounds: 'Auto-select clarification rounds',
+        settingClarifyAutoRoundsHint: 'The model decides how many rounds are needed (safety cap 8) and never stops just because round 3 arrived. Turn off to use the fixed max below.',
+        settingUiLanguage: 'Plugin UI language',
+        settingUiLanguageHint: 'Follow DSH global language by default, or force Chinese / English for this panel.',
+        uiLanguageAuto: 'Follow system (Auto)',
+        langZh: '中文',
+        langEn: 'EN',
+        roundAutoLabel: 'Round {round} (auto rounds)',
+        skillScoreLabel: '{score}/100',
+        skillRerankBusy: 'Re-ranking skills for the confirmed requirement…',
+        skillShowAll: 'Show all {count} candidates',
+        skillCollapse: 'Collapse candidate list',
+        settingClarifyRounds: 'Manual maximum clarification rounds (1–15)',
+        settingClarifyQuestions: 'Maximum questions per round (1–12, suggested 4–8)',
         settingAutoJudge: 'Judge completion when a turn ends',
         settingAutoJudgeHint: 'When off, no model judgment runs; agents can still accept via makeit complete, and you can tick a card directly to record a human override.',
         settingPageSize: 'Existing sessions per page (1–50)',
@@ -1469,6 +1632,11 @@ window.__ModuleLoader__.load({
       ".tc-skill-row input{margin-top:2px;flex:0 0 auto;}",
       ".tc-skill-copy{display:flex;flex-direction:column;gap:2px;min-width:0;}",
       ".tc-skill-name{font-size:13px;font-weight:600;line-height:1.4;color:var(--tc-text);overflow-wrap:anywhere;}",
+      ".tc-skill-headline{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;}",
+      ".tc-skill-score{font-size:12px;font-weight:600;line-height:1.3;padding:0 4px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--tc-text);}",
+      ".tc-skill-tag{font-size:12px;line-height:1.3;padding:0 4px;border-radius:8px;border:1px solid var(--tc-line);color:var(--tc-sub);}",
+      ".tc-skill-reason{font-size:12px;line-height:1.5;color:var(--tc-text);overflow-wrap:anywhere;}",
+      ".tc-skill-recommended-row{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
       ".tc-skill-desc{font-size:12px;line-height:1.45;color:var(--tc-sub);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}",
       ".tc-example{align-self:auto;max-width:100%;min-height:32px;padding:4px 12px;border:1px solid var(--tc-line);border-left:1px solid var(--tc-line);text-align:left;white-space:normal;overflow-wrap:anywhere;font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease,transform 120ms ease-out;}",
       ".tc-example:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--tc-line-strong);}",
@@ -1502,6 +1670,26 @@ window.__ModuleLoader__.load({
       ".tc-option-selected::before{border-color:var(--tc-brand);background:var(--tc-brand);}",
       ".tc-option-recommended{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 4px;border:1px solid var(--tc-line-strong);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
       ".tc-other-answer,.tc-free-answer{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
+      ".tc-media-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;min-width:0;}",
+      ".tc-media-note{color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-stt-review,.tc-attachment-panel,.tc-jobs-panel{display:flex;flex-direction:column;gap:8px;min-width:0;margin-top:12px;padding:12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-stt-review{border-left:2px solid var(--tc-brand);}",
+      ".tc-stt-head,.tc-job-head,.tc-att-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;}",
+      ".tc-att-row{padding:8px 0;border-bottom:1px solid var(--tc-line);}",
+      ".tc-att-row:last-child{border-bottom:none;}",
+      ".tc-att-name{font-weight:600;color:var(--tc-text);font-size:13px;overflow-wrap:anywhere;flex:1 1 200px;}",
+      ".tc-att-badge{font-size:12px;color:var(--tc-text);padding:2px 8px;border:1px solid var(--tc-line);border-radius:8px;}",
+      ".tc-att-badge-ok{border-color:var(--dsw-alias-state-success-primary);}",
+      ".tc-att-badge-failed,.tc-att-badge-error{border-color:var(--dsw-alias-state-error-primary);}",
+      ".tc-att-reason{color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-jobs-list{display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-job-item{padding:12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:8px;min-width:0;}",
+      ".tc-job-item.tc-job-active{border-left:2px solid var(--tc-brand);}",
+      ".tc-job-title{margin:0;color:var(--tc-text);font-size:13px;font-weight:600;line-height:1.5;overflow-wrap:anywhere;flex:1 1 240px;}",
+      ".tc-job-progress{font-size:12px;color:var(--tc-sub);line-height:1.5;}",
+      ".tc-job-question{padding:8px 0;border-top:1px solid var(--tc-line);display:flex;flex-direction:column;gap:4px;}",
+      ".tc-option-btn[aria-checked=\"true\"]{border-color:var(--tc-brand);border-width:2px;padding:4px 11px;background:color-mix(in srgb,var(--tc-brand) 10%,var(--dsw-alias-bg-base));font-weight:600;}",
+      "@media (prefers-reduced-motion:reduce){.tc-root .tc-media-bar *,.tc-root .tc-jobs-panel *,.tc-root .tc-stt-review *{transition:none !important;animation:none !important;}}",
       ".tc-other-input{min-height:44px;padding:6px 12px;font-size:13px;}",
       ".tc-clarify-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
       ".tc-badge{display:inline-flex;align-self:flex-start;align-items:center;min-height:24px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
@@ -1682,8 +1870,12 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function effectiveLocaleId(locale) {
+      return sharedUiLanguageOverride || activeLocaleId(locale);
+    }
+
     function dictFor(locale) {
-      return activeLocaleId(locale).startsWith('en') ? DICTS.en : DICTS.zh;
+      return effectiveLocaleId(locale).startsWith('en') ? DICTS.en : DICTS.zh;
     }
 
     function formatTime(ms, lang) {
@@ -1718,6 +1910,9 @@ window.__ModuleLoader__.load({
       };
       if (method === 'POST') {
         init.headers['content-type'] = 'application/json';
+        if (body && (body.action === 'transcribeAudio' || body.action === 'createWorkJob' || body.action === 'processAttachments')) {
+          init.headers['x-makeit-upload'] = '1';
+        }
         init.body = JSON.stringify(body ?? {});
       }
       const response = await fetch(query ? `${API_URL}?${query}` : API_URL, init);
@@ -1811,11 +2006,15 @@ window.__ModuleLoader__.load({
         function TaskCardsPanel({ onEntryLocation, compact = false } = {}) {
           const [, setLocaleTick] = useState(0);
           useEffect(() => {
-            if (!locale || typeof locale.subscribe !== 'function') return undefined;
-            const off = locale.subscribe(() => setLocaleTick(tick => tick + 1));
-            return typeof off === 'function' ? off : undefined;
+            const bump = () => setLocaleTick(tick => tick + 1);
+            const off = locale && typeof locale.subscribe === 'function' ? locale.subscribe(bump) : undefined;
+            sharedLanguageListeners.add(bump);
+            return () => {
+              sharedLanguageListeners.delete(bump);
+              if (typeof off === 'function') off();
+            };
           }, []);
-          const lang = activeLocaleId(locale).startsWith('en') ? 'en' : 'zh';
+          const lang = effectiveLocaleId(locale).startsWith('en') ? 'en' : 'zh';
           const text = DICTS[lang];
 
           const [cards, setCards] = useState([]);
@@ -1825,6 +2024,28 @@ window.__ModuleLoader__.load({
           const [refreshing, setRefreshing] = useState(false);
           const [notice, setNotice] = useState('');
           const [form, setForm] = useState({ title: '', requirement: '', start: true });
+          // ===== 语音转写状态 =====
+          const [sttCaps, setSttCaps] = useState(null);
+          const [sttEngineChoice, setSttEngineChoice] = useState('auto');
+          const [recording, setRecording] = useState(false);
+          const [sttBusy, setSttBusy] = useState(false);
+          const [sttError, setSttError] = useState('');
+          const [sttNotice, setSttNotice] = useState('');
+          const [transcriptDrafts, setTranscriptDrafts] = useState([]);
+          const mediaRecorderRef = useRef(null);
+          const audioChunksRef = useRef([]);
+          const audioFileInputRef = useRef(null);
+          const cancelSttRef = useRef(false);
+          // ===== 附件入口与本地处理状态 =====
+          const [attachmentsDraft, setAttachmentsDraft] = useState([]); // 已解析项（含 base64 原始 data 供后台作业使用）
+          const [attachmentBusy, setAttachmentBusy] = useState(false);
+          const [attachmentError, setAttachmentError] = useState('');
+          const attachmentFileInputRef = useRef(null);
+          // ===== 后台多需求并行做功课队列 =====
+          const [workJobs, setWorkJobs] = useState([]);
+          const [workJobStats, setWorkJobStats] = useState({ running: 0, queued: 0, waitingUser: 0, maxConcurrent: 3 });
+          const [jobDrafts, setJobDrafts] = useState({}); // jobId -> { selected: {qid:[labels]}, custom: {qid:str}, note: str, refined: str, error: str }
+          const [jobActionBusy, setJobActionBusy] = useState({});
           const [formError, setFormError] = useState('');
           const [formErrorField, setFormErrorField] = useState('');
           const [creating, setCreating] = useState(false);
@@ -1913,6 +2134,8 @@ window.__ModuleLoader__.load({
           const [launchOptionsOpen, setLaunchOptionsOpen] = useState(false);
           // 确认页的技能与执行模式草稿：只在澄清完成后使用，创建成功后清空。
           const [skillCatalog, setSkillCatalog] = useState([]);
+          const [skillReranking, setSkillReranking] = useState(false);
+          const [skillExpandAll, setSkillExpandAll] = useState(false);
           const [skillDraft, setSkillDraft] = useState([]);
           const [skillQuery, setSkillQuery] = useState('');
           const [directiveDraft, setDirectiveDraft] = useState('none');
@@ -1986,8 +2209,6 @@ window.__ModuleLoader__.load({
               lastClarifyScrollRef.current = '';
               return undefined;
             }
-            if (lastClarifyScrollRef.current === clarifyScrollKey) return undefined;
-            lastClarifyScrollRef.current = clarifyScrollKey;
             const schedule = typeof requestAnimationFrame === 'function'
               ? requestAnimationFrame
               : callback => setTimeout(callback, 0);
@@ -1995,6 +2216,7 @@ window.__ModuleLoader__.load({
               ? cancelAnimationFrame
               : clearTimeout;
             const handle = schedule(() => {
+              lastClarifyScrollRef.current = clarifyScrollKey;
               const root = rootRef.current;
               const target = clarifyRef.current;
               if (!root || !target) return;
@@ -2018,10 +2240,36 @@ window.__ModuleLoader__.load({
             return () => {
               if (typeof cancel === 'function') cancel(handle);
             };
-          }, [clarifyScrollKey]);
+          }, [clarifyScrollKey, skillReranking]);
 
           // 技能目录：进入澄清确认页时拉一次；已拉过就不重复请求。
           const skillCatalogLoadedRef = useRef(false);
+          const skillRerankSeqRef = useRef(0);
+          const rerankSkillsForRequirement = useCallback(async (requirement, { autoSelectCore = false } = {}) => {
+            const seq = ++skillRerankSeqRef.current;
+            setSkillReranking(true);
+            try {
+              const data = await apiRequest('POST', {
+                action: 'rankSkills',
+                requirement: String(requirement || '').slice(0, 20000),
+                language: effectiveLocaleId(locale).startsWith('en') ? 'en' : 'zh',
+              });
+              if (seq !== skillRerankSeqRef.current) return;
+              if (data && Array.isArray(data.skillRecommendations) && data.skillRecommendations.length > 0) {
+                setClarify(previous => previous && previous.stage === 'review'
+                  ? { ...previous, skillRecommendations: data.skillRecommendations, recommendedSkills: data.recommendedSkills || data.skillRecommendations.map(i => i.name) }
+                  : previous);
+                if (autoSelectCore) {
+                  const core = data.skillRecommendations.filter(item => Number(item.score) >= 80).map(item => item.name);
+                  setSkillDraft(core.length > 0 ? core : data.recommendedSkills.slice(0, 6));
+                }
+              }
+            } catch {
+              // 评价失败时保留澄清阶段已有的推荐结果。
+            } finally {
+              if (seq === skillRerankSeqRef.current) setSkillReranking(false);
+            }
+          }, []);
           const ensureSkillCatalog = useCallback(async () => {
             if (skillCatalogLoadedRef.current) return;
             skillCatalogLoadedRef.current = true;
@@ -2039,6 +2287,271 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             if (clarify && clarify.stage === 'review') void ensureSkillCatalog();
           }, [clarify, ensureSkillCatalog]);
+
+          /** 拉取后台做功课作业列表；页面重新打开/刷新后从这里恢复进度与结果。 */
+          const loadWorkJobs = useCallback(async () => {
+            try {
+              const data = await apiRequest('POST', { action: 'workJobs' });
+              if (!aliveRef.current) return;
+              if (Array.isArray(data.jobs)) setWorkJobs(data.jobs);
+              if (data.stats && typeof data.stats === 'object') setWorkJobStats(data.stats);
+            } catch {
+              // 旧版后端未挂 workJobs 时静默降级为传统单需求内联流程。
+            }
+          }, []);
+
+          useEffect(() => {
+            void loadWorkJobs();
+            apiRequest('POST', { action: 'sttCapabilities' })
+              .then(data => {
+                if (!aliveRef.current) return;
+                if (data && Array.isArray(data.engines)) setSttCaps(data);
+              })
+              .catch(() => {});
+            const timer = setInterval(() => {
+              if (!document || document.hidden !== true) void loadWorkJobs();
+            }, 1500);
+            return () => clearInterval(timer);
+          }, [loadWorkJobs]);
+
+          const readFileAsBase64 = file => new Promise((resolvePromise, reject) => {
+            if (typeof FileReader !== 'function') {
+              reject(new Error('当前环境不支持读取本地文件'));
+              return;
+            }
+            const reader = new FileReader();
+            reader.onload = () => {
+              const result = String(reader.result || '');
+              resolvePromise(result.includes(',') ? result.slice(result.indexOf(',') + 1) : result);
+            };
+            reader.onerror = () => reject(new Error(`读取文件失败：${file?.name || ''}`));
+            reader.readAsDataURL(file);
+          });
+
+          /** 把语音文件/录音数据交给宿主侧 STT；成功后进入可见可编辑的确认框，绝不直接覆盖需求。 */
+          const submitAudioForTranscription = async ({ data, name, mediaType }) => {
+            if (sttBusy) return;
+            setSttError('');
+            setSttNotice('');
+            if (!data) {
+              setSttError(lang === 'en' ? 'Audio is empty; please record again or choose a valid audio file.' : '音频数据为空，请重新录音或选择有效的音频文件');
+              return;
+            }
+            setSttBusy(true);
+            try {
+              const res = await apiRequest('POST', {
+                action: 'transcribeAudio',
+                data,
+                name: name || 'voice.wav',
+                mediaType: mediaType || 'audio/wav',
+                providerId: settings.sttProviderId || undefined,
+                language: settings.sttLanguage || 'auto',
+                timeoutMs: settings.sttTimeoutMs || 120000,
+              });
+              if (!aliveRef.current) return;
+              const tr = res && res.transcript ? res.transcript : null;
+              if (tr && tr.ok && String(tr.text || '').trim()) {
+                const id = `tr-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+                setTranscriptDrafts(prev => [...prev, { id, name: name || '语音', text: tr.text, engine: tr.engine || '', status: 'pending' }]);
+                setSttNotice(lang === 'en'
+                  ? `Transcribed with ${tr.engine || 'STT'}; review/edit the text below and click Confirm before adding to requirement.`
+                  : `已通过 ${tr.engine || '语音引擎'} 转写；请在下方校对修改，点击「确认转写并追加到需求」后才会进入需求。`);
+              } else {
+                setSttError((tr && tr.error) ? tr.error : '语音识别未返回有效文本');
+              }
+            } catch (error) {
+              if (aliveRef.current) setSttError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setSttBusy(false);
+            }
+          };
+
+          const toggleRecording = async () => {
+            setSttError('');
+            setSttNotice('');
+            if (recording) {
+              const recorder = mediaRecorderRef.current;
+              if (recorder && recorder.state !== 'inactive') recorder.stop();
+              setRecording(false);
+              return;
+            }
+            try {
+              const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+              const RecorderClass = typeof MediaRecorder !== 'undefined' ? MediaRecorder : (typeof window !== 'undefined' ? window.MediaRecorder : undefined);
+              if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function' || !RecorderClass) {
+                setSttError(lang === 'en'
+                  ? 'This browser/webview does not support microphone recording; please use "Upload audio file" instead.'
+                  : '当前浏览器/内嵌窗口不支持麦克风录音（权限或 MediaRecorder 不可用），请改用右侧「选择音频文件转写」。');
+                return;
+              }
+              const stream = await mediaDevices.getUserMedia({ audio: true });
+              const recorder = new RecorderClass(stream);
+              audioChunksRef.current = [];
+              recorder.ondataavailable = event => {
+                if (event && event.data && event.data.size > 0) audioChunksRef.current.push(event.data);
+              };
+              recorder.onstop = () => {
+                try { stream.getTracks?.().forEach(track => track.stop()); } catch { /* 忽略 */ }
+                const chunks = audioChunksRef.current || [];
+                audioChunksRef.current = [];
+                if (!chunks.length) {
+                  setSttError('录音为空（未采集到音频数据），请检查麦克风后重试');
+                  return;
+                }
+                const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+                readFileAsBase64(blob)
+                  .then(data => submitAudioForTranscription({ data, name: `recording-${Date.now()}.webm`, mediaType: blob.type }))
+                  .catch(error => setSttError(errorMessage(error)));
+              };
+              mediaRecorderRef.current = recorder;
+              recorder.start();
+              setRecording(true);
+            } catch (error) {
+              setRecording(false);
+              setSttError(`无法启动麦克风录音：${errorMessage(error)}（可改用音频文件转写，或检查系统麦克风权限）`);
+            }
+          };
+
+          const handleAudioFileChange = async event => {
+            const file = event?.target?.files?.[0];
+            if (event?.target) event.target.value = '';
+            if (!file) return;
+            try {
+              const data = await readFileAsBase64(file);
+              await submitAudioForTranscription({ data, name: file.name, mediaType: file.type || 'application/octet-stream' });
+            } catch (error) {
+              setSttError(errorMessage(error));
+            }
+          };
+
+          const handleAttachmentFileChange = async event => {
+            const files = event?.target?.files ? Array.from(event.target.files) : [];
+            if (event?.target) event.target.value = '';
+            if (!files.length || attachmentBusy) return;
+            setAttachmentBusy(true);
+            setAttachmentError('');
+            try {
+              const payloadFiles = [];
+              for (const file of files.slice(0, 50)) {
+                const data = await readFileAsBase64(file);
+                payloadFiles.push({ name: file.name, size: file.size, mediaType: file.type || '', data });
+              }
+              const res = await apiRequest('POST', { action: 'processAttachments', attachments: payloadFiles });
+              if (!aliveRef.current) return;
+              const processedItems = res?.attachmentResult?.items || [];
+              // 保留原始 base64（用于创建后台作业时无需用户重新选文件），但只把结构化结果展示出来
+              const merged = processedItems.map((item, idx) => ({
+                ...item,
+                preview: undefined,
+                attachmentRef: undefined,
+                _rawData: payloadFiles[idx]?.data || '',
+                _rawMediaType: payloadFiles[idx]?.mediaType || '',
+              }));
+              setAttachmentsDraft(prev => [...prev, ...merged]);
+            } catch (error) {
+              if (aliveRef.current) setAttachmentError(`附件处理失败：${errorMessage(error)}（不影响直接输入纯文本需求）`);
+            } finally {
+              if (aliveRef.current) setAttachmentBusy(false);
+            }
+          };
+
+          const updateJobDraft = (jobId, updater) => {
+            setJobDrafts(prev => ({ ...prev, [jobId]: updater(prev[jobId] || {}) }));
+          };
+
+          const runJobAction = async (jobId, payload, extra = {}) => {
+            setJobActionBusy(prev => ({ ...prev, [jobId]: true }));
+            updateJobDraft(jobId, d => ({ ...d, error: '' }));
+            try {
+              const data = await apiRequest('POST', { action: 'workJob' + payload.suffix, id: jobId, ...payload.body });
+              if (!aliveRef.current) return data;
+              if (data.job) {
+                setWorkJobs(prev => {
+                  const rest = prev.filter(j => j.id !== data.job.id);
+                  return [data.job, ...rest].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+                });
+                if (payload.suffix === 'Answers' || payload.suffix === 'Skip') {
+                  updateJobDraft(jobId, () => ({ selected: {}, custom: {}, note: '' }));
+                }
+              }
+              if (data.stats) setWorkJobStats(data.stats);
+              if (data.card) {
+                applyCard(data.card);
+                void loadCards();
+                setNotice(lang === 'en'
+                  ? `Card created${data.sessionId ? ` and execution session started (${data.sessionId})` : ''}: ${data.card.title}`
+                  : `已创建任务卡片${data.sessionId ? '并已开启新会话执行' : ''}：${data.card.title}`);
+              }
+              if (extra.onSuccess) extra.onSuccess(data);
+              return data;
+            } catch (error) {
+              updateJobDraft(jobId, d => ({ ...d, error: errorMessage(error) }));
+              return null;
+            } finally {
+              if (aliveRef.current) setJobActionBusy(prev => ({ ...prev, [jobId]: false }));
+            }
+          };
+
+          /** 把当前表单中的点子（含附件、已确认转写）投递到后台并发做功课队列，表单立即清空可继续输入下一点子。 */
+          const submitToBackgroundQueue = async event => {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            const requirement = form.requirement.trim();
+            if (!requirement) {
+              setFormError(text.errRequirementRequired);
+              setFormErrorField('requirement');
+              return;
+            }
+            setCreating(true);
+            setFormError('');
+            setFormErrorField('');
+            setNotice('');
+            try {
+              const confirmedTranscriptions = transcriptDrafts
+                .filter(item => item.status === 'confirmed' || item.text.trim())
+                .map(item => ({ name: item.name, text: item.text, confirmedText: item.text, status: 'confirmed', engine: item.engine }));
+              // 给后台的作业附件只需原始 base64 与文件名/类型，服务端会重新按预算解析并持久化清单
+              const attachmentsPayload = attachmentsDraft
+                .filter(item => item._rawData)
+                .map(item => ({ name: item.name, mediaType: item.mediaType || item._rawMediaType || '', data: item._rawData }));
+              // 如果没有附件原始数据（例如是预览恢复态），改传已处理结果
+              const preprocessed = attachmentsPayload.length === 0 && attachmentsDraft.length > 0
+                ? { items: attachmentsDraft.map(item => ({ ...item, preview: undefined, attachmentRef: undefined })), contextText: '', counts: {} }
+                : null;
+              const launchConfig = cleanLaunchForm(launchForm);
+              const data = await apiRequest('POST', {
+                action: 'createWorkJob',
+                title: form.title.trim(),
+                requirement,
+                attachments: attachmentsPayload,
+                attachmentResult: preprocessed,
+                transcriptions: confirmedTranscriptions,
+                language: lang,
+                ...(settings.clarifyAutoRounds === false ? { maxRounds: settings.clarifyMaxRounds || 3 } : {}),
+                launchOptions: {
+                  ...launchConfig,
+                  ...(Array.isArray(skillDraft) && skillDraft.length ? { skills: skillDraft } : {}),
+                  ...(directiveDraft && directiveDraft !== 'none' ? { directiveMode: directiveDraft, directiveText: directiveTextDraft || '' } : {}),
+                },
+              });
+              if (!aliveRef.current) return;
+              if (data.job) setWorkJobs(prev => [data.job, ...prev.filter(j => j.id !== data.job.id)]);
+              if (data.stats) setWorkJobStats(data.stats);
+              setForm(previous => ({ ...previous, title: '', requirement: '', start: settings.defaultStartNewSession }));
+              setTranscriptDrafts([]);
+              setAttachmentsDraft([]);
+              setSttNotice('');
+              setSttError('');
+              setNotice(lang === 'en'
+                ? 'Submitted to the background research queue. You can keep writing the next idea right now.'
+                : '已提交到后台做功课队列（最多同时处理设置的数量，其余自动排队）。你现在可以继续填写下一个点子！');
+            } catch (error) {
+              if (aliveRef.current) {
+                setFormError(`提交后台做功课失败：${errorMessage(error)}`);
+              }
+            } finally {
+              if (aliveRef.current) setCreating(false);
+            }
+          };
 
           const loadCards = useCallback(async () => {
             const requestId = cardRequestRef.current + 1;
@@ -2104,6 +2617,7 @@ window.__ModuleLoader__.load({
               });
               if (!aliveRef.current || settingsRequestRef.current !== requestId) return null;
               const next = normalizeSettings(data.settings);
+              setSharedUiLanguage(next.uiLanguage === 'auto' ? '' : next.uiLanguage);
               const defaults = normalizeSettings(data.defaults);
               setSettings(next);
               setSettingsDefaults(defaults);
@@ -2558,6 +3072,7 @@ window.__ModuleLoader__.load({
               if (!aliveRef.current) return;
               settingsRequestRef.current += 1;
               const next = normalizeSettings(data.settings);
+              if (typeof next.uiLanguage === 'string') setSharedUiLanguage(next.uiLanguage === 'auto' ? '' : next.uiLanguage);
               const defaults = normalizeSettings(data.defaults);
               setSettings(next);
               setSettingsDefaults(defaults);
@@ -2575,7 +3090,7 @@ window.__ModuleLoader__.load({
               settingsDirtyRef.current = false;
               setSettingsLoadError('');
               setSettingsOpen(false);
-              setNotice(text.settingsSaved);
+              setNotice(dictFor(locale).settingsSaved);
               if (!startTouchedRef.current) {
                 setForm(previous => ({ ...previous, start: next.defaultStartNewSession === true }));
               }
@@ -2661,6 +3176,7 @@ window.__ModuleLoader__.load({
             try {
               const payload = {
                 action: 'create',
+                language: lang,
                 requirement,
                 originalRequirement: typeof options.originalRequirement === 'string' && options.originalRequirement.trim()
                   ? options.originalRequirement.trim()
@@ -2749,16 +3265,27 @@ window.__ModuleLoader__.load({
             }));
           };
 
-          const applyClarifyData = (data, { requirement, history }) => {
+          const applyClarifyData = (data, { requirement, history, previousSkills = null, previousRecs = [] }) => {
             if (data.research && typeof data.research === 'object') setResearch(data.research);
             const items = normalizeClarifyItems(data);
+            const incomingRecs = Array.isArray(data.skillRecommendations) ? data.skillRecommendations : [];
+            const mergedRecs = incomingRecs.length > 0
+              ? incomingRecs
+              : previousRecs;
+            const mergedNames = Array.isArray(data.recommendedSkills) && data.recommendedSkills.length > 0
+              ? data.recommendedSkills
+              : (previousSkills || []);
             if (data.status === 'needs_clarification' && items.length > 0) {
               setClarify({
                 stage: 'questions',
                 round: Number.isInteger(data.round) && data.round > 0 ? data.round : history.length + 1,
+                maxRounds: Number.isInteger(data.maxRounds) && data.maxRounds > 0 ? data.maxRounds : undefined,
+                autoRounds: data.autoRounds === true,
                 items,
                 questions: items.map(item => item.question),
                 history,
+                skillRecommendations: mergedRecs,
+                recommendedSkills: mergedNames,
               });
               setClarifyAnswers({});
               setClarifyOtherAnswers({});
@@ -2774,10 +3301,19 @@ window.__ModuleLoader__.load({
               skipped: data.skipped === true,
               note: typeof data.reason === 'string' ? data.reason : '',
               history,
+              skillRecommendations: mergedRecs,
+              recommendedSkills: mergedNames,
             });
+            setSkillExpandAll(false);
             setClarifyAnswers({});
             setClarifyOtherAnswers({});
             setClarifyAnswer('');
+            // 进入确认页时，用整合后的完整需求重新评价技能（不局限于首轮原始需求）。
+            void ensureSkillCatalog();
+            void rerankSkillsForRequirement(
+              typeof data.refinedRequirement === 'string' && data.refinedRequirement.trim() ? data.refinedRequirement : requirement,
+              { autoSelectCore: !Array.isArray(skillDraft) || skillDraft.length === 0 },
+            );
           };
 
           const submitCreate = async event => {
@@ -2814,6 +3350,7 @@ window.__ModuleLoader__.load({
                 requirement,
                 title,
                 history: [],
+                language: lang,
                 ...browserContext(ctx),
               });
               if (!aliveRef.current) return;
@@ -2836,8 +3373,10 @@ window.__ModuleLoader__.load({
             const answers = {};
             let anyPerQuestion = false;
             for (const item of items) {
-              let value = String(clarifyOtherAnswers[item.id] ?? '').trim()
-                || String(clarifyAnswers[item.id] ?? '').trim();
+              const chosenRaw = clarifyAnswers[item.id];
+              const chosenText = Array.isArray(chosenRaw) ? chosenRaw.filter(Boolean).join('、') : String(chosenRaw || '').trim();
+              const custom = String(clarifyOtherAnswers[item.id] ?? '').trim();
+              let value = chosenText && custom ? `${chosenText}；补充：${custom}` : (custom || chosenText);
               if (recommendedOnly && !value) {
                 const options = Array.isArray(item.options) ? item.options : [];
                 const recommendedIndex = Number.isInteger(item.recommended) && item.recommended >= 0 && item.recommended < options.length
@@ -2892,11 +3431,17 @@ window.__ModuleLoader__.load({
                 requirement: form.requirement.trim(),
                 title: form.title.trim(),
                 history,
+                language: lang,
                 ...(forceFinalize ? { forceFinalize: true } : {}),
                 ...browserContext(ctx),
               });
               if (!aliveRef.current) return;
-              applyClarifyData(data, { requirement: form.requirement.trim(), history });
+              applyClarifyData(data, {
+                requirement: form.requirement.trim(),
+                history,
+                previousSkills: clarify.recommendedSkills,
+                previousRecs: clarify.skillRecommendations,
+              });
             } catch (error) {
               if (aliveRef.current) setClarifyError(errorMessage(error));
             } finally {
@@ -3729,6 +4274,329 @@ window.__ModuleLoader__.load({
                 }, idea))));
           }
 
+          /** 语音转文字与附件统一入口 + 转写校对确认框 + 附件处理状态清单。 */
+          function renderMediaTools() {
+            const attachStatusLabel = status => {
+              const map = {
+                ok: text.attachmentStatusOk,
+                empty: text.attachmentStatusEmpty,
+                failed: text.attachmentStatusFailed,
+                unsupported: text.attachmentStatusUnsupported,
+                cancelled: text.attachmentStatusCancelled,
+                pending: text.attachmentProcessing,
+              };
+              return map[status] || status;
+            };
+            const sttBadge = sttCaps && sttCaps.hostMounted ? text.sttHostReadyNote : text.sttHostMissingNote;
+            return h('div', { className: 'tc-media-tools' },
+              h('div', { className: 'tc-media-bar', role: 'group', 'aria-label': text.sttEntryLabel },
+                h('button', {
+                  type: 'button',
+                  id: 'tc-voice-record-btn',
+                  className: `tc-btn tc-btn-ghost${recording ? ' tc-option-selected' : ''}`,
+                  disabled: sttBusy || attachmentBusy,
+                  'aria-pressed': recording ? 'true' : 'false',
+                  onClick: () => { void toggleRecording(); },
+                }, recording ? text.sttRecordStop : `🎙 ${text.sttRecordStart}`),
+                h('button', {
+                  type: 'button',
+                  id: 'tc-voice-upload-btn',
+                  className: 'tc-btn tc-btn-ghost',
+                  disabled: sttBusy || recording,
+                  onClick: () => audioFileInputRef.current?.click?.(),
+                }, text.sttUploadLabel),
+                h('input', {
+                  ref: audioFileInputRef,
+                  id: 'tc-audio-file-input',
+                  type: 'file',
+                  accept: 'audio/*,.wav,.mp3,.webm,.ogg,.m4a,.flac,.aac',
+                  style: { display: 'none' },
+                  onChange: event => { void handleAudioFileChange(event); },
+                }),
+                sttBusy ? h('span', { className: 'tc-media-note', role: 'status' }, text.sttTranscribing) : null,
+                recording ? h('span', { className: 'tc-media-note', role: 'status' }, text.sttRecordingHint) : null,
+                h('span', { className: 'tc-media-note' }, `STT: ${settings.sttEngine || sttEngineChoice || 'auto'}`)),
+              h('div', { className: 'tc-media-bar', role: 'group', 'aria-label': text.attachmentEntryLabel },
+                h('button', {
+                  type: 'button',
+                  id: 'tc-attachment-upload-btn',
+                  className: 'tc-btn tc-btn-ghost',
+                  disabled: attachmentBusy || sttBusy,
+                  onClick: () => attachmentFileInputRef.current?.click?.(),
+                }, attachmentBusy ? text.attachmentProcessing : `📎 ${text.attachmentEntryLabel}`),
+                h('input', {
+                  ref: attachmentFileInputRef,
+                  id: 'tc-attachment-file-input',
+                  type: 'file',
+                  multiple: true,
+                  accept: '.png,.jpg,.jpeg,.webp,.gif,.txt,.md,.markdown,.pdf,.docx,.zip,.json,.csv',
+                  style: { display: 'none' },
+                  onChange: event => { void handleAttachmentFileChange(event); },
+                }),
+                attachmentsDraft.length > 0
+                  ? h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost',
+                      onClick: () => setAttachmentsDraft([]),
+                    }, text.attachmentClearAll)
+                  : null),
+              h('div', { className: 'tc-media-note' }, sttBadge),
+              sttError ? h('div', { className: 'tc-inline-error', role: 'alert', id: 'tc-stt-error' }, sttError) : null,
+              sttNotice ? h('div', { className: 'tc-inline-note', role: 'status' }, sttNotice) : null,
+              attachmentError ? h('div', { className: 'tc-inline-error', role: 'alert', id: 'tc-attachment-error' }, attachmentError) : null,
+              transcriptDrafts.length > 0
+                ? h('div', { className: 'tc-stt-review' },
+                    h('div', { className: 'tc-stt-head' }, h('strong', null, text.sttPanelTitle)),
+                    ...transcriptDrafts.map(item => h('div', { key: item.id, className: 'tc-stt-item' },
+                      h('div', { className: 'tc-att-row' },
+                        h('span', { className: 'tc-att-name' }, `${item.name} (${item.engine || 'STT'})`),
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          onClick: () => {
+                            const edited = String(item.text || '').trim();
+                            if (edited) {
+                              setForm(prev => ({
+                                ...prev,
+                                requirement: prev.requirement.trim() ? `${prev.requirement.trim()}\n${edited}` : edited,
+                              }));
+                            }
+                            setTranscriptDrafts(prev => prev.filter(d => d.id !== item.id));
+                          },
+                        }, text.sttConfirmTranscript),
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          onClick: () => setTranscriptDrafts(prev => prev.filter(d => d.id !== item.id)),
+                        }, text.sttCancelTranscript)),
+                      h('textarea', {
+                        id: `tc-transcript-${item.id}`,
+                        className: 'tc-textarea',
+                        rows: 3,
+                        value: item.text,
+                        'aria-label': text.sttPanelTitle,
+                        onChange: event => {
+                          const value = event.target.value;
+                          setTranscriptDrafts(prev => prev.map(d => d.id === item.id ? { ...d, text: value } : d));
+                        },
+                      }))))
+                : null,
+              attachmentsDraft.length > 0
+                ? h('div', { className: 'tc-attachment-panel', 'data-testid': 'attachment-status-list' },
+                    h('div', { className: 'tc-stt-head' }, h('strong', null, text.attachmentListTitle)),
+                    ...attachmentsDraft.map((item, idx) => h('div', { key: `${item.name}-${idx}`, className: 'tc-att-row', 'data-att-status': item.status },
+                      h('span', { className: 'tc-att-name' }, item.name),
+                      h('span', { className: `tc-att-badge tc-att-badge-${item.status}` }, attachStatusLabel(item.status)),
+                      h('span', { className: 'tc-att-reason' },
+                        `${(Number(item.size || 0) / 1024).toFixed(1)} KB · ${item.reason || item.summary || ''}`))))
+                : null);
+          }
+
+          /** 后台并行做功课任务列表：展示状态/进度/附件清单/多选澄清/确认建卡。 */
+          function renderWorkJobsPanel() {
+            const activeJobs = workJobs.filter(job => job.status !== 'done' || job.cardId);
+            const visible = (activeJobs.length ? activeJobs : workJobs).slice(0, 20);
+            const statusText = status => ({
+              queued: text.jobStatusQueued,
+              processing: text.jobStatusProcessing,
+              needs_clarification: text.jobStatusNeedsClarification,
+              review: text.jobStatusReview,
+              done: text.jobStatusDone,
+              cancelled: text.jobStatusCancelled,
+              error: text.jobStatusError,
+            }[status] || status);
+
+            const renderJobQuestion = (job, item, qIdx) => {
+              const draft = jobDrafts[job.id] || {};
+              const selectedMap = draft.selected || {};
+              const customMap = draft.custom || {};
+              const selectedList = Array.isArray(selectedMap[item.id]) ? selectedMap[item.id] : [];
+              const hasOptions = Array.isArray(item.options) && item.options.length > 0;
+              return h('div', { key: `${job.id}-${item.id}-${qIdx}`, className: 'tc-job-question', 'data-question-id': item.id },
+                h('div', { className: 'tc-question-text' }, `${qIdx + 1}. ${item.question}`),
+                item.why ? h('div', { className: 'tc-media-note' }, `${text.clarifyWhy}：${item.why}`) : null,
+                hasOptions
+                  ? h('div', { className: 'tc-option-group' },
+                      h('span', { className: 'tc-option-label' }, text.multiSelectHint),
+                      h('div', { className: 'tc-option-list', role: 'group', 'aria-label': item.question },
+                        item.options.map((opt, optIdx) => {
+                          const active = selectedList.includes(opt.label);
+                          return h('button', {
+                            key: `${item.id}-opt-${optIdx}`,
+                            type: 'button',
+                            role: 'checkbox',
+                            'aria-checked': active ? 'true' : 'false',
+                            className: `tc-option-btn${active ? ' tc-option-selected' : ''}`,
+                            disabled: jobActionBusy[job.id] === true,
+                            onClick: () => {
+                              updateJobDraft(job.id, d => {
+                                const prevSelected = d.selected || {};
+                                const arr = Array.isArray(prevSelected[item.id]) ? prevSelected[item.id] : [];
+                                const next = arr.includes(opt.label) ? arr.filter(x => x !== opt.label) : [...arr, opt.label];
+                                return { ...d, selected: { ...prevSelected, [item.id]: next } };
+                              });
+                            },
+                          }, opt.label, item.recommended === optIdx ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended) : null);
+                        })))
+                  : null,
+                h('label', { className: 'tc-label', htmlFor: `tc-job-custom-${job.id}-${item.id}` },
+                  hasOptions ? text.clarifyOtherLabel : text.clarifyFreeAnswerLabel),
+                h('input', {
+                  id: `tc-job-custom-${job.id}-${item.id}`,
+                  className: 'tc-input',
+                  type: 'text',
+                  value: customMap[item.id] || '',
+                  placeholder: hasOptions ? text.clarifyOtherPlaceholder : text.clarifyFreeAnswerPlaceholder,
+                  onChange: event => {
+                    const val = event.target.value;
+                    updateJobDraft(job.id, d => ({ ...d, custom: { ...(d.custom || {}), [item.id]: val } }));
+                  },
+                }));
+            };
+
+            const renderJobItem = job => {
+              const draft = jobDrafts[job.id] || {};
+              const busy = jobActionBusy[job.id] === true;
+              const attachmentItems = job.attachmentSummary?.items || [];
+              return h('div', {
+                key: job.id,
+                className: `tc-job-item${job.status === 'processing' || job.status === 'queued' ? ' tc-job-active' : ''}`,
+                'data-job-id': job.id,
+                'data-job-status': job.status,
+              },
+                h('div', { className: 'tc-job-head' },
+                  h('h3', { className: 'tc-job-title' }, job.title || job.requirement.slice(0, 60)),
+                  h('span', { className: `tc-att-badge tc-att-badge-${job.status}` }, statusText(job.status)),
+                  job.status === 'queued' || job.status === 'processing'
+                    ? h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost',
+                        disabled: busy,
+                        onClick: () => { void runJobAction(job.id, { suffix: 'Cancel', body: {} }); },
+                      }, text.jobCancelBtn)
+                    : null,
+                  job.status === 'cancelled' || job.status === 'error'
+                    ? h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost',
+                        disabled: busy,
+                        onClick: () => { void runJobAction(job.id, { suffix: 'Retry', body: {} }); },
+                      }, text.jobRetryBtn)
+                    : null),
+                h('div', { className: 'tc-job-progress', role: 'status' },
+                  `${job.progress || 0}% · ${job.progressMessage || ''}${job.error ? ` · ${job.error}` : ''}`),
+                attachmentItems.length > 0
+                  ? h('div', { className: 'tc-att-list' },
+                      attachmentItems.map((a, i) => h('div', { key: `${a.name}-${i}`, className: 'tc-att-reason' },
+                        `附件 ${a.name}：${a.status}${a.reason ? `（${a.reason}）` : ''}`)))
+                  : null,
+                job.research && job.research.status === 'ok'
+                  ? renderResearchBlock(job.research, false)
+                  : null,
+                job.status === 'needs_clarification'
+                  ? h('div', { className: 'tc-job-questions' },
+                      (job.questionItems && job.questionItems.length ? job.questionItems : (job.questions || []).map((q, i) => ({ id: `q${i + 1}`, question: q })))
+                        .map((item, idx) => renderJobQuestion(job, item, idx)),
+                      h('div', { className: 'tc-field' },
+                        h('label', { className: 'tc-label', htmlFor: `tc-job-note-${job.id}` }, text.clarifyAnswerLabel),
+                        h('textarea', {
+                          id: `tc-job-note-${job.id}`,
+                          className: 'tc-textarea',
+                          rows: 2,
+                          value: draft.note || '',
+                          placeholder: text.clarifyAnswerPlaceholder,
+                          onChange: event => updateJobDraft(job.id, d => ({ ...d, note: event.target.value })),
+                        })),
+                      h('div', { className: 'tc-clarify-actions' },
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          disabled: busy,
+                          onClick: () => { void runJobAction(job.id, { suffix: 'Skip', body: {} }); },
+                        }, '跳过剩余提问直接整合'),
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-primary',
+                          disabled: busy,
+                          onClick: () => {
+                            const selectedOptions = draft.selected || {};
+                            const customAnswers = draft.custom || {};
+                            void runJobAction(job.id, {
+                              suffix: 'Answers',
+                              body: {
+                                selectedOptions,
+                                customAnswers,
+                                note: draft.note || '',
+                              },
+                            });
+                          },
+                        }, busy ? text.clarifySubmitting : text.jobAnswerSubmit)))
+                  : null,
+                job.status === 'review' || job.status === 'error'
+                  ? h('div', { className: 'tc-field' },
+                      (Array.isArray(job.skillRecommendations) && job.skillRecommendations.length > 0)
+                        ? h('div', { className: 'tc-skill-group', 'data-job-skills': job.id },
+                            h('span', { className: 'tc-skill-group-title' }, text.skillRecommendedTitle),
+                            ...job.skillRecommendations.map(rec => {
+                              const draftSel = Array.isArray(draft.skills) ? draft.skills : (job.recommendedSkills || []);
+                              const checked = draftSel.includes(rec.name);
+                              return h('label', { key: rec.name, className: 'tc-skill-row' },
+                                h('input', {
+                                  type: 'checkbox',
+                                  checked,
+                                  onChange: () => updateJobDraft(job.id, d => {
+                                    const cur = new Set(Array.isArray(d.skills) ? d.skills : (job.recommendedSkills || []));
+                                    if (cur.has(rec.name)) cur.delete(rec.name); else cur.add(rec.name);
+                                    return { ...d, skills: [...cur] };
+                                  }),
+                                }),
+                                h('span', { className: 'tc-skill-copy' },
+                                  h('span', { className: 'tc-skill-headline' },
+                                    h('span', { className: 'tc-skill-name' }, rec.name),
+                                    h('span', { className: 'tc-skill-score' }, fillTemplate(text.skillScoreLabel, { score: rec.score })),
+                                    rec.tag ? h('span', { className: 'tc-skill-tag' }, rec.tag) : null),
+                                  rec.reason ? h('span', { className: 'tc-skill-reason' }, rec.reason) : null));
+                            }))
+                        : null,
+                      h('label', { className: 'tc-label', htmlFor: `tc-job-refined-${job.id}` }, text.clarifyReviewLabel),
+                      h('textarea', {
+                        id: `tc-job-refined-${job.id}`,
+                        className: 'tc-textarea',
+                        rows: 5,
+                        value: typeof draft.refined === 'string' ? draft.refined : (job.refinedRequirement || job.requirement),
+                        onChange: event => updateJobDraft(job.id, d => ({ ...d, refined: event.target.value })),
+                      }),
+                      h('div', { className: 'tc-clarify-actions' },
+                        h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-primary',
+                          disabled: busy || job.status === 'cancelled',
+                          onClick: () => {
+                            const req = typeof draft.refined === 'string' ? draft.refined : (job.refinedRequirement || job.requirement);
+                            void runJobAction(job.id, {
+                              suffix: 'CreateCard',
+                              body: {
+                                requirement: req,
+                                overrides: {
+                                  start: settings.defaultStartNewSession !== false,
+                                  ...(Array.isArray(draft.skills) ? { skills: draft.skills } : {}),
+                                },
+                              },
+                            });
+                          },
+                        }, text.jobConfirmCreate)))
+                  : null,
+                draft.error ? h('div', { className: 'tc-inline-error', role: 'alert' }, draft.error) : null);
+            };
+
+            return h('section', { className: 'tc-jobs-panel', 'aria-label': text.jobQueueTitle },
+              h('div', { className: 'tc-stt-head' },
+                h('strong', null, `${text.jobQueueTitle}（${lang === 'en' ? 'running' : '运行'} ${workJobStats.running || 0}/${workJobStats.maxConcurrent || settings.maxConcurrentJobs || 3} · ${lang === 'en' ? 'queued' : '排队'} ${workJobStats.queued || 0} · ${lang === 'en' ? 'waiting' : '待处理'} ${workJobStats.waitingUser || 0}）`)),
+              visible.length === 0
+                ? h('p', { className: 'tc-media-note' }, text.jobQueueEmpty)
+                : h('div', { className: 'tc-jobs-list' }, visible.map(renderJobItem)));
+          }
+
           function renderEmptyState() {
             return h('div', { className: 'tc-empty' },
               h('p', { className: 'tc-empty-title' }, text.emptyTitle),
@@ -4265,7 +5133,7 @@ window.__ModuleLoader__.load({
           const composeExpanded = composeOpen === null ? (!loading && cards.length === 0) : composeOpen;
           const inputsLocked = creating || clarifyBusy || clarifyActive;
           const startLocked = creating || clarifyBusy || (clarifyActive && clarify.stage !== 'review');
-          const roundText = round => (lang === 'en' ? `Round ${round}` : `第 ${round} 轮`);
+          const roundText = (round, auto) => (auto ? fillTemplate(text.roundAutoLabel, { round }) : (lang === 'en' ? `Round ${round}` : `第 ${round} 轮`));
 
           /**
            * 技能选择：全量清单来自只读扫盘（确认页发生在新会话创建之前，拿不到 agent），
@@ -4273,36 +5141,52 @@ window.__ModuleLoader__.load({
            */
           const renderSkillPicker = () => {
             const all = Array.isArray(skillCatalog) ? skillCatalog : [];
-            if (all.length === 0) return null;
             const chosen = new Set(Array.isArray(skillDraft) ? skillDraft : []);
-            const recommended = new Set(Array.isArray(clarify?.recommendedSkills) ? clarify.recommendedSkills : []);
+            const recList = Array.isArray(clarify?.skillRecommendations) ? clarify.skillRecommendations : [];
+            const recByName = new Map(recList.map(item => [item.name, item]));
+            if (recByName.size === 0) {
+              for (const name of (Array.isArray(clarify?.recommendedSkills) ? clarify.recommendedSkills : [])) {
+                recByName.set(name, { name, score: 85, tag: lang === 'en' ? 'Recommended' : '模型推荐', reason: '' });
+              }
+            }
             const query = String(skillQuery || '').trim().toLowerCase();
             const matchesQuery = skill => !query
               || skill.name.toLowerCase().includes(query)
               || String(skill.description || '').toLowerCase().includes(query);
-            const recommendedList = all.filter(skill => recommended.has(skill.name) && matchesQuery(skill));
-            const others = all.filter(skill => !recommended.has(skill.name) && matchesQuery(skill));
+            const recommendedList = all
+              .filter(skill => recByName.has(skill.name) && matchesQuery(skill))
+              .sort((a, b) => (Number(recByName.get(b.name)?.score) || 0) - (Number(recByName.get(a.name)?.score) || 0));
+            const others = all.filter(skill => !recByName.has(skill.name) && matchesQuery(skill));
             const toggle = name => setSkillDraft(previous => {
               const next = new Set(Array.isArray(previous) ? previous : []);
               if (next.has(name)) next.delete(name); else next.add(name);
               return [...next];
             });
-            const row = skill => h('label', { key: skill.name, className: 'tc-skill-row' },
-              h('input', {
-                type: 'checkbox',
-                checked: chosen.has(skill.name),
-                disabled: creating || clarifyBusy,
-                onChange: () => toggle(skill.name),
-              }),
-              h('span', { className: 'tc-skill-copy' },
-                h('span', { className: 'tc-skill-name' }, skill.name),
-                skill.description ? h('span', { className: 'tc-skill-desc' }, skill.description) : null));
-            const limit = query ? 40 : 8;
+            const row = skill => {
+              const rec = recByName.get(skill.name);
+              return h('label', { key: skill.name, className: `tc-skill-row${rec ? ' tc-skill-recommended-row' : ''}` },
+                h('input', {
+                  type: 'checkbox',
+                  checked: chosen.has(skill.name),
+                  disabled: creating || clarifyBusy,
+                  onChange: () => toggle(skill.name),
+                }),
+                h('span', { className: 'tc-skill-copy' },
+                  h('span', { className: 'tc-skill-headline' },
+                    h('span', { className: 'tc-skill-name' }, skill.name),
+                    rec ? h('span', { className: 'tc-skill-score' }, fillTemplate(text.skillScoreLabel, { score: rec.score })) : null,
+                    rec && rec.tag ? h('span', { className: 'tc-skill-tag' }, rec.tag) : null),
+                  skill.description ? h('span', { className: 'tc-skill-desc' }, skill.description) : null,
+                  rec && rec.reason ? h('span', { className: 'tc-skill-reason' }, rec.reason) : null));
+            };
+            const otherLimit = query || skillExpandAll ? others.length : 12;
             return h('div', { className: 'tc-field tc-skill-picker' },
               h('span', { className: 'tc-label' }, text.skillPickerLabel),
+              skillReranking ? h('span', { className: 'tc-setting-hint', role: 'status' }, text.skillRerankBusy) : null,
+              all.length === 0 ? h('span', { className: 'tc-setting-hint' }, lang === 'en' ? 'Loading skill catalog…' : '正在加载技能目录…') : null,
               recommendedList.length > 0
                 ? h('div', { className: 'tc-skill-group' },
-                    h('span', { className: 'tc-skill-group-title' }, text.skillRecommendedTitle),
+                    h('span', { className: 'tc-skill-group-title' }, `${text.skillRecommendedTitle} (${recommendedList.length})`),
                     ...recommendedList.map(row))
                 : null,
               h('input', {
@@ -4318,7 +5202,21 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'tc-skill-group' },
                     h('span', { className: 'tc-skill-group-title' },
                       fillTemplate(text.skillOthersTitle, { count: others.length })),
-                    ...others.slice(0, limit).map(row))
+                    ...others.slice(0, otherLimit).map(row),
+                    !query && others.length > otherLimit
+                      ? h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          onClick: () => setSkillExpandAll(true),
+                        }, fillTemplate(text.skillShowAll, { count: others.length }))
+                      : null,
+                    !query && skillExpandAll && others.length > 12
+                      ? h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          onClick: () => setSkillExpandAll(false),
+                        }, text.skillCollapse)
+                      : null)
                 : null,
               chosen.size > 0
                 ? h('span', { className: 'tc-setting-hint' }, fillTemplate(text.skillChosenHint, { count: chosen.size }))
@@ -4378,11 +5276,12 @@ window.__ModuleLoader__.load({
               clarifyPanel = h('div', { className: 'tc-clarify', ref: clarifyRef },
                 h('div', { className: 'tc-clarify-head' },
                   h('span', { className: 'tc-clarify-title' }, text.clarifyHeading),
-                  h('span', { className: 'tc-label' }, roundText(clarify.round))),
+                  h('span', { className: 'tc-label' }, roundText(clarify.round, clarify.autoRounds))),
                 h('p', { className: 'tc-clarify-intro' }, text.clarifyIntro),
                 research ? renderResearchBlock(research, true) : null,
                 h('ol', { className: 'tc-questions' }, items.map((item, itemIndex) => {
-                  const selected = String(clarifyAnswers[item.id] || '');
+                  const selectedRaw = clarifyAnswers[item.id];
+                  const selectedList = Array.isArray(selectedRaw) ? selectedRaw : (selectedRaw ? [String(selectedRaw)] : []);
                   const hasOptions = Array.isArray(item.options) && item.options.length > 0;
                   const answerId = `tc-clarify-${hasOptions ? 'other' : 'free'}-${itemIndex}`;
                   return h('li', { key: item.id, className: 'tc-question-item' },
@@ -4390,14 +5289,14 @@ window.__ModuleLoader__.load({
                     item.why ? h('p', { className: 'tc-question-why' }, `${text.clarifyWhy}：${item.why}`) : null,
                     hasOptions
                       ? h('div', { className: 'tc-option-group' },
-                          h('span', { className: 'tc-option-label' }, text.clarifyOptionsLabel),
+                          h('span', { className: 'tc-option-label' }, `${text.clarifyOptionsLabel} · ${lang === 'en' ? 'multi-select' : '可多选'}`),
                           h('div', {
                             className: 'tc-option-list',
                             role: 'group',
                             'aria-label': `${text.clarifyOptionsLabel}：${item.question}`,
                           }, item.options.map((option, index) => {
                             const recommended = item.recommended === index;
-                            const selectedOption = selected === option.label;
+                            const selectedOption = selectedList.includes(option.label);
                             return h('button', {
                               key: `${item.id}-${index}`,
                               type: 'button',
@@ -4405,12 +5304,14 @@ window.__ModuleLoader__.load({
                               'aria-pressed': selectedOption ? 'true' : 'false',
                               disabled: clarifyBusy || creating,
                               onClick: () => {
-                                setClarifyAnswers(previous => ({ ...previous, [item.id]: option.label }));
-                                setClarifyOtherAnswers(previous => {
-                                  if (!Object.prototype.hasOwnProperty.call(previous, item.id)) return previous;
-                                  const next = { ...previous };
-                                  delete next[item.id];
-                                  return next;
+                                setClarifyAnswers(previous => {
+                                  const cur = Array.isArray(previous[item.id])
+                                    ? previous[item.id]
+                                    : (previous[item.id] ? [String(previous[item.id])] : []);
+                                  const next = cur.includes(option.label)
+                                    ? cur.filter(label => label !== option.label)
+                                    : [...cur, option.label];
+                                  return { ...previous, [item.id]: next };
                                 });
                                 if (clarifyError) setClarifyError('');
                               },
@@ -4432,14 +5333,6 @@ window.__ModuleLoader__.load({
                         onChange: event => {
                           const value = event.target.value;
                           setClarifyOtherAnswers(previous => ({ ...previous, [item.id]: value }));
-                          if (value.trim()) {
-                            setClarifyAnswers(previous => {
-                              if (!Object.prototype.hasOwnProperty.call(previous, item.id)) return previous;
-                              const next = { ...previous };
-                              delete next[item.id];
-                              return next;
-                            });
-                          }
                           if (clarifyError) setClarifyError('');
                         },
                       })));
@@ -4865,14 +5758,20 @@ window.__ModuleLoader__.load({
                   : null,
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionUi),
+                  selectSettingField('uiLanguage', text.settingUiLanguage, [
+                    h('option', { key: 'auto', value: 'auto' }, text.uiLanguageAuto),
+                    h('option', { key: 'zh', value: 'zh' }, '中文'),
+                    h('option', { key: 'en', value: 'en' }, 'English'),
+                  ], text.settingUiLanguageHint),
                   entryLocationField,
                   floatCardField),
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionClarify),
                   toggleSettingField('clarifyEnabled', text.settingClarifyEnabled, text.settingClarifyEnabledHint),
+                  toggleSettingField('clarifyAutoRounds', text.settingClarifyAutoRounds, text.settingClarifyAutoRoundsHint),
                   h('div', { className: 'tc-settings-grid' },
-                    numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 10),
-                    numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 10))),
+                    numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 15),
+                    numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 12))),
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionModel),
                   !modelCatalogReady
@@ -4895,7 +5794,34 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'tc-settings-grid' },
                     numberSettingField('researchMaxQueries', text.settingResearchMaxQueries, 1, 5),
                     numberSettingField('researchMaxSources', text.settingResearchMaxSources, 1, 10)),
+                  h('div', { className: 'tc-settings-grid' },
+                    numberSettingField('researchMaxRounds', text.settingResearchMaxRounds, 1, 4),
+                    numberSettingField('maxConcurrentJobs', text.settingMaxConcurrentJobs, 1, 12)),
+                  h('span', { className: 'tc-setting-hint' }, `${text.settingResearchMaxRoundsHint}。${text.settingMaxConcurrentJobsHint}`),
                   selectSettingField('researchSearchProvider', text.settingResearchProvider, settingResearchProviderOptions, text.settingResearchProviderHint),
+                  h('span', { className: 'tc-settings-legend' }, text.sttEngineLabel),
+                  selectSettingField('sttEngine', text.sttEngineLabel, [
+                    h('option', { key: 'auto', value: 'auto' }, text.sttEngineAuto),
+                    h('option', { key: 'host', value: 'host' }, text.sttEngineHost),
+                    h('option', { key: 'local-whisper', value: 'local-whisper' }, text.sttEngineLocal),
+                    h('option', { key: 'external-command', value: 'external-command' }, text.sttEngineExternal),
+                  ], settings.sttEngine === 'host' ? text.sttEngineHost : text.sttHostMissingNote),
+                  h('div', { className: 'tc-settings-grid' },
+                    h('div', { className: 'tc-setting' },
+                      h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttCommand' }, text.settingSttCommand),
+                      h('input', { id: 'tc-setting-sttCommand', className: 'tc-input', type: 'text', value: settingsForm.sttCommand || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttCommand', e.target.value) })),
+                    numberSettingField('sttTimeoutMs', text.settingSttTimeoutMs, 5000, 600000)),
+                  h('div', { className: 'tc-settings-grid' },
+                    h('div', { className: 'tc-setting' },
+                      h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttPythonPath' }, text.settingSttPythonPath),
+                      h('input', { id: 'tc-setting-sttPythonPath', className: 'tc-input', type: 'text', value: settingsForm.sttPythonPath || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttPythonPath', e.target.value) })),
+                    h('div', { className: 'tc-setting' },
+                      h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttModelDir' }, text.settingSttModelDir),
+                      h('input', { id: 'tc-setting-sttModelDir', className: 'tc-input', type: 'text', value: settingsForm.sttModelDir || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttModelDir', e.target.value) }))),
+                  h('div', { className: 'tc-settings-grid' },
+                    numberSettingField('attachmentMaxFileMB', text.settingAttachmentMaxFileMB, 1, 500),
+                    numberSettingField('attachmentMaxTotalMB', text.settingAttachmentMaxTotalMB, 5, 2000)),
+                  numberSettingField('attachmentContextChars', text.settingAttachmentContextChars, 2000, 100000),
                   toggleSettingField('autoJudgeEnabled', text.settingAutoJudge, text.settingAutoJudgeHint),
                   h('div', { className: 'tc-settings-grid' },
                     numberSettingField('existingPageSize', text.settingPageSize, 1, 50),
@@ -5337,6 +6263,16 @@ window.__ModuleLoader__.load({
                             if (formErrorField) setFormErrorField('');
                           },
                         }),
+                        renderMediaTools(),
+                        h('div', { className: 'tc-media-bar' },
+                          h('button', {
+                            type: 'button',
+                            id: 'tc-submit-background-queue',
+                            className: 'tc-btn tc-btn-ghost',
+                            disabled: creating || form.requirement.trim().length === 0,
+                            onClick: event => { void submitToBackgroundQueue(event); },
+                          }, `🚀 ${lang === 'en' ? 'Background research & keep writing' : '后台做功课并继续新建'}`),
+                          h('span', { className: 'tc-media-note' }, text.settingMaxConcurrentJobsHint)),
                         renderExampleIdeas()),
                       (clarifyBusy && !research && !clarify)
                         ? h('div', { className: 'tc-badge tc-badge-research', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, text.researchingBadge)
@@ -5387,6 +6323,7 @@ window.__ModuleLoader__.load({
                             }, (creating || clarifyBusy) ? text.analyzing : text.create)))
                   : null)
                 : null,
+              renderWorkJobsPanel(),
               existingOpen ? existingPanel : null,
               h('section', { className: 'tc-list', 'aria-label': text.listLabel },
                 toolbar,
@@ -5463,11 +6400,15 @@ window.__ModuleLoader__.load({
         function FloatProgressCard({ sessionId } = {}) {
           const [, setLocaleTick] = useState(0);
           useEffect(() => {
-            if (!locale || typeof locale.subscribe !== 'function') return undefined;
-            const off = locale.subscribe(() => setLocaleTick(tick => tick + 1));
-            return typeof off === 'function' ? off : undefined;
+            const bump = () => setLocaleTick(tick => tick + 1);
+            const off = locale && typeof locale.subscribe === 'function' ? locale.subscribe(bump) : undefined;
+            sharedLanguageListeners.add(bump);
+            return () => {
+              sharedLanguageListeners.delete(bump);
+              if (typeof off === 'function') off();
+            };
           }, []);
-          const lang = activeLocaleId(locale).startsWith('en') ? 'en' : 'zh';
+          const lang = effectiveLocaleId(locale).startsWith('en') ? 'en' : 'zh';
           const text = DICTS[lang];
           const [cards, setCards] = useState([]);
           const [loaded, setLoaded] = useState(false);
@@ -6062,6 +7003,11 @@ window.__ModuleLoader__.load({
               if (!response.ok) return;
               const data = await response.json();
               if (!stopped && data && data.ok && data.settings) {
+                if (data.settings.uiLanguage === 'zh' || data.settings.uiLanguage === 'en') {
+                  setSharedUiLanguage(data.settings.uiLanguage);
+                } else if (data.settings.uiLanguage === 'auto') {
+                  setSharedUiLanguage('');
+                }
                 syncEntryLocation(data.settings.entryLocation);
                 syncFloatCard(data.settings.floatCardEnabled !== false);
               }

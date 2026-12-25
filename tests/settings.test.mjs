@@ -101,8 +101,9 @@ test('validateSettingsPatch merges partial patches and rejects bad values with f
   assert.throws(() => validateSettingsPatch(null), /设置必须是/);
   assert.throws(() => validateSettingsPatch([]), /设置必须是/);
   assert.throws(() => validateSettingsPatch({ unknown: 1 }), /未知设置项/);
-  assert.throws(() => validateSettingsPatch({ clarifyMaxRounds: 11 }), /最多澄清轮数.*1–10/);
-  assert.throws(() => validateSettingsPatch({ clarifyMaxQuestions: 0 }), /每轮最多问题数.*1–10/);
+  assert.throws(() => validateSettingsPatch({ clarifyMaxRounds: 16 }), /最多澄清轮数.*1–15/);
+  assert.throws(() => validateSettingsPatch({ clarifyMaxQuestions: 0 }), /每轮最多问题数.*1–12/);
+  assert.throws(() => validateSettingsPatch({ clarifyMaxQuestions: 13 }), /每轮最多问题数.*1–12/);
   assert.throws(() => validateSettingsPatch({ existingPageSize: '10' }), /每页数量/);
   assert.throws(() => validateSettingsPatch({ pollIntervalMs: 999 }), /刷新间隔.*1000–60000/);
   assert.throws(() => validateSettingsPatch({ modelTimeoutMs: 300001 }), /模型调用超时.*5000–300000/);
@@ -156,13 +157,13 @@ test('validateSettingsPatch accepts empty dataFile and every documented bound', 
   assert.equal(low.pollIntervalMs, 1000);
 
   const high = validateSettingsPatch({
-    clarifyMaxRounds: 10,
-    clarifyMaxQuestions: 10,
+    clarifyMaxRounds: 15,
+    clarifyMaxQuestions: 12,
     existingPageSize: 50,
     pollIntervalMs: 60000,
     modelTimeoutMs: 300000,
   });
-  assert.equal(high.clarifyMaxRounds, 10);
+  assert.equal(high.clarifyMaxRounds, 15);
   assert.equal(high.existingPageSize, 50);
   assert.equal(high.pollIntervalMs, 60000);
   assert.equal(high.modelTimeoutMs, 300000);

@@ -2387,3 +2387,58 @@ test('floating card is absent when floatCardEnabled is false and the settings ch
   }
   shown.unmount();
 });
+
+test('UI language switch lives in settings and applies after saving', async () => {
+  const saved = [];
+  const boot = bootClient({
+    cards: [],
+    onSettings: () => ({
+      ok: true,
+      settings: { uiLanguage: 'auto' },
+      defaults: {},
+      modelCatalog: { providers: [], errors: [], defaultRoute: null },
+      writable: true,
+    }),
+    onAction: body => {
+      if (body.action !== 'saveSettings') return undefined;
+      saved.push(body);
+      return {
+        ok: true,
+        settings: body.settings,
+        defaults: {},
+        modelCatalog: { providers: [], errors: [], defaultRoute: null },
+        writable: true,
+      };
+    },
+  });
+  await boot.settle();
+  // 顶栏不再有语言切换按钮
+  assert.equal(findAll(boot.tree(), node => node.type === 'button' && node.props['data-testid'] === 'tc-lang-switch').length, 0);
+  const openSettings = () => findAll(boot.tree(), node => node.type === 'button' && node.props['aria-controls'] === 'tc-settings-panel')[0];
+  boot.click(openSettings());
+  let tree = boot.tree();
+  const langSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-uiLanguage')[0];
+  assert.ok(langSelect(), 'settings panel should contain uiLanguage select');
+  assert.equal(langSelect().props.value, 'auto');
+  // 仅更改下拉不保存时界面不切换
+  boot.change(langSelect(), 'en');
+  assert.equal(textOf(boot.tree()).includes('MakeIt settings'), false, 'language should apply after saving');
+  // 提交保存 → 界面立即切换为英文
+  tree = boot.tree();
+  boot.submit(findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-settings-form'))[0]);
+  await boot.settle();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].settings.uiLanguage, 'en');
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-title'))[0].children[0], 'MakeIt');
+  // 重新打开设置，下拉保持 en；切回 zh 保存后恢复中文
+  boot.click(openSettings());
+  assert.equal(langSelect().props.value, 'en');
+  boot.change(langSelect(), 'zh');
+  tree = boot.tree();
+  boot.submit(findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-settings-form'))[0]);
+  await boot.settle();
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1].settings.uiLanguage, 'zh');
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-title'))[0].children[0], '做出来');
+  boot.unmount();
+});

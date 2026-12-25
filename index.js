@@ -13,8 +13,19 @@ import { createTaskCardsHandler } from './lib/http.js';
 import { createModelRunner, resolveDefaultRoute } from './lib/llm.js';
 import { configureAndPromptCreatedSession, waitForAgent, applyDirectiveMode } from './lib/session-start.js';
 import { scanSkills } from './lib/skills-scan.js';
-import { clarifyRequirement, combineAnswersIntoRequirement, normalizeClarifyHistory } from './lib/clarify.js';
-import { researchRequirement, normalizeResearch, researchCacheKey } from './lib/research.js';
+import {
+  clarifyRequirement,
+  combineAnswersIntoRequirement,
+  normalizeClarifyHistory,
+  normalizeUiLanguage,
+  buildSkillRankPrompt,
+  parseSkillRecommendations,
+} from './lib/clarify.js';
+import { researchRequirement, normalizeResearch, researchCacheKey, runMultiRoundResearch } from './lib/research.js';
+import { extractJsonFlexible } from './lib/json-util.js';
+import { createSttService } from './lib/stt.js';
+import { createAttachmentRegistry, readHostAttachmentLimits } from './lib/attachments.js';
+import { WorkJobManager } from './lib/jobs.js';
 import { generateReworkBrief } from './lib/rework.js';
 import { analyzeSessionEvents, judgeCompletion } from './lib/judge.js';
 import { SessionPerceptor } from './lib/perception.js';
@@ -39,6 +50,7 @@ export const inject = ['tools', 'webServer'];
  */
 export const Config = z.object({
   clarifyEnabled: z.boolean().default(SETTING_DEFAULTS.clarifyEnabled).volatile(),
+  clarifyAutoRounds: z.boolean().default(SETTING_DEFAULTS.clarifyAutoRounds).volatile(),
   clarifyMaxRounds: z.number().step(1)
     .min(SETTING_RULES.clarifyMaxRounds.min)
     .max(SETTING_RULES.clarifyMaxRounds.max)
@@ -84,10 +96,56 @@ export const Config = z.object({
     .volatile(),
   researchSearchProvider: z.string().default(SETTING_DEFAULTS.researchSearchProvider).volatile(),
   entryLocation: z.union(ENTRY_LOCATIONS).default(SETTING_DEFAULTS.entryLocation).volatile(),
+  uiLanguage: z.union(['auto', 'zh', 'en']).default(SETTING_DEFAULTS.uiLanguage).volatile(),
   floatCardEnabled: z.boolean().default(SETTING_DEFAULTS.floatCardEnabled).volatile(),
   defaultAgentPreset: z.string().default(SETTING_DEFAULTS.defaultAgentPreset).volatile(),
   defaultPermissionPreset: z.string().default(SETTING_DEFAULTS.defaultPermissionPreset).volatile(),
   defaultWorkspaceId: z.string().default(SETTING_DEFAULTS.defaultWorkspaceId).volatile(),
+  maxConcurrentJobs: z.number().step(1)
+    .min(SETTING_RULES.maxConcurrentJobs.min)
+    .max(SETTING_RULES.maxConcurrentJobs.max)
+    .default(SETTING_DEFAULTS.maxConcurrentJobs)
+    .volatile(),
+  sttEngine: z.string().default(SETTING_DEFAULTS.sttEngine).volatile(),
+  sttProviderId: z.string().default(SETTING_DEFAULTS.sttProviderId).volatile(),
+  sttLanguage: z.string().default(SETTING_DEFAULTS.sttLanguage).volatile(),
+  sttCommand: z.string().default(SETTING_DEFAULTS.sttCommand).volatile(),
+  sttPythonPath: z.string().default(SETTING_DEFAULTS.sttPythonPath).volatile(),
+  sttModelDir: z.string().default(SETTING_DEFAULTS.sttModelDir).volatile(),
+  visionBaseUrl: z.string().default(SETTING_DEFAULTS.visionBaseUrl).volatile(),
+  visionModel: z.string().default(SETTING_DEFAULTS.visionModel).volatile(),
+  visionApiKey: z.string().default(SETTING_DEFAULTS.visionApiKey).volatile(),
+  sttTimeoutMs: z.number().step(1)
+    .min(SETTING_RULES.sttTimeoutMs.min)
+    .max(SETTING_RULES.sttTimeoutMs.max)
+    .default(SETTING_DEFAULTS.sttTimeoutMs)
+    .volatile(),
+  attachmentPython: z.string().default(SETTING_DEFAULTS.attachmentPython).volatile(),
+  attachmentMaxFileMB: z.number().step(1)
+    .min(SETTING_RULES.attachmentMaxFileMB.min)
+    .max(SETTING_RULES.attachmentMaxFileMB.max)
+    .default(SETTING_DEFAULTS.attachmentMaxFileMB)
+    .volatile(),
+  attachmentMaxTotalMB: z.number().step(1)
+    .min(SETTING_RULES.attachmentMaxTotalMB.min)
+    .max(SETTING_RULES.attachmentMaxTotalMB.max)
+    .default(SETTING_DEFAULTS.attachmentMaxTotalMB)
+    .volatile(),
+  attachmentContextChars: z.number().step(1)
+    .min(SETTING_RULES.attachmentContextChars.min)
+    .max(SETTING_RULES.attachmentContextChars.max)
+    .default(SETTING_DEFAULTS.attachmentContextChars)
+    .volatile(),
+  researchMaxRounds: z.number().step(1)
+    .min(SETTING_RULES.researchMaxRounds.min)
+    .max(SETTING_RULES.researchMaxRounds.max)
+    .default(SETTING_DEFAULTS.researchMaxRounds)
+    .volatile(),
+  researchTimeoutMs: z.number().step(1)
+    .min(SETTING_RULES.researchTimeoutMs.min)
+    .max(SETTING_RULES.researchTimeoutMs.max)
+    .default(SETTING_DEFAULTS.researchTimeoutMs)
+    .volatile(),
 });
 
 // defineTool 使用作者态 value schema：属性级 required 布尔值会编译成父级 required 数组；
@@ -127,6 +185,12 @@ const PUBLIC_CARD_SCHEMA = {
     completedAt: { type: 'json' },
     observation: { type: 'json' },
     autoCheck: { type: 'json' },
+    skills: { type: 'array', required: true, items: { type: 'string' } },
+    directiveMode: { type: 'string', required: true },
+    directiveText: { type: 'string', required: true },
+    directiveStatus: { type: 'string', required: true },
+    attachments: { type: 'json' },
+    workJobId: { type: 'string' },
   },
 };
 
@@ -802,7 +866,35 @@ export function apply(ctx, config = {}) {
   const judgeModel = createModelRunner(ctx, {
     getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'judge'),
   });
-  const clarifyGenerate = args => clarifyModel.generate(args);
+  let cachedSessionHint = { id: '', at: 0 };
+  const resolveSessionHint = async requested => {
+    if (typeof requested === 'string' && requested.trim()) return requested.trim();
+    if (cachedSessionHint.id && Date.now() - cachedSessionHint.at < 60000) return cachedSessionHint.id;
+    // 部分网关适配器（如 trae）要求 sessionId 必须对应真实会话，sessionId 为 null 会挂起至超时取消。
+    // 因此辅助模型调用在调用方未提供 sessionId 时，借用当前最近活跃的会话 ID 作为路由上下文。
+    try {
+      const sq = getOptionalService(ctx, 'sessionQuery');
+      const list = sq && typeof sq.listSessions === 'function' ? await sq.listSessions() : [];
+      const headers = Array.isArray(list) ? list : (Array.isArray(list?.items) ? list.items : []);
+      const idOf = item => {
+        if (!item || typeof item !== 'object') return '';
+        const raw = item.sessionId || item.id || item.header?.id || item.header?.sessionId || '';
+        return typeof raw === 'string' && raw.startsWith('session-') ? raw : '';
+      };
+      // 优先挑选活跃非插件会话（避免选一个正在被其它长任务占用的会话导致排队）
+      const candidates = headers.map(idOf).filter(Boolean);
+      const chosen = candidates.find(id => !id.includes('mnemon') && !id.includes('clarify')) || candidates[0] || '';
+      if (chosen) {
+        cachedSessionHint = { id: chosen, at: Date.now() };
+        return chosen;
+      }
+    } catch {}
+    return undefined;
+  };
+  const clarifyGenerate = async args => {
+    const sessionId = await resolveSessionHint(args?.sessionId);
+    return clarifyModel.generate({ ...args, ...(sessionId ? { sessionId } : {}) });
+  };
   const judgeGenerate = args => judgeModel.generate(args);
   const researchCache = new Map();
   const trimResearchCache = () => {
@@ -818,6 +910,7 @@ export function apply(ctx, config = {}) {
   };
   const resolveResearch = async (input, { cacheOnly = false } = {}) => {
     const active = currentSettings();
+    const language = normalizeUiLanguage(input?.language, active.uiLanguage);
     const limits = {
       maxQueries: active.researchMaxQueries,
       maxSources: active.researchMaxSources,
@@ -860,6 +953,7 @@ export function apply(ctx, config = {}) {
       maxQueries: limits.maxQueries,
       maxSources: limits.maxSources,
       llmProvider,
+      language,
       sessionId: typeof input?.sessionId === 'string' && input.sessionId ? input.sessionId : undefined,
       now: Date.now,
     });
@@ -874,6 +968,7 @@ export function apply(ctx, config = {}) {
   const clarifier = async input => {
     const active = currentSettings();
     const research = await resolveResearch(input);
+    const language = normalizeUiLanguage(input?.language, active.uiLanguage);
     if (!active.clarifyEnabled) {
       const requirement = cleanText(input?.requirement, {
         field: '需求描述',
@@ -888,25 +983,31 @@ export function apply(ctx, config = {}) {
         status: 'clear',
         refinedRequirement: history.length > 0 ? combineAnswersIntoRequirement(requirement, history) : requirement,
         summary: history.length > 0
-          ? '自动需求澄清已在设置中关闭；已保留原始需求并合并已填写的回答。'
-          : '自动需求澄清已在设置中关闭，已保留原始需求。',
+          ? (language === 'en'
+            ? 'Automatic clarification is off in settings; kept the original requirement and merged your answers.'
+            : '自动需求澄清已在设置中关闭；已保留原始需求并合并已填写的回答。')
+          : (language === 'en'
+            ? 'Automatic clarification is off in settings; kept the original requirement.'
+            : '自动需求澄清已在设置中关闭，已保留原始需求。'),
         round: history.length + 1,
         clarified: history.length > 0,
         disabled: true,
         research,
       };
     }
-    // 技能清单只给名字：让模型从真实存在的技能里挑，避免编造。
-    let skillNames = [];
+    // 技能清单带简介与触发条件：让模型基于用途评价打分，而不只是猜名字。
+    let availableSkills = [];
     try {
-      skillNames = (await scanSkills()).map(skill => skill.name);
+      availableSkills = await scanSkills();
     } catch {
-      skillNames = [];
+      availableSkills = [];
     }
     const result = await clarifyRequirement({
       ...input,
       research,
-      availableSkills: skillNames,
+      availableSkills,
+      language,
+      autoRounds: active.clarifyAutoRounds && input?.autoRounds !== false,
       ...(input?.forceFinalize === true ? { forceFinalize: true } : {}),
       maxRounds: active.clarifyMaxRounds,
       maxQuestions: active.clarifyMaxQuestions,
@@ -914,6 +1015,34 @@ export function apply(ctx, config = {}) {
       generate: clarifyGenerate,
     });
     return { ...result, research };
+  };
+
+  /** 已澄清需求后的独立技能重评：只看技能相关性与理由，不重复提问。 */
+  const skillRanker = async ({ requirement, language } = {}) => {
+    const lang = normalizeUiLanguage(language, currentSettings().uiLanguage);
+    let skills = [];
+    try {
+      skills = await scanSkills();
+    } catch {
+      skills = [];
+    }
+    if (skills.length === 0 || !clarifyModel.available()) return { skillRecommendations: [], recommendedSkills: [] };
+    const prompt = buildSkillRankPrompt({ requirement: String(requirement ?? ''), skills, language: lang });
+    try {
+      const generated = await clarifyGenerate({ ...prompt, maxTokens: 2400, timeoutMs: currentSettings().modelTimeoutMs, purpose: 'skill_rank' });
+      const rawText = typeof generated === 'string' ? generated : generated?.text;
+      const obj = extractJsonFlexible(rawText || '', 'skillRecommendations');
+      const list = Array.isArray(obj.skillRecommendations) ? obj.skillRecommendations
+        : (Array.isArray(obj.skills) ? obj.skills
+          : (Array.isArray(obj.recommendedSkills) ? obj.recommendedSkills : (Array.isArray(obj.queries) ? obj.queries : [])));
+      const items = parseSkillRecommendations(list, skills.map(s => s.name));
+      return {
+        skillRecommendations: items,
+        recommendedSkills: items.map(item => item.name),
+      };
+    } catch (err) {
+      return { skillRecommendations: [], recommendedSkills: [] };
+    }
   };
   const judge = ({ card, analysis, events, sessionId }) => {
     const active = currentSettings();
@@ -1054,6 +1183,152 @@ export function apply(ctx, config = {}) {
       };
     },
   };
+  // ===== 语音转写、附件解析与后台多需求并发做功课能力（独立适配层） =====
+  const sttService = createSttService(ctx, () => currentSettings());
+  const hostAttachments = getOptionalService(ctx, 'attachments');
+  const visionRunner = createModelRunner(ctx, {
+    getRoute: () => {
+      const active = currentSettings();
+      return selectedModelRoute(active, resolveDefaultRoute(ctx), 'clarify');
+    },
+  });
+  const attachmentRegistry = createAttachmentRegistry({
+    hostAttachments,
+    python: currentSettings().attachmentPython || undefined,
+    vision: async ({ buffer, mediaType, attachmentRef, signal }) => {
+      const active = currentSettings();
+      const timeoutMs = Math.max(60000, active.modelTimeoutMs, 90000);
+      // 1) 若显式选择的澄清模型支持 image 输入，优先走宿主多模态 llm.stream
+      let hostVisionAvailable = false;
+      try {
+        const llm = getLlm();
+        const route = selectedModelRoute(active, resolveDefaultRoute(ctx), 'clarify');
+        if (route && typeof llm?.resolveModelInfo === 'function') {
+          const info = await Promise.resolve(llm.resolveModelInfo(route.provider, route.model));
+          hostVisionAvailable = Array.isArray(info?.inputModalities) && info.inputModalities.includes('image');
+        }
+      } catch { hostVisionAvailable = false; }
+      if (hostVisionAvailable && attachmentRef) {
+        try {
+          const res = await visionRunner.generate({
+            system: '你是图片理解助手。请仔细观察图片，准确提取其中的关键文字（逐字转写）、界面布局/结构、图表或界面信息，并用清晰中文总结要点。不要编造看不清的文字。',
+            user: '请描述并转写这张图片中的关键文字、结构与界面信息，作为用户需求的参考资料。',
+            imageAttachment: attachmentRef,
+            maxTokens: 1200,
+            timeoutMs: Math.min(timeoutMs, 60000),
+            externalSignal: signal || null,
+          });
+          if (res?.text) return res.text;
+        } catch { /* 宿主视觉失败时继续尝试配置的 OpenAI 兼容视觉引擎 */ }
+      }
+      // 2) 可替换外部/本地视觉引擎（默认读取本机 Ollama OpenAI 兼容接口，与宿主多模态解耦）
+      const baseUrl = String(active.visionBaseUrl || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
+      const model = active.visionModel || 'qwen3.5:4b';
+      const b64 = Buffer.from(buffer).toString('base64');
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(active.visionApiKey ? { authorization: `Bearer ${active.visionApiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: '请仔细观察这张图片：1) 逐字转写图中全部关键文字（含标题、按钮、代码或标注）；2) 说明界面/图表的布局结构。只输出转写与结构描述，不要臆造。' },
+              { type: 'image_url', image_url: { url: `data:${mediaType || 'image/png'};base64,${b64}` } },
+            ],
+          }],
+          max_tokens: 900,
+          temperature: 0,
+          stream: false,
+        }),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(`外部视觉引擎 HTTP ${response.status}（${baseUrl}）：${detail.slice(0, 200)}`);
+      }
+      const data = await response.json();
+      return String(data?.choices?.[0]?.message?.content || '').trim();
+    },
+  });
+  const workJobs = new WorkJobManager({
+    file: () => {
+      const cardsPath = resolveDataFilePath(currentSettings().dataFile);
+      const idx = Math.max(cardsPath.lastIndexOf('/'), cardsPath.lastIndexOf('\\'));
+      return `${idx >= 0 ? cardsPath.slice(0, idx + 1) : ''}work-jobs.json`;
+    },
+    getConcurrency: () => currentSettings().maxConcurrentJobs,
+  });
+  workJobs.configureHooks({
+    processAttachments: async (items, { signal, onItemUpdate }) => {
+      const active = currentSettings();
+      const limits = {
+        ...readHostAttachmentLimits(hostAttachments),
+        maxFileBytes: active.attachmentMaxFileMB * 1024 * 1024,
+        maxTotalBytes: active.attachmentMaxTotalMB * 1024 * 1024,
+        maxTotalContextChars: active.attachmentContextChars,
+      };
+      return attachmentRegistry.processBatch(items, { signal, limits, onItemUpdate });
+    },
+    runResearch: async ({ requirement, title, signal, language }) => {
+      const active = currentSettings();
+      if (!active.researchEnabled) {
+        return normalizeResearch({
+          status: 'skipped', queries: [], sources: [],
+          dossier: { howItIsDone: [], referenceDesigns: [], deliverable: '', howToRun: '', acceptance: [], openQuestions: [] },
+          reason: '建卡前自动联网做功课已在设置中关闭', at: Date.now(),
+        });
+      }
+      const provider = active.researchSearchProvider || '';
+      const runtimeRoute = resolveDefaultRoute(ctx);
+      return runMultiRoundResearch({
+        requirement,
+        title,
+        web: createResearchWeb(ctx, provider),
+        generate: clarifyGenerate,
+        timeoutMs: active.modelTimeoutMs,
+        maxQueries: active.researchMaxQueries,
+        maxSources: active.researchMaxSources,
+        maxRounds: active.researchMaxRounds,
+        budgetTimeoutMs: Math.max(active.researchTimeoutMs, active.modelTimeoutMs * 2),
+        llmProvider: active.modelProvider || runtimeRoute?.provider,
+        language: normalizeUiLanguage(language, active.uiLanguage),
+        sessionId: undefined,
+        signal,
+      });
+    },
+    runClarify: async ({ requirement, title, history, research, attachmentContext, forceFinalize, signal, maxRounds, language }) => {
+      const active = currentSettings();
+      let availableSkills = [];
+      try {
+        availableSkills = await scanSkills();
+      } catch { availableSkills = []; }
+      return clarifyRequirement({
+        requirement,
+        title,
+        history,
+        research,
+        attachmentContext,
+        forceFinalize,
+        signal,
+        availableSkills,
+        language: normalizeUiLanguage(language, active.uiLanguage),
+        autoRounds: active.clarifyAutoRounds,
+        maxRounds: maxRounds || active.clarifyMaxRounds,
+        maxQuestions: active.clarifyMaxQuestions,
+        timeoutMs: active.modelTimeoutMs,
+        generate: (args) => clarifyGenerate(signal ? { ...args, signal } : args),
+      });
+    },
+  });
+  ctx.effect(() => {
+    workJobs.start();
+    return () => workJobs.dispose();
+  }, 'dsh-makeit: concurrent work job queue');
+
   const handler = createTaskCardsHandler(operations, {
     warn: logWarn,
     clarifier,
@@ -1062,6 +1337,10 @@ export function apply(ctx, config = {}) {
     launchOptions: ({ sessionId }) => launchOptionsFor(ctx, currentSettings(), sessionId),
     researchResolver: input => resolveResearch(input, { cacheOnly: true }),
     skillCatalog: async () => ({ skills: await scanSkills() }),
+    skillRanker,
+    stt: sttService,
+    attachments: attachmentRegistry,
+    workJobs,
   });
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/makeit/api', handler }), 'dsh-makeit: HTTP API');
   ctx.effect(() => ctx.tools.register(createTaskCardsTool(operations)), 'dsh-makeit: makeit tool');

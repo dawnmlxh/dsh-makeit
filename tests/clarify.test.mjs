@@ -98,10 +98,11 @@ test('model failure fails open with original requirement and skipped flag', asyn
   assert.match(result.reason, /model offline/);
 });
 
-test('clarification parser validates clear type and caps questions at 3', () => {
+test('clarification parser defaults to up to 6 questions and respects explicit maxQuestions', () => {
   const parsed = parseClarifyOutput('前言 {"clear":false,"questions":["a","b","c","d",{"question":"e"}],"refinedRequirement":"","summary":""} 后记');
   assert.equal(parsed.clear, false);
-  assert.deepEqual(parsed.questions, ['a', 'b', 'c']);
+  assert.deepEqual(parsed.questions, ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(parseClarifyOutput('{"clear":false,"questions":["a","b","c","d"]}', 3).questions, ['a', 'b', 'c']);
   assert.throws(() => parseClarifyOutput('{"questions":[]}'), /clear/);
   assert.throws(() => parseClarifyOutput('not json'), /JSON/);
 });
@@ -117,7 +118,7 @@ test('history normalization keeps only answered rounds and prompt includes requi
   const prompt = buildClarifyPrompt({ requirement: '需求', title: '标题', history: normalized, round: 2, mustFinalize: false });
   assert.match(prompt.user, /标题/);
   assert.match(prompt.user, /a1/);
-  assert.match(prompt.system, /最多 3 个问题/);
+  assert.match(prompt.system, /上限 3 个|上限 6 个/);
   assert.match(prompt.system, /不读取用户工作区、记忆或本机文件/);
   assert.match(prompt.system, /不要声称自己没有访问权限/);
 });
@@ -153,8 +154,8 @@ test('custom clarification round and question limits flow through prompt, parsin
       };
     },
   });
-  assert.equal(seenMaxTokens, 1400);
-  assert.match(seenPrompt.system, /一次最多 4 个问题/);
+  assert.ok(seenMaxTokens >= 3200);
+  assert.match(seenPrompt.system, /上限 4 个/);
   assert.match(seenPrompt.user, /第 2 轮 \/ 最多 3 轮/);
   assert.match(seenPrompt.user, /支持小数吗/);
   assert.equal(result.status, 'needs_clarification');

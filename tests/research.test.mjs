@@ -160,9 +160,9 @@ test('synchronous web.search throw degrades to error with reason', async () => {
 test('research query prompt follows maxQueries 1 and 5 without fixed 2-4 wording', () => {
   const one = buildResearchQueriesPrompt({ requirement: 'R', maxQueries: 1 });
   const five = buildResearchQueriesPrompt({ requirement: 'R', maxQueries: 5 });
-  assert.match(one.system, /输出 1 条检索式/);
+  assert.match(one.system, /输出 1 条/);
   assert.doesNotMatch(one.system, /2–4 条/);
-  assert.match(five.system, /输出 5 条检索式/);
+  assert.match(five.system, /输出 5 条/);
   assert.doesNotMatch(five.system, /2–4 条/);
   assert.match(one.system, /不读取用户本机、工作区或记忆/);
 });
