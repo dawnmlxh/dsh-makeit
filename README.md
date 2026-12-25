@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
 
-**当前版本**：1.4.0（详见 [CHANGELOG](CHANGELOG.md)）
+**当前版本**：1.4.5（详见 [CHANGELOG](CHANGELOG.md)）
 
 **做出来（dsh-makeit）** 把「探索一个东西」的过程变成一条能收尾的工作流：
 

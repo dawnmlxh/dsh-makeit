@@ -4,7 +4,7 @@
 
 English | [简体中文](README.md) · [Detailed Guide](docs/DETAIL.md) · [Changelog](CHANGELOG.md)
 
-**Current version**: 1.4.0 (see [CHANGELOG](CHANGELOG.md))
+**Current version**: 1.4.5 (see [CHANGELOG](CHANGELOG.md))
 
 **MakeIt (dsh-makeit)** turns the process of exploring something into a workflow that actually finishes:
 
