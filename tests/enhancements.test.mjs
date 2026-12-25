@@ -250,6 +250,7 @@ test('makeit tool output schema declares all fields returned by publicCard', () 
   const sample = publicCard({
     id: 'c1', title: 't', requirement: 'r', completed: false, machineVerified: false,
     humanApproved: false, rejectedCount: 0, sessions: [], createdAt: 1, updatedAt: 1,
+    lastPromptTokenMetadata: { prompt_token_count: 1, prompt_with_metadata_token_count: 2, model_usage_error: '本次生成流程未调用模型' },
   });
   for (const key of Object.keys(sample)) {
     assert.ok(declared.has(key), `publicCard 返回字段 ${key} 未在 PUBLIC_CARD_SCHEMA 声明，会导致 makeit 工具调用报 invalid output`);

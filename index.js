@@ -194,6 +194,7 @@ const PUBLIC_CARD_SCHEMA = {
     directiveStatus: { type: 'string', required: true },
     attachments: { type: 'json' },
     workJobId: { type: 'string' },
+    lastPromptTokenMetadata: { type: 'json' },
   },
 };
 
@@ -207,6 +208,7 @@ const TOOL_OUTPUT_SCHEMA = {
     cards: { type: 'array', items: PUBLIC_CARD_SCHEMA },
     sessionId: { type: 'string' },
     prompt: { type: 'string' },
+    promptTokenMetadata: { type: 'json' },
     startError: { type: 'string' },
   },
 };
@@ -780,6 +782,7 @@ export function createTaskCardsTool(operations) {
           card: publicCard(card),
           message: lines.join('。'),
           ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
+          ...(result.promptTokenMetadata ? { promptTokenMetadata: result.promptTokenMetadata } : {}),
           ...(result.startError ? { startError: result.startError } : {}),
         };
       }
@@ -798,6 +801,7 @@ export function createTaskCardsTool(operations) {
           message: lines.join(''),
           ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
           ...(typeof result.prompt === 'string' ? { prompt: result.prompt } : {}),
+          ...(result.promptTokenMetadata ? { promptTokenMetadata: result.promptTokenMetadata } : {}),
           ...(result.startError ? { startError: result.startError } : {}),
         };
       }
@@ -834,7 +838,9 @@ export function apply(ctx, config = {}) {
     stopSession: sessionId => stopSession(ctx, sessionId),
     discardSession: sessionId => discardSession(ctx, sessionId),
     deleteSessions: ({ sessionIds, protectedSessionIds }) => deleteDshSessions(ctx, sessionIds, { protectedSessionIds }),
-    generateReworkBrief: async ({ card, feedback }) => {
+    // 卡片显式指定的会话模型由 operations 优先解析；其余情况（含子智能体）回退到 DSH 默认路由。
+    resolvePromptRoute: () => resolveDefaultRoute(ctx),
+    generateReworkBrief: async ({ card, feedback, onUsage }) => {
       const active = currentSettings();
       const sessionQuery = getOptionalService(ctx, 'sessionQuery');
       if (!sessionQuery || typeof sessionQuery.readSession !== 'function') return null;
@@ -842,7 +848,7 @@ export function apply(ctx, config = {}) {
         card,
         feedback,
         readSession: sessionId => sessionQuery.readSession(sessionId),
-        generate: judgeGenerate,
+        generate: args => judgeGenerate({ ...args, ...(onUsage ? { onUsage } : {}) }),
         timeoutMs: active.modelTimeoutMs,
         now: Date.now,
       });

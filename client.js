@@ -5718,7 +5718,14 @@ window.__ModuleLoader__.load({
                       'aria-label': withTitle(busy ? text.purging : text.purgeConfirm),
                       onClick: () => { void purgeCard(card); },
                     }, busy ? text.purging : text.purgeConfirm)) : null,
-                  heavyReady && view.lastPrompt ? h('details', { className: 'tc-prompt' }, h('summary', null, text.lastPrompt), h('pre', null, view.lastPrompt)) : null,
+                  heavyReady && view.lastPrompt
+                    ? h('details', { className: 'tc-prompt' },
+                        h('summary', null, text.lastPrompt),
+                        h('pre', null, view.lastPrompt),
+                        view.lastPromptTokenMetadata && typeof view.lastPromptTokenMetadata === 'object'
+                          ? h('pre', { className: 'tc-prompt-metadata', 'data-prompt-token-metadata': 'true' }, JSON.stringify(view.lastPromptTokenMetadata))
+                          : null)
+                    : null,
                   heavyReady && detailHistory.length > 0
                     ? h('details', { className: 'tc-prompt tc-history' },
                         h('summary', null, fillTemplate(text.cardHistory, { count: detailHistory.length })),

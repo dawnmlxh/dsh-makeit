@@ -2,6 +2,12 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased]
+
+### Added
+
+- **提示词 Token 计数元数据**：开始任务与返工生成最终提示词后，返回并随卡片保存独立的 `promptTokenMetadata` / `lastPromptTokenMetadata`，在卡片详情正文下方展示一行可解析 JSON；元数据不进入发送给模型的提示词正文。新增 `lib/token-count.js`，按实际会话模型路由选择 DeepSeek / Qwen 离线 tokenizer；支持空输入、超长与多语言文本；分词失败时降级并在元数据中附原因。`prompt_with_metadata_token_count` 严格按一次性自指口径计算；`model_usage` 在单次生成流程内累加所有模型调用的 `prompt_tokens` / `completion_tokens` / `total_tokens`，缺失时附 `model_usage_error`。`lib/llm.js` 的辅助模型调用现在通过 `onUsage` 上报真实 usage。
+
 ## [1.4.0] - 2026-12-25
 
 ### Added

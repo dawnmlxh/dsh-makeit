@@ -42,6 +42,7 @@
     "locale/*.json",
     "docs",
     "icon.svg",
+    "tokenizers",
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
@@ -61,5 +62,8 @@
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
+  },
+  "dependencies": {
+    "@huggingface/tokenizers": "^0.3.0"
   }
 }
