@@ -2913,3 +2913,47 @@ test('client lets the user remove every clarify question and generate the final 
   assert.ok(textOf(boot.tree()).includes('确认需求边界'));
   boot.unmount();
 });
+
+test('settings panel exposes vision endpoint/model/key fields and saves them', async () => {
+  const calls = [];
+  const boot = bootClient({
+    cards: [],
+    onSettings: async () => ({
+      ok: true,
+      settings: { visionBaseUrl: 'http://127.0.0.1:11434/v1', visionModel: 'qwen3.5:4b', visionApiKey: 'ollama' },
+      defaults: {},
+      writable: true,
+      modelCatalog: { providers: [], errors: [], defaultRoute: null },
+    }),
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'saveSettings') {
+        return { ok: true, settings: body.settings, defaults: {}, writable: true, modelCatalog: { providers: [], errors: [], defaultRoute: null } };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle(8);
+  const settingsBtn = findAll(boot.tree(), n => n.type === 'button' && textOf(n) === '设置')[0];
+  assert.ok(settingsBtn, 'settings entry present');
+  boot.click(settingsBtn);
+  await boot.settle(8);
+  const field = id => findAll(boot.tree(), n => n.props?.id === id)[0];
+  assert.ok(field('tc-setting-visionBaseUrl'), 'vision endpoint field rendered');
+  assert.equal(field('tc-setting-visionBaseUrl').props.value, 'http://127.0.0.1:11434/v1');
+  assert.equal(field('tc-setting-visionModel').props.value, 'qwen3.5:4b');
+  assert.equal(field('tc-setting-visionApiKey').props.value, 'ollama');
+  assert.equal(field('tc-setting-visionApiKey').props.type, 'password');
+  // 修改三个字段并保存，请求体应带上新值
+  boot.change(field('tc-setting-visionBaseUrl'), 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+  boot.change(field('tc-setting-visionModel'), 'qwen-vl-plus');
+  boot.change(field('tc-setting-visionApiKey'), 'sk-test-key');
+  boot.submit(findAll(boot.tree(), n => n.type === 'form' && hasClass(n, 'tc-settings-form'))[0]);
+  await boot.settle(10);
+  const saved = calls.filter(c => c.action === 'saveSettings');
+  assert.equal(saved.length, 1, 'settings saved once');
+  assert.equal(saved[0].settings.visionBaseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+  assert.equal(saved[0].settings.visionModel, 'qwen-vl-plus');
+  assert.equal(saved[0].settings.visionApiKey, 'sk-test-key');
+  boot.unmount();
+});
