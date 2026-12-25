@@ -15,6 +15,21 @@ import { readFileSync } from 'node:fs';
 
 const execFileAsync = promisify(execFile);
 
+/** 运行测试样本生成用的 Python：优先 MAKEIT_TEST_PYTHON / python，找不到时回退 python3。 */
+async function runPython(args) {
+  const candidates = [process.env.MAKEIT_TEST_PYTHON, 'python', 'python3'].filter(Boolean);
+  let lastErr;
+  for (const bin of candidates) {
+    try {
+      return await execFileAsync(bin, args);
+    } catch (err) {
+      lastErr = err;
+      if (err && err.code !== 'ENOENT') throw err;
+    }
+  }
+  throw lastErr;
+}
+
 async function makePythonSamples(dir) {
   const py = `
 import zipfile, os, docx, sys
@@ -38,7 +53,7 @@ with zipfile.ZipFile(os.path.join(d, 'encrypted.zip'), 'w') as z:
     z.setpassword(b'secret123')
     z.writestr('secret.txt', 'top secret value')
 `;
-  await execFileAsync('python', ['-X', 'utf8', '-c', py, dir]);
+  await runPython(['-X', 'utf8', '-c', py, dir]);
 }
 
 test('STT adapter reports host missing, empty audio, timeout/cancel without crashing', async () => {
@@ -66,12 +81,12 @@ test('STT adapter reports host missing, empty audio, timeout/cancel without cras
   // 用 Python 生成 0.2 秒合法 16kHz 单声道 PCM16 WAV 作为测试音频（宿主转写是 mock，不依赖真实人声）
   const tmpDir = await mkdtemp(join(tmpdir(), 'makeit-wav-'));
   const wavPath = join(tmpDir, 'tone.wav');
-  await execFileAsync('python', ['-c', `import wave,math,struct,sys; w=wave.open(sys.argv[1],'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b''.join(struct.pack('<h', int(8000*math.sin(2*math.pi*440*i/16000))) for i in range(3200))); w.close()`, wavPath]);
+  await runPython(['-c', `import wave,math,struct,sys; w=wave.open(sys.argv[1],'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b''.join(struct.pack('<h', int(8000*math.sin(2*math.pi*440*i/16000))) for i in range(3200))); w.close()`, wavPath]);
   const { readFile } = await import('node:fs/promises');
   const wavB64 = (await readFile(wavPath)).toString('base64');
   const res = await sttHost.transcribeAudio({ data: wavB64, name: 'a.wav' });
   await rm(tmpDir, { recursive: true, force: true });
-  assert.equal(res.ok, true);
+  assert.equal(res.ok, true, `STT transcribeAudio failed: ${JSON.stringify(res)}`);
   assert.equal(res.text, '宿主转写结果');
   assert.equal(res.engine, 'host:mock-host');
 

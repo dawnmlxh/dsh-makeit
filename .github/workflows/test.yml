@@ -16,4 +16,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # tests/enhancements.test.mjs 用 python-docx / pymupdf 生成 DOCX 与空 PDF 样本
+      - name: Install Python fixture dependencies
+        run: python -m pip install python-docx pymupdf
       - run: node --test
