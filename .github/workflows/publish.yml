@@ -83,6 +83,8 @@ jobs:
           echo "packed $TARBALL"
 
       # 已发布的版本直接跳过，让 workflow_dispatch 可以安全重跑。
+      # npm 现采用 staged 异步上架（发布后约 30–60 秒才在 registry 可查），此窗口内
+      # npm view 查不到但重复 PUT 会报 409 "previously staged version"；遇到时轮询确认即可。
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -90,7 +92,23 @@ jobs:
           if npm view "dsh-makeit@$VERSION" version >/dev/null 2>&1; then
             echo "dsh-makeit@$VERSION already on npm, skipping publish"
           else
-            npm publish "${{ steps.pack.outputs.tarball }}" --provenance --access public
+            set +e
+            npm publish "${{ steps.pack.outputs.tarball }}" --provenance --access public 2>&1 | tee /tmp/publish.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            if [ "$RC" -ne 0 ]; then
+              if grep -q -E "409|Cannot publish over" /tmp/publish.log; then
+                echo "version $VERSION is already published or staged; confirming on registry..."
+                for i in $(seq 1 18); do
+                  if npm view "dsh-makeit@$VERSION" version >/dev/null 2>&1; then
+                    echo "confirmed dsh-makeit@$VERSION on npm"
+                    exit 0
+                  fi
+                  sleep 5
+                done
+              fi
+              exit "$RC"
+            fi
           fi
 
       - name: Create GitHub Release
