@@ -695,6 +695,16 @@ function summarizeCard(card) {
   return parts.join('\n');
 }
 
+/** 在生成结果文本末尾附上独立一行可解析 JSON 计数元数据；只做文本展示，绝不拼进提示词正文。 */
+function withPromptTokenMetadataLine(message, metadata) {
+  if (!metadata || typeof metadata !== 'object') return message;
+  try {
+    return `${message}\n${JSON.stringify(metadata)}`;
+  } catch {
+    return message;
+  }
+}
+
 /** 构建 makeit 工具：Agent 通过它读取状态并在验收后勾选完成 / 记录检查不通过。 */
 export function createTaskCardsTool(operations) {
   return defineTool({
@@ -762,7 +772,11 @@ export function createTaskCardsTool(operations) {
 
       if (action === 'get') {
         const card = await operations.requireCard(args.id);
-        return { ok: true, card: publicCard(card), message: summarizeCard(card) };
+        return {
+          ok: true,
+          card: publicCard(card),
+          message: withPromptTokenMetadataLine(summarizeCard(card), card.lastPromptTokenMetadata),
+        };
       }
 
       if (action === 'create') {
@@ -780,7 +794,7 @@ export function createTaskCardsTool(operations) {
         return {
           ok: true,
           card: publicCard(card),
-          message: lines.join('。'),
+          message: withPromptTokenMetadataLine(lines.join('。'), result.promptTokenMetadata),
           ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
           ...(result.promptTokenMetadata ? { promptTokenMetadata: result.promptTokenMetadata } : {}),
           ...(result.startError ? { startError: result.startError } : {}),
@@ -798,7 +812,7 @@ export function createTaskCardsTool(operations) {
         return {
           ok: true,
           card: publicCard(result.card),
-          message: lines.join(''),
+          message: withPromptTokenMetadataLine(lines.join(''), result.promptTokenMetadata),
           ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
           ...(typeof result.prompt === 'string' ? { prompt: result.prompt } : {}),
           ...(result.promptTokenMetadata ? { promptTokenMetadata: result.promptTokenMetadata } : {}),

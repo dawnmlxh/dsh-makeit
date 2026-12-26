@@ -679,6 +679,7 @@ window.__ModuleLoader__.load({
         cancel: '取消',
         errFeedbackRequired: '请先填写哪里不满意。',
         lastPrompt: '最近一次发送给新会话的提示词',
+        promptTokensSummary: '本次提示词 Token：{count}（含计数元数据 {total}）',
         emptyTitle: '还没有想做的事',
         emptyBody: '把想做的事写下来：AI 会先查资料、问清边界，再开始做；做出来你看成品决定行不行。可以从下面的例子开始。',
         emptyStep1: '1. 说清你想做出来的东西，最好能一句话讲明白。',
@@ -1224,6 +1225,7 @@ window.__ModuleLoader__.load({
         cancel: 'Cancel',
         errFeedbackRequired: 'Describe what you are unsatisfied with first.',
         lastPrompt: 'Prompt sent to the latest new session',
+        promptTokensSummary: 'Prompt tokens: {count} (with count metadata: {total})',
         emptyTitle: 'Nothing on your list yet',
         emptyBody: 'Write down what you want built: the AI researches it first, asks about the boundaries, then builds it; you look at the result and decide whether it is good enough. Start from an example below.',
         emptyStep1: '1. Say what you want to end up with, ideally in one sentence.',
@@ -5718,6 +5720,16 @@ window.__ModuleLoader__.load({
                       'aria-label': withTitle(busy ? text.purging : text.purgeConfirm),
                       onClick: () => { void purgeCard(card); },
                     }, busy ? text.purging : text.purgeConfirm)) : null,
+                  // 生成结果摘要：展开卡片即可看到本次提示词的 Token 数，完整元数据 JSON 仍只附在提示词正文末尾。
+                  heavyReady && view.lastPromptTokenMetadata && typeof view.lastPromptTokenMetadata === 'object'
+                    && typeof view.lastPromptTokenMetadata.prompt_token_count === 'number'
+                    ? h('div', { className: 'tc-muted', 'data-prompt-token-summary': 'true' },
+                        fillTemplate(text.promptTokensSummary, {
+                          count: view.lastPromptTokenMetadata.prompt_token_count,
+                          total: typeof view.lastPromptTokenMetadata.prompt_with_metadata_token_count === 'number'
+                            ? view.lastPromptTokenMetadata.prompt_with_metadata_token_count : '—',
+                        }))
+                    : null,
                   heavyReady && view.lastPrompt
                     ? h('details', { className: 'tc-prompt' },
                         h('summary', null, text.lastPrompt),

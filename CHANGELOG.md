@@ -7,6 +7,7 @@
 ### Added
 
 - **提示词 Token 计数元数据**：开始任务与返工生成最终提示词后，返回并随卡片保存独立的 `promptTokenMetadata` / `lastPromptTokenMetadata`，在卡片详情正文下方展示一行可解析 JSON；元数据不进入发送给模型的提示词正文。新增 `lib/token-count.js`，按实际会话模型路由选择 DeepSeek / Qwen 离线 tokenizer；支持空输入、超长与多语言文本；分词失败时降级并在元数据中附原因。`prompt_with_metadata_token_count` 严格按一次性自指口径计算；`model_usage` 在单次生成流程内累加所有模型调用的 `prompt_tokens` / `completion_tokens` / `total_tokens`，缺失时附 `model_usage_error`。`lib/llm.js` 的辅助模型调用现在通过 `onUsage` 上报真实 usage。
+- **Token 计数可见性修复**：卡片展开详情即显示本次提示词 Token 摘要（如「本次提示词 Token：766（含计数元数据 800）」），不再需要逐层展开才能发现计数已生效；「最近一次发送给新会话的提示词」正文下方仍附独立可解析 JSON 行。`makeit` 工具的 `create(start=true)` / `start` / `get` 返回文本最后一行也附同一 JSON 元数据行，绝不拼入提示词正文。
 
 ## [1.4.0] - 2026-12-25
 

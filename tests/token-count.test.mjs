@@ -14,6 +14,7 @@ import {
 } from '../lib/token-count.js';
 import { TaskCardOperations, listCard, publicCard } from '../lib/operations.js';
 import { TaskCardStore, buildInitialPrompt, buildRevisionPrompt } from '../lib/store.js';
+import { createTaskCardsTool } from '../index.js';
 
 const DS_ROUTE = { provider: 'workbuddy-global', model: 'deepseek-v4.1-flash-sg' };
 const QWEN_ROUTE = { provider: 'dashscope', model: 'qwen2.5-7b-instruct' };
@@ -309,4 +310,37 @@ test('very long prompts are counted and stored without truncation', async t => {
   assert.equal(saved.lastPrompt.length, longPrompt.length);
   assert.equal(saved.lastPrompt, longPrompt);
   assert.deepEqual(saved.lastPromptTokenMetadata, metadata);
+});
+
+test('makeit tool returns parseable metadata as the last line of the generated result', async t => {
+  const { ops } = await makeOps(t);
+  const tool = createTaskCardsTool(ops);
+  const created = await tool.execute({
+    action: 'create',
+    title: '工具输出',
+    requirement: '生成结果文本末尾也要有计数元数据',
+    start: true,
+  }, {});
+  assert.equal(created.ok, true);
+  // 生成结果文本的最后一行就是可解析的元数据 JSON；同一对象也在结构化字段返回。
+  const createLine = created.message.trim().split('\n').pop();
+  assert.deepEqual(JSON.parse(createLine), created.promptTokenMetadata);
+  const row = await ops.requireCard(created.card.id);
+  assert.equal(created.promptTokenMetadata.prompt_token_count, await countPromptTokens(row.lastPrompt, DS_ROUTE));
+  await assertSelfCountOnce(created.promptTokenMetadata, row.lastPrompt, DS_ROUTE);
+  // 元数据只在独立返回行里，正文与发送内容不含它。
+  assert.equal(row.lastPrompt.includes('prompt_token_count'), false);
+  assert.equal(row.lastPrompt.includes('model_usage'), false);
+
+  const got = await tool.execute({ action: 'get', id: created.card.id }, {});
+  const getLine = got.message.trim().split('\n').pop();
+  assert.deepEqual(JSON.parse(getLine), created.promptTokenMetadata);
+  assert.deepEqual(got.card.lastPromptTokenMetadata, created.promptTokenMetadata);
+
+  const again = await tool.execute({ action: 'start', id: created.card.id }, {});
+  const startLine = again.message.trim().split('\n').pop();
+  assert.deepEqual(JSON.parse(startLine), again.promptTokenMetadata);
+  assert.equal(again.prompt, row.lastPrompt);
+  assert.equal(again.prompt.includes('prompt_token_count'), false);
+  assert.deepEqual(again.promptTokenMetadata, created.promptTokenMetadata);
 });
