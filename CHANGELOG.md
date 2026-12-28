@@ -12,8 +12,8 @@
 
 ### Changed
 
-- **需求澄清默认「功课优先」**：新增设置 `clarifyMode`（`light` / `thorough`，默认 `light`），设置字段总数 42 → 43。`light` 固定最多 1 轮提问、每轮最多 3 题，只问会改变成品面或验收且功课回答不了的取舍，用户明显不耐烦时可直接 0 题收敛，第 2 轮强制收敛且响应不带 `autoRounds`/`maxRounds`；`thorough` 保留原自动轮数（安全上限 8 轮）与手动轮数/每轮题数配置。新增 `clarifyPolicy` 统一服务端策略；`clarifyRequirement` / `buildClarifyPrompt` 缺省 `mode='thorough'` 保持直接调用兼容；客户端设置表单仅在 `thorough` 下显示自动轮数、最多轮数与每轮问题数控件。
-- 文档同步：README / README.en / docs/DETAIL 更新澄清默认、43 个配置字段与 `clarifyMode`、验收点来源与成品面复制说明、返工单已有验收点快照以及当前测试数 310。
+- **需求澄清改回多轮问答并升级问题质量**：默认多轮问答（自动轮数 ≤8、每轮 ≤6 题；`clarifyMode` 默认 `thorough`，设置字段总数 42 → 43）→ 问题质量升级：why/impact/选项 detail/推荐理由；答非所问/含糊只追问 1 个确认题；按推荐/都行直接采纳；非推荐选择不被覆盖；`clarifyMode` 提供可选 `light` 快速模式（1 轮 ≤3 题）。新增 `clarifyPolicy` 统一服务端策略；`clarifyRequirement` / `buildClarifyPrompt` 缺省 `mode='thorough'` 保持直接调用兼容；客户端设置表单默认显示 `thorough` 控件，`light` 下隐藏轮数/题数控件。
+- 文档同步：README / README.en / docs/DETAIL 更新澄清默认、43 个配置字段与 `clarifyMode`、验收点来源与成品面复制说明、返工单已有验收点快照以及当前测试数 314。
 
 ## [1.4.7] - 2026-12-28
 

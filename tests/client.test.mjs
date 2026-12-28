@@ -3193,7 +3193,7 @@ test('client acceptance block is read-only for completed/archived cards and hidd
   bootPlain.unmount();
 });
 
-test('client settings defaults clarify mode to light and exposes rounds only for thorough', async () => {
+test('client settings defaults clarify mode to thorough and keeps light optional', async () => {
   let saved = null;
   const emptyCatalog = { providers: [], errors: [], defaultRoute: null };
   const boot = bootClient({
@@ -3210,21 +3210,167 @@ test('client settings defaults clarify mode to light and exposes rounds only for
   let tree = boot.tree();
   const modeSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-clarifyMode')[0];
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
-  assert.equal(modeSelect().props.value, 'light');
-  assert.equal(rounds(), undefined);
-  assert.ok(textOf(tree).includes('功课优先'));
-  assert.ok(textOf(tree).includes('当前为功课优先'));
-  boot.change(modeSelect(), 'thorough');
-  tree = boot.tree();
-  assert.ok(rounds(), 'thorough shows numeric round controls');
+  assert.equal(modeSelect().props.value, 'thorough');
+  assert.ok(rounds(), 'thorough (default) shows numeric round controls');
   assert.equal(String(rounds().props.value), '3');
   assert.equal(String(findAll(tree, node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxQuestions')[0].props.value), '6');
+  boot.change(modeSelect(), 'light');
+  tree = boot.tree();
+  assert.equal(modeSelect().props.value, 'light');
+  assert.equal(rounds(), undefined);
+  assert.ok(textOf(tree).includes('当前为快速模式'));
+  boot.change(modeSelect(), 'thorough');
+  tree = boot.tree();
+  assert.ok(rounds(), 'switching back to thorough restores numeric controls');
   boot.submit(findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-settings-form'))[0]);
   await boot.settle();
   assert.ok(saved);
   assert.equal(saved.settings.clarifyMode, 'thorough');
   assert.equal(saved.settings.clarifyMaxRounds, 3);
   assert.equal(saved.settings.clarifyMaxQuestions, 6);
+  boot.unmount();
+});
+
+test('client clarify renders impact, recommendation reason, option detail and single-question recommend button', async () => {
+  const clarifyCalls = [];
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      if (body.action !== 'clarify') return undefined;
+      clarifyCalls.push(body);
+      if (clarifyCalls.length === 1) {
+        return {
+          ok: true,
+          status: 'needs_clarification',
+          round: 1,
+          maxRounds: 3,
+          questions: ['交付形态？', '数据存哪里？'],
+          questionItems: [
+            {
+              id: 'q1',
+              question: '交付形态？',
+              why: '决定入口',
+              impact: '决定用户怎么打开成品',
+              recommendReason: '网页最容易验收',
+              options: [
+                { label: '网页', detail: '浏览器直接打开' },
+                { label: '命令行' },
+              ],
+              recommended: 0,
+            },
+            {
+              id: 'q2',
+              question: '数据存哪里？',
+              why: '决定实现方式',
+              options: [
+                { label: '本地文件' },
+                { label: '数据库' },
+              ],
+              recommended: 1,
+            },
+          ],
+        };
+      }
+      return { ok: true, status: 'clear', refinedRequirement: '网页版需求', summary: 'ok' };
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  boot.change(findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0], '做一个工具');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle();
+  tree = boot.tree();
+  assert.equal(clarifyCalls.length, 1);
+  assert.ok(textOf(tree).includes('影响：决定用户怎么打开成品'));
+  assert.ok(textOf(tree).includes('推荐理由：网页最容易验收'));
+  assert.ok(textOf(tree).includes('浏览器直接打开'));
+  const detailedOption = findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-option-btn') && textOf(node).includes('网页'))[0];
+  assert.ok(detailedOption);
+  assert.equal(String(detailedOption.props['aria-label'] || '').includes('浏览器直接打开'), true);
+  const recommendButtons = findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-question-recommend'));
+  assert.equal(recommendButtons.length, 2);
+  assert.equal(textOf(recommendButtons[0]), '按推荐');
+  assert.equal(String(recommendButtons[0].props['aria-label']).includes('网页'), true);
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === '按推荐继续').length, 1);
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === '跳过提问，直接按推荐生成').length, 1);
+
+  boot.click(recommendButtons[0]);
+  await boot.settle();
+  tree = boot.tree();
+  assert.equal(clarifyCalls.length, 1, 'single-question recommend only updates the draft, no submit');
+  const selectedOption = findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-option-btn') && textOf(node).includes('网页'))[0];
+  assert.equal(selectedOption.props['aria-pressed'], 'true');
+  assert.equal(findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-question-recommend')).length, 1, 'answered question hides its recommend button');
+
+  const submit = findAll(tree, node => node.type === 'button' && textOf(node).includes('提交回答，继续澄清'))[0];
+  assert.ok(submit);
+  assert.equal(submit.props.disabled, false);
+  boot.click(submit);
+  await boot.settle();
+  assert.equal(clarifyCalls.length, 2);
+  assert.equal(clarifyCalls[1].history.length, 1);
+  assert.equal(clarifyCalls[1].history[0].answers.q1, '网页');
+  boot.unmount();
+});
+
+test('client work job clarification renders quality fields and per-question recommend updates draft', async () => {
+  const actions = [];
+  const job = {
+    id: 'job-q',
+    title: '后台澄清',
+    requirement: '做工具',
+    status: 'needs_clarification',
+    progress: 80,
+    progressMessage: '等待回答',
+    questions: ['交付形态？'],
+    questionItems: [{
+      id: 'q1',
+      question: '交付形态？',
+      why: '决定入口',
+      impact: '决定用户怎么打开成品',
+      recommendReason: '网页最容易验收',
+      options: [{ label: '网页', detail: '浏览器直接打开' }, { label: '命令行' }],
+      recommended: 0,
+    }],
+  };
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      actions.push(body);
+      if (body.action === 'workJobs') {
+        return { ok: true, jobs: [job], stats: { running: 0, queued: 0, waitingUser: 1, maxConcurrent: 3 } };
+      }
+      if (body.action === 'workJobAnswers') {
+        return { ok: true, job: { ...job, status: 'review' }, stats: { running: 0, queued: 0, waitingUser: 0, maxConcurrent: 3 } };
+      }
+      return undefined;
+    },
+  });
+  await boot.settle(5);
+  let tree = boot.tree();
+  assert.ok(textOf(tree).includes('影响：决定用户怎么打开成品'));
+  assert.ok(textOf(tree).includes('推荐理由：网页最容易验收'));
+  assert.ok(textOf(tree).includes('浏览器直接打开'));
+  const option = findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-option-btn') && textOf(node).includes('网页'))[0];
+  assert.ok(option);
+  assert.equal(String(option.props['aria-label']).includes('浏览器直接打开'), true);
+  const recommend = findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-question-recommend'))[0];
+  assert.ok(recommend);
+  assert.equal(textOf(recommend), '按推荐');
+  boot.click(recommend);
+  await boot.settle();
+  assert.equal(actions.some(body => body.action === 'workJobAnswers'), false, 'single recommend only updates the draft');
+  tree = boot.tree();
+  const selected = findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-option-btn') && textOf(node).includes('网页'))[0];
+  assert.equal(selected.props['aria-checked'], 'true');
+  assert.equal(findAll(tree, node => node.type === 'button' && hasClass(node, 'tc-question-recommend')).length, 0);
+  const submit = findAll(tree, node => node.type === 'button' && textOf(node) === '提交回答，继续后台分析')[0];
+  assert.ok(submit);
+  boot.click(submit);
+  await boot.settle(5);
+  const answersCall = actions.find(body => body.action === 'workJobAnswers');
+  assert.ok(answersCall);
+  assert.deepEqual(answersCall.selectedOptions.q1, ['网页']);
   boot.unmount();
 });
 

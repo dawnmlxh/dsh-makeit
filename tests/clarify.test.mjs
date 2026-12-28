@@ -118,7 +118,7 @@ test('history normalization keeps only answered rounds and prompt includes requi
   const prompt = buildClarifyPrompt({ requirement: '需求', title: '标题', history: normalized, round: 2, mustFinalize: false });
   assert.match(prompt.user, /标题/);
   assert.match(prompt.user, /a1/);
-  assert.match(prompt.system, /上限 3 个|上限 6 个/);
+  assert.match(prompt.system, /上限 3）|上限 6）/);
   assert.match(prompt.system, /不读取用户工作区、记忆或本机文件/);
   assert.match(prompt.system, /不要声称自己没有访问权限/);
 });
@@ -155,7 +155,7 @@ test('custom clarification round and question limits flow through prompt, parsin
     },
   });
   assert.ok(seenMaxTokens >= 3200);
-  assert.match(seenPrompt.system, /上限 4 个/);
+  assert.match(seenPrompt.system, /上限 4）/);
   assert.match(seenPrompt.user, /第 2 轮 \/ 最多 3 轮/);
   assert.match(seenPrompt.user, /支持小数吗/);
   assert.equal(result.status, 'needs_clarification');
@@ -381,7 +381,116 @@ test('light clarification prompt enforces research-first one round and at most t
 
   const thorough = buildClarifyPrompt({ requirement: '做个页面', round: 1, mustFinalize: false });
   assert.doesNotMatch(thorough.system, /这是轻量澄清/);
-  assert.match(thorough.system, /4–6/);
+  assert.match(thorough.system, /本轮最多提 6 个问题（上限 6）/);
+  assert.match(thorough.system, /impact/);
+  assert.doesNotMatch(thorough.system, /建议提出 4–/);
+});
+
+test('thorough clarification prompt enforces question and answer quality', () => {
+  const zh = buildClarifyPrompt({
+    requirement: '做个页面',
+    round: 2,
+    mustFinalize: false,
+    autoRounds: true,
+    maxRounds: 8,
+    maxQuestions: 6,
+    mode: 'thorough',
+  });
+  assert.match(zh.system, /本轮最多提 6 个问题（上限 6）/);
+  assert.match(zh.system, /只问『不回答就会做错或返工』/);
+  assert.match(zh.system, /不回答就会做错或返工/);
+  assert.match(zh.system, /按影响从高到低排序/);
+  assert.match(zh.system, /禁止凑数/);
+  assert.match(zh.system, /一题只问一件事/);
+  assert.match(zh.system, /impact/);
+  assert.match(zh.system, /recommendReason/);
+  assert.match(zh.system, /detail/);
+  assert.match(zh.system, /禁止「其他 \/ 都要 \/ 看情况 \/ 随便」/);
+  assert.match(zh.system, /只针对该点追问 1 个更具体的问题/);
+  assert.match(zh.system, /确认题/);
+  assert.match(zh.system, /我理解你是 X，对吗？/);
+  assert.match(zh.system, /按推荐继续/);
+  assert.match(zh.system, /都行 \/ 随便 \/ 你决定 \/ 都可以/);
+  assert.match(zh.system, /非推荐项/);
+  assert.match(zh.system, /不得被默认值或推荐覆盖/);
+  assert.match(zh.system, /已对齐：/);
+  assert.match(zh.system, /采用推荐的假设：/);
+  assert.doesNotMatch(zh.system, /4–6/);
+
+  const en = buildClarifyPrompt({
+    requirement: 'Build a page',
+    language: 'en',
+    round: 2,
+    mustFinalize: false,
+    autoRounds: true,
+    maxRounds: 8,
+    maxQuestions: 6,
+    mode: 'thorough',
+  });
+  assert.match(en.system, /Ask at most 6 questions this round/);
+  assert.match(en.system, /ask exactly one thing/);
+  assert.match(en.system, /impact/);
+  assert.match(en.system, /recommendReason/);
+  assert.match(en.system, /detail/);
+  assert.match(en.system, /confirmation question/);
+  assert.match(en.system, /whatever \/ either \/ you decide \/ up to you/);
+  assert.match(en.system, /non-recommended option/);
+  assert.match(en.system, /Aligned:/);
+
+  const light = buildClarifyPrompt({
+    requirement: '做个页面',
+    round: 1,
+    mustFinalize: false,
+    maxQuestions: 6,
+    mode: 'light',
+  });
+  assert.match(light.system, /本轮最多提 3 个问题（上限 3）/);
+  assert.match(light.system, /只针对该点追问 1 个更具体的问题/);
+  assert.match(light.system, /一题只问一件事/);
+});
+
+test('clarification parser accepts impact, recommendReason and option detail with truncation', () => {
+  const longImpact = '影'.repeat(260);
+  const longReason = '荐'.repeat(260);
+  const longDetail = '详'.repeat(150);
+  const parsed = parseClarifyOutput(JSON.stringify({
+    clear: false,
+    questions: [
+      {
+        id: 'q1',
+        question: '交付形态？',
+        why: '确定入口',
+        impact: longImpact,
+        recommendReason: ` ${longReason} `,
+        options: [{ label: '网页', detail: ` ${longDetail} ` }, '命令行工具'],
+        recommended: 0,
+      },
+      {
+        id: 'q2',
+        question: '旧格式？',
+        options: ['A', 'B'],
+        recommended: 2,
+      },
+    ],
+    refinedRequirement: '',
+    summary: '',
+  }));
+  const first = parsed.questionItems[0];
+  assert.equal(first.why, '确定入口');
+  assert.equal(first.impact, '影'.repeat(200));
+  assert.equal(first.impact.length, 200);
+  assert.equal(first.recommendReason, '荐'.repeat(200));
+  assert.equal(first.recommendReason.length, 200);
+  assert.deepEqual(first.options, [
+    { label: '网页', detail: '详'.repeat(120) },
+    { label: '命令行工具' },
+  ]);
+  assert.equal(first.recommended, 0);
+  const second = parsed.questionItems[1];
+  assert.equal(second.impact, undefined);
+  assert.equal(second.recommendReason, undefined);
+  assert.equal(second.recommended, undefined);
+  assert.deepEqual(second.options, [{ label: 'A' }, { label: 'B' }]);
 });
 
 test('light clarification asks at most three questions in the first round and omits auto round metadata', async () => {

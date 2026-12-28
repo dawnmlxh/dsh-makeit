@@ -167,7 +167,7 @@ test('start pre-validates the card session model and creates no session when it 
   assert.deepEqual(valid.json.card.sessions, ['sess-1']);
 });
 
-test('clarifyPolicy defaults to light and only honors thorough configuration explicitly', () => {
+test('clarifyPolicy keeps light and thorough branches unchanged', () => {
   assert.deepEqual(clarifyPolicy({ clarifyMaxQuestions: 6 }), {
     mode: 'light', autoRounds: false, maxRounds: 2, maxQuestions: 3,
   });
@@ -191,7 +191,7 @@ test('clarifyPolicy defaults to light and only honors thorough configuration exp
   });
 });
 
-test('clarify mode defaults to light and saves through real apply() settings', async t => {
+test('clarify mode defaults to thorough and saves through real apply() settings', async t => {
   const configEditor = {
     async edit(_entry, change) {
       const base = { ...liveConfig };
@@ -207,26 +207,26 @@ test('clarify mode defaults to light and saves through real apply() settings', a
   });
   const initial = await request(handler, { action: 'settings' });
   assert.equal(initial.status, 200, initial.text);
-  assert.equal(initial.json.settings.clarifyMode, 'light');
+  assert.equal(initial.json.settings.clarifyMode, 'thorough');
 
   const saved = await request(handler, {
     action: 'saveSettings',
-    settings: { clarifyMode: 'thorough', clarifyMaxRounds: 5, clarifyMaxQuestions: 7 },
+    settings: { clarifyMode: 'light', clarifyMaxRounds: 5, clarifyMaxQuestions: 7 },
   });
   assert.equal(saved.status, 200, saved.text);
-  assert.equal(saved.json.settings.clarifyMode, 'thorough');
+  assert.equal(saved.json.settings.clarifyMode, 'light');
   assert.equal(saved.json.settings.clarifyMaxRounds, 5);
-  assert.equal(liveConfig.clarifyMode, 'thorough');
-
-  const back = await request(handler, { action: 'saveSettings', settings: { clarifyMode: 'light' } });
-  assert.equal(back.status, 200, back.text);
-  assert.equal(back.json.settings.clarifyMode, 'light');
   assert.equal(liveConfig.clarifyMode, 'light');
+
+  const back = await request(handler, { action: 'saveSettings', settings: { clarifyMode: 'thorough' } });
+  assert.equal(back.status, 200, back.text);
+  assert.equal(back.json.settings.clarifyMode, 'thorough');
+  assert.equal(liveConfig.clarifyMode, 'thorough');
 
   const bad = await request(handler, { action: 'saveSettings', settings: { clarifyMode: 'aggressive' } });
   assert.equal(bad.status, 400, bad.text);
   assert.match(bad.json.error, /需求澄清方式必须是 light 或 thorough 之一/);
-  assert.equal(liveConfig.clarifyMode, 'light');
+  assert.equal(liveConfig.clarifyMode, 'thorough');
 });
 
 test('acceptance checklist blocks approve until every item is checked through real apply() + handler', async t => {

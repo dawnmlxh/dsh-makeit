@@ -17,10 +17,10 @@ const ABSOLUTE_DATA_FILE = process.platform === 'win32'
 test('readSettings reads plain values and live refs, falling back to defaults', () => {
   assert.deepEqual(readSettings(undefined), SETTING_DEFAULTS);
   assert.deepEqual(readSettings({ unknown: 1 }), SETTING_DEFAULTS);
-  assert.equal(SETTING_DEFAULTS.clarifyMode, 'light');
+  assert.equal(SETTING_DEFAULTS.clarifyMode, 'thorough');
   const live = readSettings({
     clarifyEnabled: { get: () => false },
-    clarifyMode: { get: () => 'thorough' },
+    clarifyMode: { get: () => 'light' },
     clarifyMaxRounds: { get: () => 5 },
     clarifyMaxQuestions: { get: () => 4 },
     autoJudgeEnabled: { get: () => false },
@@ -36,7 +36,7 @@ test('readSettings reads plain values and live refs, falling back to defaults', 
     entryLocation: { get: () => 'settings' },
   });
   assert.equal(live.clarifyEnabled, false);
-  assert.equal(live.clarifyMode, 'thorough');
+  assert.equal(live.clarifyMode, 'light');
   assert.equal(live.clarifyMaxRounds, 5);
   assert.equal(live.clarifyMaxQuestions, 4);
   assert.equal(live.autoJudgeEnabled, false);
@@ -200,7 +200,7 @@ test('validateSettingsPatch accepts light and thorough clarification modes and k
   assert.equal(kept.clarifyMode, 'thorough');
   assert.equal(kept.clarifyMaxRounds, 4);
   assert.equal(readSettings({ clarifyMode: ' thorough ' }).clarifyMode, 'thorough');
-  assert.equal(readSettings({ clarifyMode: 'bogus' }).clarifyMode, 'light');
+  assert.equal(readSettings({ clarifyMode: 'bogus' }).clarifyMode, 'thorough');
 });
 
 test('resolveDataFilePath uses the default for empty values and resolves configured paths', () => {

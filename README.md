@@ -31,9 +31,9 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 - **视觉理解与本地视觉模型**：图片附件先用所选澄清模型的多模态能力；不支持或不可用时调用 OpenAI 兼容视觉接口（`visionBaseUrl` 默认 `http://127.0.0.1:11434/v1`，`visionModel` 默认 `qwen3.5:4b`，`visionApiKey` 默认 `ollama`，可对接本机 Ollama 或云端兼容接口）。
 - **后台并发做功课队列**：建卡前可把点子、附件与已确认转写投入后台队列（`maxConcurrentJobs` 默认 3，范围 1–12，超出排队），状态持久化到与数据文件同目录的 `work-jobs.json`；页面刷新或关闭后继续运行并可恢复，支持逐项查看进度、多选澄清、确认建卡、取消与重试。
 - **进度总览**：面板顶部显示未归档任务的总进度条（已完成 / 总数与百分比，保留 ARIA progressbar 语义）以及「进行中 · 待确认 · 待返工 · 已完成」数量与同名筛选计数；归档卡片不计入总进度，可在「已归档」筛选里查看或恢复。
-- **创建前需求澄清**：默认「功课优先」（`clarifyMode` 默认 `light`）：最多 1 轮、每轮最多 3 个问题，只问会改变成品面或验收且功课查不到的取舍；需求已具体或用户明显不耐烦时可直接 0 题收敛，已有 1 轮回答后第 2 轮强制收敛并整合需求。需要多问时可在设置切换到「多问细抠」（`clarifyMode: thorough`），沿用 `clarifyAutoRounds` 自动轮数（安全上限 8 轮）、手动 `clarifyMaxRounds`（1–15，默认 3）与 `clarifyMaxQuestions`（1–12，默认 6）。选项支持多选并与自定义补充同时保留；有选项的题目在选项下方提供「其他」兜底回答框，无选项题目直接提供「回答」输入框；底部保留整体补充说明；每个问题可单独删除，删除只影响当前轮并清除该题答案。联网功课完成或进入新一轮/确认需求边界时，面板自动滚动到「需求澄清」输出区。模型不可用时保留当前需求，不阻塞创建。
+- **创建前需求澄清**：默认「多轮问答」（`clarifyMode` 默认 `thorough`）：`clarifyAutoRounds` 默认开启，由模型按需求复杂度自动决定澄清轮数（安全上限 8 轮，不按固定第 3 轮强停），每轮最多 `clarifyMaxQuestions` 个问题（1–12 可配，默认 6；`clarifyMaxRounds` 在关闭自动轮数时控制手动上限 1–15，默认 3）；只问「不回答就会做错或返工」且需求/功课回答不了、会改变成品面或验收的取舍，按影响从高到低排序，没有关键问题就 `clear=true` 收敛。每题带 `why`/`impact`、2–4 个互斥选项（可带 `detail`）、显式推荐项 `recommended` 与推荐理由 `recommendReason`；新一轮基于上一轮回答续接，回答含糊/答非所问/矛盾时只追问 1 个具体确认题；用户选「按推荐继续」或回答「都行 / 随便 / 你决定 / 都可以」时直接采纳推荐并把假设写入 `summary`；`refinedRequirement` 逐条保留用户实际选择，非推荐选择不被默认值或推荐覆盖。设置中可选「快速模式」（`clarifyMode: light`：最多 1 轮、每轮 ≤3 题，用户明显不耐烦时可直接 0 题收敛）。选项支持多选并与自定义补充同时保留；有选项的题目在选项下方提供「其他」兜底回答框，无选项题目直接提供「回答」输入框；底部保留整体补充说明；每个问题可单独删除，删除只影响当前轮并清除该题答案。联网功课完成或进入新一轮/确认需求边界时，面板自动滚动到「需求澄清」输出区。模型不可用时保留当前需求，不阻塞创建。
 - **联网做功课**：建卡前按需检索（`researchEnabled/researchMaxQueries/researchMaxSources/researchSearchProvider`），由模型整理来源可核对的功课单，含通常做法、参考设计与来源外链、成品面、怎么跑起来看/怎么验、验收点；无支撑说法标注未核实或删除。搜索/模型不可用时以 `skipped`/`error` 降级并展示原因，不阻塞创建；`ctx.web` 缺失时全程不报错。`researchSearchProvider` 默认跟随 DSH 宿主当前 web 搜索设置，也可选择宿主已注册的搜索提供方（含其他搜索插件注册的引擎）。客户端回传的 research 不被信任：服务端按原始需求（create 使用 originalRequirement）、标题、搜索提供方、澄清模型路由与上限缓存自己生成的结果，创建卡片只取该缓存并应用当前上限；澄清 refine 后仍按原文命中。
-- **澄清升级**：问题支持选项、推荐项与「为什么问」；只问功课查不到的取舍；「按推荐继续」「跳过提问，直接按推荐生成」一键提交，自由文本框保留。
+- **澄清升级**：问题支持选项、`why`/`impact`、选项 `detail`、推荐项与推荐理由 `recommendReason`；只问功课查不到的取舍，回答含糊/答非所问/矛盾时只追问 1 个确认题；每题有合法推荐且未作答时可单题「按推荐」，「按推荐继续」「跳过提问，直接按推荐生成」一键提交，非推荐选择不被覆盖，自由文本框保留。
 - **独立模型选择**：设置里的「辅助模型」分组提供「需求澄清使用的模型」与「完成判定使用的模型」两个独立下拉，均列出 DSH 已注册提供方公开的全部模型以及「跟随 DSH 默认模型（当前…）」。澄清使用 `modelProvider / modelName`，判定使用 `judgeModelProvider / judgeModelName`，可以选不同模型；某一用途留空时只有该用途回退 DSH 默认模型。保存前分别校验两对提供方与模型 ID：成对填写、提供方已注册且模型在当前目录中；选择即时生效。
 - **回合感知与双签完成**：监听 `session/event` 的 `turn/start` 与 `turn/end`；仅在最近回合以 `completed` 结束、且卡片未归档/未完成时读取会话事件，用所选完成判定模型（或 DSH 默认模型）按「任务需求 + 用户消息 + 执行轨迹」判断完成度。只有 `complete` 才记录模型/Agent 验收通过（`machineVerified=true`，卡片显示「待确认」），**不会**直接最终完成；用户点击/勾选复选框后 `approve` 才写入 `humanApproved=true` 与 `completed=true`。待确认卡会显示完成说明、模型判定理由（`autoCheck.reason`）与判定模型。失败、超时、输出截断、`incomplete`、`uncertain` 都不会通过模型验收。**归档卡不读会话、不调用判定模型、不更新 `autoCheck`/验收**（归档前已在途的结果也会被丢弃）；恢复归档后的下一次回合或启动补偿再按正常流程判断。**返工窗口**：`reopen` 标记 `reworkPending`，新会话真正关联前旧会话的迟到自动判定会被 store 与感知器双双丢弃；`attachSession` 新增会话时清空上一轮的机器验收、完成说明、来源与 `autoCheck`，旧判定不能把卡片挂成「待确认」。重复 `complete` 更改完成说明会递增 `revision` 并追加历史；`setLastPrompt` 修改提示词也递增 `revision`。插件启动时会对历史卡片补偿评估一次。旧版已完成卡片按双签已通过读取以保持兼容。**验收点逐条核对**：卡片验收点自动来自功课单、需求兜底与返工单（`acceptanceItems`，顺序 research → requirement → rework，同文本去重保留先出现来源、最多 20 条，旧卡为空）；功课单没有验收点时由辅助模型从需求派生 `requirementAcceptance`（最多 4 条、`source: requirement`），派生失败自动降级为空且不阻塞建卡。判定模型对每条输出 `met`/`unmet`/`uncertain` 与证据，总评 `complete` 但存在非 `met` 或缺结论条目时会降级为 `incomplete` 并在理由列出；人工签收时在展开区逐条勾选验收点（`setAcceptance`，写入 `acceptance_checked`/`acceptance_unchecked` 历史），全部勾选前 `approve` 返回「还有 N 个验收点未勾选，请先逐条确认」，取消完成（`unapprove`）不清空逐条勾选。没有验收点的旧卡仍保持单复选框流程。展开详情同时展示功课单的「成品面」与「怎么跑起来看」两行（各截断 300 字，原文用于复制）及各自复制按钮。
 - **人工确认冻结**：人工签署后卡片视为最终完成，后续回合不再触发自动判断；若签署时已有在途判断返回 `incomplete`/`uncertain`，只更新 `autoCheck` 并追加 `auto_dissent` 历史，同时在卡片上以「模型后续异议（仅供参考）」提示，不撤销 `humanApproved`/`completed`。需要返工时由用户先取消勾选并填写反馈。
@@ -111,7 +111,7 @@ dsh plugin --profile web add dsh-makeit
 | 设置项 | 默认 | 允许值 | 作用 |
 |---|---|---|---|
 | `clarifyEnabled` | `true` | 布尔 | 创建前是否用模型澄清需求；关闭后直接进入需求确认，仍保留空需求校验与已填写回答 |
-| `clarifyMode` | `light` | `light` / `thorough` | 需求澄清方式：`light` 功课优先（最多 1 轮、每轮 ≤3 题，默认）；`thorough` 多问细抠（按自动/手动轮数与每轮题数配置） |
+| `clarifyMode` | `thorough` | `light` / `thorough` | 需求澄清方式：`thorough` 多轮问答（自动选择轮数，安全上限 8 轮，每轮最多 6 题，默认）；`light` 快速模式（最多 1 轮、每轮 ≤3 题） |
 | `clarifyAutoRounds` | `true` | 布尔 | 自动选择澄清轮数：模型按复杂度建议轮数，安全上限 8 轮；关闭时按 `clarifyMaxRounds`；仅在 `thorough` 下生效 |
 | `clarifyMaxRounds` | `3` | 1–15 的整数 | 手动/最大澄清轮数，到达上限或模型判断收敛时结束 |
 | `clarifyMaxQuestions` | `6` | 1–12 的整数 | 每轮最多追问的问题数 |
@@ -214,7 +214,7 @@ docs/                 功能细节与设计文档
 ```sh
 npm install                                 # 或 npm ci；安装 @huggingface/tokenizers 与测试用 devDependencies
 python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs 生成 DOCX / PDF 测试样本
-node --test                                 # 运行全部测试（当前 310 条）
+node --test                                 # 运行全部测试（当前 314 条）
 ```
 
 - CI 使用 Node 24 + `npm ci`（依赖由 `package-lock.json` 锁定）与 Python 3.12 + `python-docx` / `pymupdf`；修改依赖后请同步提交 lockfile。

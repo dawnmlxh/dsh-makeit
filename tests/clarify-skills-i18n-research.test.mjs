@@ -94,7 +94,8 @@ test('default max questions is 6 and prompt asks to align full boundary dimensio
   assert.deepEqual(parseClarifyOutput(JSON.stringify({ clear: false, questions: ['1','2','3','4','5','6','7','8'] }), 8).questions.length, 8);
 
   const prompt = buildClarifyPrompt({ requirement: '做网页', round: 1, mustFinalize: false, maxQuestions: 6 });
-  assert.match(prompt.system, /不要自我设限为 3 个/);
+  assert.match(prompt.system, /本轮最多提 6 个问题（上限 6）/);
+  assert.match(prompt.system, /按影响从高到低排序/);
   assert.match(prompt.system, /明确不做的范围/);
 });
 
@@ -136,7 +137,8 @@ test('skill recommendations carry score, tag and reason, up to 15, from descript
 
 test('English UI language produces English clarify prompt, summary and skip reasons', async () => {
   const prompt = buildClarifyPrompt({ requirement: 'build a dashboard', round: 1, mustFinalize: false, language: 'en', maxQuestions: 6 });
-  assert.match(prompt.system, /Do NOT limit yourself to 3 questions/);
+  assert.match(prompt.system, /Ask at most 6 questions this round \(hard cap 6\)/);
+  assert.match(prompt.system, /sort by impact high to low/);
   assert.match(prompt.system, /non-goals/);
 
   const res = await clarifyRequirement({

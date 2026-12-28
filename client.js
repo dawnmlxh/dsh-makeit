@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const PREFETCH_VISIBLE_LIMIT = 24;
     const DEFAULT_SETTINGS = {
       clarifyEnabled: true,
-      clarifyMode: 'light',
+      clarifyMode: 'thorough',
       clarifyAutoRounds: true,
       clarifyMaxRounds: 3,
       clarifyMaxQuestions: 6,
@@ -425,7 +425,7 @@ window.__ModuleLoader__.load({
     function formToSettings(form) {
       const payload = {
         clarifyEnabled: form.clarifyEnabled === true,
-        clarifyMode: CLARIFY_MODES.includes(form.clarifyMode) ? form.clarifyMode : 'light',
+        clarifyMode: CLARIFY_MODES.includes(form.clarifyMode) ? form.clarifyMode : 'thorough',
         autoJudgeEnabled: form.autoJudgeEnabled === true,
         defaultStartNewSession: form.defaultStartNewSession === true,
         researchEnabled: form.researchEnabled === true,
@@ -809,8 +809,11 @@ window.__ModuleLoader__.load({
         directiveFailedNote: '上次未能进入所选模式，本次已按提示词要求执行。',
         clarifySkipped: '澄清模型暂不可用，已保留当前需求；你可以直接修改并确认创建。',
         clarifyWhy: '为什么问',
+        clarifyImpact: '影响',
+        clarifyRecommendReason: '推荐理由',
         clarifyRecommended: '推荐',
-        clarifyUseRecommended: '按推荐继续',
+        clarifyUseRecommended: '按推荐',
+        clarifyContinueRecommended: '按推荐继续',
         clarifySkipRecommended: '跳过提问，直接按推荐生成',
         researchHeading: '功课单',
         researchStatusOk: '已完成联网功课',
@@ -961,10 +964,10 @@ window.__ModuleLoader__.load({
         settingClarifyEnabled: '创建前自动澄清需求',
         settingClarifyEnabledHint: '关闭后点击创建会直接进入需求确认，不调用模型追问。',
         settingClarifyMode: '需求澄清方式',
-        clarifyModeLight: '功课优先：最多 1 轮、每轮 ≤3 题，只问影响成品面的取舍（默认）',
-        clarifyModeThorough: '多问细抠：可配置轮数与每轮题数',
+        clarifyModeLight: '快速模式（功课优先）：最多 1 轮、每轮 ≤3 题，只问影响成品面的取舍',
+        clarifyModeThorough: '多轮问答：自动选择轮数（安全上限 8 轮），每轮最多 6 题，可只问功课查不到的取舍（默认）',
         settingClarifyModeHint: '功课查得到的不再问；用户明显不耐烦时直接收敛',
-        settingClarifyLightHint: '当前为功课优先：最多 1 轮、每轮 ≤3 题；切到「多问细抠」可调轮数与每轮题数。',
+        settingClarifyLightHint: '当前为快速模式（功课优先）：最多 1 轮、每轮 ≤3 题；切到「多轮问答」可调自动轮数、最多轮数与每轮问题数。',
         settingClarifyAutoRounds: '自动选择澄清轮数',
         settingClarifyAutoRoundsHint: '开启后由模型按需求复杂度决定问几轮（安全上限 8 轮），不会在固定第 3 轮强行结束；关闭后严格按下方最多轮数。',
         settingUiLanguage: '插件界面语言',
@@ -1382,8 +1385,11 @@ window.__ModuleLoader__.load({
         directiveFailedNote: 'The selected mode could not be entered last time; this run follows the prompt instead.',
         clarifySkipped: 'The clarification model is unavailable, so the current requirement was kept. You can edit it and confirm creation.',
         clarifyWhy: 'Why ask',
+        clarifyImpact: 'Impact',
+        clarifyRecommendReason: 'Why recommended',
         clarifyRecommended: 'Recommended',
-        clarifyUseRecommended: 'Continue with recommendations',
+        clarifyUseRecommended: 'Use recommended',
+        clarifyContinueRecommended: 'Continue with recommendations',
         clarifySkipRecommended: 'Skip questions and use recommendations',
         researchHeading: 'Research brief',
         researchStatusOk: 'Web research complete',
@@ -1534,10 +1540,10 @@ window.__ModuleLoader__.load({
         settingClarifyEnabled: 'Clarify requirements before creating',
         settingClarifyEnabledHint: 'When off, Create goes straight to requirement confirmation without model questions.',
         settingClarifyMode: 'Clarification mode',
-        clarifyModeLight: 'Research-first: at most 1 round, up to 3 questions, only trade-offs affecting the deliverable (default)',
-        clarifyModeThorough: 'Detailed: configurable rounds and questions per round',
+        clarifyModeLight: 'Quick mode (research-first): at most 1 round and up to 3 questions, only trade-offs affecting the deliverable',
+        clarifyModeThorough: 'Multi-round Q&A: auto-select rounds (hard cap 8), up to 6 questions per round, research-only trade-offs (default)',
         settingClarifyModeHint: 'Never ask what research already answers; converge immediately when the user is clearly impatient',
-        settingClarifyLightHint: 'Currently research-first: at most 1 round and 3 questions. Switch to "Detailed" to tune rounds and questions per round.',
+        settingClarifyLightHint: 'Currently quick mode (research-first): at most 1 round and up to 3 questions. Switch to "Multi-round Q&A" to tune auto rounds, max rounds, and questions per round.',
         settingClarifyAutoRounds: 'Auto-select clarification rounds',
         settingClarifyAutoRoundsHint: 'The model decides how many rounds are needed (safety cap 8) and never stops just because round 3 arrived. Turn off to use the fixed max below.',
         settingUiLanguage: 'Plugin UI language',
@@ -2030,6 +2036,10 @@ window.__ModuleLoader__.load({
       ".tc-clarify-empty{margin:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-sub);font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
       ".tc-question-text{color:var(--tc-text);font-weight:600;overflow-wrap:anywhere;}",
       ".tc-question-why{margin:4px 0 8px;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-question-impact{margin:0 0 8px;}",
+      ".tc-question-reason{margin:4px 0 0;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-question-recommend-row{display:flex;align-items:center;margin-top:4px;}",
+      ".tc-question-recommend{min-height:28px;padding:0 8px;font-size:12px;}",
       ".tc-option-group{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
       ".tc-option-label{color:var(--tc-sub);font-size:12px;font-weight:600;line-height:1.4;}",
       ".tc-option-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;min-width:0;padding:8px;border:1px solid var(--tc-line-strong);border-radius:8px;background:var(--dsw-alias-bg-layer-1);}",
@@ -2043,6 +2053,8 @@ window.__ModuleLoader__.load({
       ".tc-option-selected{border-color:var(--tc-brand);border-width:2px;padding:4px 11px;background:color-mix(in srgb,var(--tc-brand) 10%,var(--dsw-alias-bg-base));font-weight:600;}",
       ".tc-option-selected::before{border-color:var(--tc-brand);background:var(--tc-brand);}",
       ".tc-option-recommended{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 4px;border:1px solid var(--tc-line-strong);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
+      ".tc-option-copy{display:flex;flex-direction:column;gap:2px;min-width:0;}",
+      ".tc-option-detail{font-size:12px;font-weight:400;line-height:1.4;color:var(--tc-sub);overflow-wrap:anywhere;}",
       ".tc-other-answer,.tc-free-answer{display:flex;flex-direction:column;gap:4px;margin-top:8px;min-width:0;}",
       ".tc-media-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;min-width:0;}",
       ".tc-media-note{color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
@@ -3894,7 +3906,15 @@ window.__ModuleLoader__.load({
             }
           };
 
-          /** 把题目列表标准化，兼容旧的纯字符串 questions 与新 questionItems（含 why/options/recommended）。 */
+          /** 取某题合法推荐项 label；缺失/越界/空标签返回空串。 */
+          const recommendedLabelFor = item => {
+            const options = Array.isArray(item?.options) ? item.options : [];
+            if (!Number.isInteger(item?.recommended) || item.recommended < 0 || item.recommended >= options.length) return '';
+            const option = options[item.recommended];
+            return option && typeof option.label === 'string' ? option.label.trim() : '';
+          };
+
+          /** 把题目列表标准化，兼容旧的纯字符串 questions 与新 questionItems（含 why/impact/recommendReason/options/recommended）。 */
           const normalizeClarifyItems = data => {
             if (Array.isArray(data.questionItems) && data.questionItems.length > 0) {
               return data.questionItems
@@ -3903,8 +3923,18 @@ window.__ModuleLoader__.load({
                   id: typeof item.id === 'string' && item.id ? item.id : `q${index + 1}`,
                   question: item.question,
                   ...(typeof item.why === 'string' && item.why ? { why: item.why } : {}),
+                  ...(typeof item.impact === 'string' && item.impact ? { impact: item.impact } : {}),
+                  ...(typeof item.recommendReason === 'string' && item.recommendReason ? { recommendReason: item.recommendReason } : {}),
                   ...(Array.isArray(item.options) && item.options.length > 0
-                    ? { options: item.options.filter(option => option && typeof option.label === 'string' && option.label).slice(0, 4) }
+                    ? {
+                        options: item.options
+                          .filter(option => option && typeof option.label === 'string' && option.label)
+                          .slice(0, 4)
+                          .map(option => ({
+                            label: option.label,
+                            ...(typeof option.detail === 'string' && option.detail.trim() ? { detail: option.detail.trim() } : {}),
+                          })),
+                      }
                     : {}),
                   ...(Number.isInteger(item.recommended) ? { recommended: item.recommended } : {}),
                 }));
@@ -5205,20 +5235,25 @@ window.__ModuleLoader__.load({
               const customMap = draft.custom || {};
               const selectedList = Array.isArray(selectedMap[item.id]) ? selectedMap[item.id] : [];
               const hasOptions = Array.isArray(item.options) && item.options.length > 0;
+              const recommendedLabel = recommendedLabelFor(item);
+              const itemAnswered = selectedList.length > 0 || Boolean(String(customMap[item.id] ?? '').trim());
               return h('div', { key: `${job.id}-${item.id}-${qIdx}`, className: 'tc-job-question', 'data-question-id': item.id },
                 h('div', { className: 'tc-question-text' }, `${qIdx + 1}. ${item.question}`),
                 item.why ? h('div', { className: 'tc-media-note' }, `${text.clarifyWhy}：${item.why}`) : null,
+                item.impact ? h('div', { className: 'tc-media-note tc-question-impact' }, `${text.clarifyImpact}：${item.impact}`) : null,
                 hasOptions
                   ? h('div', { className: 'tc-option-group' },
                       h('span', { className: 'tc-option-label' }, text.multiSelectHint),
                       h('div', { className: 'tc-option-list', role: 'group', 'aria-label': item.question },
                         item.options.map((opt, optIdx) => {
                           const active = selectedList.includes(opt.label);
+                          const optDetail = typeof opt.detail === 'string' ? opt.detail.trim() : '';
                           return h('button', {
                             key: `${item.id}-opt-${optIdx}`,
                             type: 'button',
                             role: 'checkbox',
                             'aria-checked': active ? 'true' : 'false',
+                            ...(optDetail ? { 'aria-label': `${opt.label}：${optDetail}` } : {}),
                             className: `tc-option-btn${active ? ' tc-option-selected' : ''}`,
                             disabled: jobActionBusy[job.id] === true,
                             onClick: () => {
@@ -5229,8 +5264,29 @@ window.__ModuleLoader__.load({
                                 return { ...d, selected: { ...prevSelected, [item.id]: next } };
                               });
                             },
-                          }, opt.label, item.recommended === optIdx ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended) : null);
-                        })))
+                          },
+                          h('span', { className: 'tc-option-copy' },
+                            h('span', { className: 'tc-option-text' }, opt.label),
+                            // detail 缺失时不渲染占位节点，避免多出空白行。
+                            optDetail ? h('span', { className: 'tc-option-detail' }, optDetail) : null),
+                          item.recommended === optIdx ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended) : null);
+                        })),
+                      item.recommendReason ? h('div', { className: 'tc-media-note tc-question-reason' }, `${text.clarifyRecommendReason}：${item.recommendReason}`) : null,
+                      recommendedLabel && !itemAnswered
+                        ? h('div', { className: 'tc-question-recommend-row' },
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-ghost tc-question-recommend',
+                              disabled: jobActionBusy[job.id] === true,
+                              'aria-label': `${text.clarifyUseRecommended}：${recommendedLabel}`,
+                              onClick: () => {
+                                updateJobDraft(job.id, d => ({
+                                  ...d,
+                                  selected: { ...(d.selected || {}), [item.id]: [recommendedLabel] },
+                                }));
+                              },
+                            }, text.clarifyUseRecommended))
+                        : null)
                   : null,
                 h('label', { className: 'tc-label', htmlFor: `tc-job-custom-${job.id}-${item.id}` },
                   hasOptions ? text.clarifyOtherLabel : text.clarifyFreeAnswerLabel),
@@ -6337,6 +6393,8 @@ window.__ModuleLoader__.load({
                   const selectedRaw = clarifyAnswers[item.id];
                   const selectedList = Array.isArray(selectedRaw) ? selectedRaw : (selectedRaw ? [String(selectedRaw)] : []);
                   const hasOptions = Array.isArray(item.options) && item.options.length > 0;
+                  const recommendedLabel = recommendedLabelFor(item);
+                  const itemAnswered = selectedList.length > 0 || Boolean(String(clarifyOtherAnswers[item.id] ?? '').trim());
                   const answerId = `tc-clarify-${hasOptions ? 'other' : 'free'}-${itemIndex}`;
                   return h('li', { key: item.id, className: 'tc-question-item' },
                     h('div', { className: 'tc-question-head' },
@@ -6350,6 +6408,7 @@ window.__ModuleLoader__.load({
                         onClick: () => removeClarifyQuestion(item.id),
                       }, text.clarifyDeleteQuestion)),
                     item.why ? h('p', { className: 'tc-question-why' }, `${text.clarifyWhy}：${item.why}`) : null,
+                    item.impact ? h('p', { className: 'tc-question-why tc-question-impact' }, `${text.clarifyImpact}：${item.impact}`) : null,
                     hasOptions
                       ? h('div', { className: 'tc-option-group' },
                           h('span', { className: 'tc-option-label' }, `${text.clarifyOptionsLabel} · ${lang === 'en' ? 'multi-select' : '可多选'}`),
@@ -6360,11 +6419,13 @@ window.__ModuleLoader__.load({
                           }, item.options.map((option, index) => {
                             const recommended = item.recommended === index;
                             const selectedOption = selectedList.includes(option.label);
+                            const optDetail = typeof option.detail === 'string' ? option.detail.trim() : '';
                             return h('button', {
                               key: `${item.id}-${index}`,
                               type: 'button',
                               className: `tc-option-btn${selectedOption ? ' tc-option-selected' : ''}`,
                               'aria-pressed': selectedOption ? 'true' : 'false',
+                              ...(optDetail ? { 'aria-label': `${option.label}：${optDetail}` } : {}),
                               disabled: clarifyBusy || creating,
                               onClick: () => {
                                 setClarifyAnswers(previous => {
@@ -6378,10 +6439,29 @@ window.__ModuleLoader__.load({
                                 });
                                 if (clarifyError) setClarifyError('');
                               },
-                            }, option.label, recommended
+                            },
+                            h('span', { className: 'tc-option-copy' },
+                              h('span', { className: 'tc-option-text' }, option.label),
+                              // detail 缺失时不渲染占位节点，避免留下空白占位。
+                              optDetail ? h('span', { className: 'tc-option-detail' }, optDetail) : null),
+                            recommended
                               ? h('span', { className: 'tc-option-recommended' }, text.clarifyRecommended)
                               : null);
-                          })))
+                          })),
+                          item.recommendReason ? h('p', { className: 'tc-question-reason' }, `${text.clarifyRecommendReason}：${item.recommendReason}`) : null,
+                          recommendedLabel && !itemAnswered
+                            ? h('div', { className: 'tc-question-recommend-row' },
+                                h('button', {
+                                  type: 'button',
+                                  className: 'tc-btn tc-btn-ghost tc-question-recommend',
+                                  disabled: clarifyBusy || creating,
+                                  'aria-label': `${text.clarifyUseRecommended}：${recommendedLabel}`,
+                                  onClick: () => {
+                                    setClarifyAnswers(previous => ({ ...previous, [item.id]: [recommendedLabel] }));
+                                    if (clarifyError) setClarifyError('');
+                                  },
+                                }, text.clarifyUseRecommended))
+                            : null)
                       : null,
                     h('div', { className: hasOptions ? 'tc-other-answer' : 'tc-free-answer' },
                       h('label', { className: 'tc-label', htmlFor: answerId },
@@ -6436,7 +6516,7 @@ window.__ModuleLoader__.load({
                     className: 'tc-btn tc-btn-ghost',
                     disabled: clarifyBusy || creating || !hasRecommended,
                     onClick: () => { void submitClarifyAnswer({ recommendedOnly: true }); },
-                  }, text.clarifyUseRecommended),
+                  }, text.clarifyContinueRecommended),
                   h('button', {
                     type: 'button',
                     className: 'tc-btn tc-btn-primary',
