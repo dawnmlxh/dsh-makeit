@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
 
-**当前版本**：1.4.5（详见 [CHANGELOG](CHANGELOG.md)）
+**当前版本**：1.4.6（详见 [CHANGELOG](CHANGELOG.md)）
 
 **做出来（dsh-makeit）** 把「探索一个东西」的过程变成一条能收尾的工作流：
 
@@ -25,8 +25,13 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 ## 功能
 
 - **任务卡片**：记录标题、原始需求、澄清后需求、完成说明、最近反馈、关联会话、优先级、截止日期与归档状态，数据跨会话保存在本地。卡片支持搜索（标题、需求、完成说明、反馈、ID）、状态筛选（全部 / 进行中 / 待确认 / 待返工 / 已完成 / 已归档 / 回收站）、排序（最近更新 / 最新创建 / 截止日期 / 标题）、编辑标题与需求、归档/恢复、移入回收站/从回收站恢复/二次确认永久删除，以及展开查看任务历史。
+- **每任务技能与目标/计划模式**：新建与编辑卡片时可从本机技能目录（`~/.dsh/skills`、`~/.agents/skills`、`dsh-next-home/skills` 与工作区 `.dsh/skills`）勾选优先参考的技能；确认页提供本地 BM25 检索 + 当前对话模型重排推荐（`skillRecommendationCount` 默认 8）、搜索、全部/推荐/需注意/已勾选筛选与按需详情，安装流程不自行实现。卡片可指定 `directiveMode`（`none` / `goal` / `plan`）：goal 走宿主 `goals.create`，plan 走 `planMode.set`，作用域不可用时退回 `/plan` 指令通道并在 `directiveStatus` 记失败原因，不影响任务执行。选中技能与执行模式写入提示词并随卡片持久化。
+- **附件解析与拖入**：输入区支持从系统文件管理器拖入 PNG/JPEG/WebP/GIF、TXT/MD/常见文本、PDF、DOCX、ZIP；按内容去重、超限/不支持/读取失败逐项提示。图片优先交给支持视觉输入的澄清模型或视觉接口；PDF/DOCX/ZIP 通过 Python 3 与 `python-docx`、`pymupdf`（ZIP 用标准库 `zipfile`）解析，DOCX 在无 Python 时由内置纯 Node ZIP/XML 解析兜底；ZIP 防路径穿越/符号链接/加密/损坏/嵌套层级与解压总量限制，扫描件 PDF 明确提示不做 OCR，上下文按字符预算截断。
+- **语音转写**：需求输入区支持录音与选择音频文件转写；默认优先宿主 `speechToText`，可切换本地 `faster-whisper`（需 Python 与 `faster-whisper`）或外部命令引擎（`sttCommand`，`{input}` 替换为音频路径）；非标准 WAV 由 `ffmpeg` 转码为 16kHz 单声道 PCM16（已是标准 WAV 时直接规范头部，不强依赖 ffmpeg）。转写文本先进入可编辑确认框，确认后才追加到需求。
+- **视觉理解与本地视觉模型**：图片附件先用所选澄清模型的多模态能力；不支持或不可用时调用 OpenAI 兼容视觉接口（`visionBaseUrl` 默认 `http://127.0.0.1:11434/v1`，`visionModel` 默认 `qwen3.5:4b`，`visionApiKey` 默认 `ollama`，可对接本机 Ollama 或云端兼容接口）。
+- **后台并发做功课队列**：建卡前可把点子、附件与已确认转写投入后台队列（`maxConcurrentJobs` 默认 3，范围 1–12，超出排队），状态持久化到与数据文件同目录的 `work-jobs.json`；页面刷新或关闭后继续运行并可恢复，支持逐项查看进度、多选澄清、确认建卡、取消与重试。
 - **进度总览**：面板顶部显示未归档任务的总进度条（已完成 / 总数与百分比，保留 ARIA progressbar 语义）以及「进行中 · 待确认 · 待返工 · 已完成」数量与同名筛选计数；归档卡片不计入总进度，可在「已归档」筛选里查看或恢复。
-- **创建前需求澄清**：先判断需求是否足以实现与验收；模糊时在面板内追问（默认最多 3 轮、每轮最多 3 个问题，可配置），最后一轮强制收敛。有选项的题目在选项下方提供「其他」兜底回答框，可自行填写该题答案；无选项题目直接提供「回答」输入框；底部保留整体补充说明。联网功课完成或进入新一轮/确认需求边界时，面板自动滚动到「需求澄清」输出区。模型不可用时保留当前需求，不阻塞创建。
+- **创建前需求澄清**：先判断需求是否足以实现与验收；模糊时在面板内追问（默认最多 3 轮、每轮最多 6 个问题；`clarifyAutoRounds` 默认开启时由模型按复杂度建议轮数，安全上限 8 轮，手动模式上限 15 轮、每轮上限 12 题），到达轮数或模型判断收敛时强制收敛。选项支持多选并与自定义补充同时保留；有选项的题目在选项下方提供「其他」兜底回答框，无选项题目直接提供「回答」输入框；底部保留整体补充说明；每个问题可单独删除，删除只影响当前轮并清除该题答案。联网功课完成或进入新一轮/确认需求边界时，面板自动滚动到「需求澄清」输出区。模型不可用时保留当前需求，不阻塞创建。
 - **联网做功课**：建卡前按需检索（`researchEnabled/researchMaxQueries/researchMaxSources/researchSearchProvider`），由模型整理来源可核对的功课单，含通常做法、参考设计与来源外链、成品面、怎么跑起来看/怎么验、验收点；无支撑说法标注未核实或删除。搜索/模型不可用时以 `skipped`/`error` 降级并展示原因，不阻塞创建；`ctx.web` 缺失时全程不报错。`researchSearchProvider` 默认跟随 DSH 宿主当前 web 搜索设置，也可选择宿主已注册的搜索提供方（含其他搜索插件注册的引擎）。客户端回传的 research 不被信任：服务端按原始需求（create 使用 originalRequirement）、标题、搜索提供方、澄清模型路由与上限缓存自己生成的结果，创建卡片只取该缓存并应用当前上限；澄清 refine 后仍按原文命中。
 - **澄清升级**：问题支持选项、推荐项与「为什么问」；只问功课查不到的取舍；「按推荐继续」「跳过提问，直接按推荐生成」一键提交，自由文本框保留。
 - **独立模型选择**：设置里的「辅助模型」分组提供「需求澄清使用的模型」与「完成判定使用的模型」两个独立下拉，均列出 DSH 已注册提供方公开的全部模型以及「跟随 DSH 默认模型（当前…）」。澄清使用 `modelProvider / modelName`，判定使用 `judgeModelProvider / judgeModelName`，可以选不同模型；某一用途留空时只有该用途回退 DSH 默认模型。保存前分别校验两对提供方与模型 ID：成对填写、提供方已注册且模型在当前目录中；选择即时生效。
@@ -41,7 +46,7 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 - **成品优先交付规则**：初始与返工提示词共用 `DELIVERY_RULES`，要求第一交付物是用户看得见的成品、交付前自己跑一遍用户路径、交付说明只写在哪看/看到什么/怎么验，没做到如实写明。
 - **提示词 Token 计数元数据**：每次开始任务或返工生成最终提示词后，卡片展开详情即显示 Token 摘要，「最近一次发送给新会话的提示词」会在正文下方单独展示一行可解析的 JSON 元数据，不拼入正文、不影响发送；`makeit` 工具的 `create(start=true)` / `start` / `get` 返回文本最后一行也附同一 JSON 行。`prompt_token_count` 是最终正文的 token 数；`prompt_with_metadata_token_count` 按“正文 + 不含该字段的元数据行”一次性计算后写入，不迭代重算；`model_usage` 累加本次生成流程内所有模型调用的 `prompt_tokens` / `completion_tokens` / `total_tokens`。分词器按最终会话模型路由选择（内置 DeepSeek 与 Qwen 离线 tokenizer）；本次流程没有模型调用或模型未返回 usage 时，`model_usage` 缺失并附 `model_usage_error`；其他模型没有可用本地 tokenizer 时对应 token 字段缺失并附原因，不影响提示词生成与模型调用。
 - **启动配置**：新建任务与编辑卡片时可自选执行方式（新会话 / 在当前或所选父会话下派发子智能体）、工作区（跟随当前会话 / 未指定 / 具体工作区）、模式（DSH Agent 预设）、会话权限（权限预设）与新会话使用的模型（跟随 DSH 默认模型或目录中的具体提供方/模型）；卡片持久化这些字段，开始/返工沿用，旧卡片缺省兼容。启动新会话前会在宿主模型目录中预校验所选模型与选择能力，校验失败直接返回 `startError`，不创建或挂上空会话；模型在会话创建后通过宿主 `sessionController.selectModel` 应用；子智能体沿用父会话模型。设置新增「新会话默认值」三项，只预填新卡片。子智能体权限由宿主继承父会话：仅父会话为完全访问（`danger-full-access`，或 `auto`）时子智能体继承完全权限，审批策略固定为 `never`，插件不单独提权。
-- **设置**：面板内编辑界面与入口、需求澄清、辅助模型、新会话默认值、自动感知/做功课/刷新、任务与数据参数（22 个配置字段）；保存、校验报错、取消回滚、恢复默认值均在面板内完成，保存后立即生效且刷新页面后保留。设置读取不等待模型目录：打开设置直接使用已加载缓存，模型目录通过独立 `modelCatalog` 动作加载，未就绪时只禁用模型下拉，其他设置可以先保存。
+- **设置**：面板内编辑界面与入口、需求澄清与技能推荐、辅助模型与视觉理解、新会话默认值、自动感知/联网做功课/后台并发队列/语音与附件、任务与数据参数（42 个配置字段）；保存、校验报错、取消回滚、恢复默认值均在面板内完成，保存后立即生效且刷新页面后保留。设置读取不等待模型目录：打开设置直接使用已加载缓存，模型目录通过独立 `modelCatalog` 动作加载，未就绪时只禁用模型下拉，其他设置可以先保存。
 - **单任务单活跃会话**：开始/返工新会话前先停止该卡片上一轮仍在运行的会话并等待空闲（最多 5 秒）；停止失败或超时会取消启动并保留提示词与未勾选状态。本进程能取消自己的会话；若旧会话不在本进程，会读取共享会话日志，发现仍有未结束回合（会话仍在另一个 DSH 进程中运行）时拒绝启动/返工，不会接管或并行启动（本插件仍不能远程取消另一个实例的会话，需等它结束或到那个窗口停止）。同一卡片的 start/revise/complete/approve/reject/update/archive/delete 等操作除了进程内互斥，还通过按卡片 ID 的跨进程锁互斥，并在锁内重新读取数据文件校验；跨实例 start/revise 在等待锁前记录卡片 revision，拿到锁后若版本已变则拒绝过期请求。两个 store 实例或两个真实 OS 子进程同时 start/revise 同一卡片只会启动一个会话。
 - **界面**：左侧栏「做出来」入口与主面板，中文/英文文案，沿用 DSH 主题 token；已有卡片时新建任务表单与感知区不再占据首屏（头部按钮打开），1280×950 首卡顶部 **281.58px**、600×950 首卡 **298.38px**；卡片默认摘要显示复选框/标题/状态胶囊/优先级/截止/两行需求，待确认默认展开，编辑/归档/删除收进「⋯」；新增「待开工」徽标、可折叠功课单与一次性返工单；桌面与 600 px 窄屏均可用。展开区摘要先行：启动配置、原始需求、完成说明、最近反馈、判定依据/模型、关联会话立即显示；列表摘要带 `autoCheck` 且后台按 revision 预取详情（展开/确认 → 待确认 → 可见前 24 张，并发 3、按 `${id}:${revision}` 去重缓存、最多 100 条），重字段未到达时只显示一处「正在加载更多详情…」局部占位，失败仅在局部显示错误+重试且不阻断摘要。视觉契约见 [docs/DESIGN.md](docs/DESIGN.md)。
 - **悬浮卡开关**：设置 →「界面与入口」里可以关闭「在对话页右上角显示悬浮进度卡」。关闭后对话页右上角不再显示进度悬浮卡，任务仍可在完整面板与右侧栏查看；开关保存后立即生效（挂载/卸载槽位），不需要重载插件。浮层头部的「隐藏」按钮可以直接关闭并回到这里重新打开。
@@ -52,12 +57,14 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 ## 环境与兼容性
 
 - 在 **DSH NEXT 0.3.0-rc.3**（Windows、Node.js v24.20.0）上开发。
-- 不需要额外安装 npm 运行时依赖或构建步骤；`package.json` 通过 `peerDependencies` 声明宿主提供的 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery`，由 DSH 运行时模块路由解析（linked 插件缺这层声明会报 `ERR_MODULE_NOT_FOUND`）；同时使用宿主服务（`tools`、`webServer`、`configEditor`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`agentDefaultModel`、`llm`）。
+- **兼容范围**：`package.json` 的 `engines.dsh` 与 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-llm` 的 `peerDependencies` 声明为 `>=0.3.0-rc.3 <0.4.0-0`；**仅 DSH NEXT 0.3.0-rc.3 实测**，其他 0.3.x 版本属于理论声明、尚未逐版本验证，请先在独立 DSH profile 中试用确认（0.1/0.2 缺少 `sidebarRightTabs`、`configEditor`、`conversation.session.header.utilities` 等能力，不在支持范围内）。
+- npm 运行时依赖只有 `@huggingface/tokenizers`（离线提示词 Token 计数，随插件安装，无需构建步骤）；宿主提供的 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` 由 `peerDependencies` 声明并由 DSH 运行时模块路由解析（linked 插件缺这层声明会报 `ERR_MODULE_NOT_FOUND`）；同时使用宿主服务（`tools`、`webServer`、`configEditor`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`agentDefaultModel`、`llm`，以及附件/视觉/语音相关的可选服务）。
+- 可选系统依赖（按功能启用，缺省时对应功能给出明确报错，不影响文本任务、澄清、联网功课与宿主图片链路）：Python 3 + `pip install python-docx pymupdf`（PDF/DOCX/ZIP 附件解析；ZIP 只用标准库，DOCX 另有纯 Node 兜底）；`ffmpeg`（非标准 WAV 音频转码，可用 `MAKEIT_FFMPEG` 指定路径）与 Python `faster-whisper`（本地语音转写）；OpenAI 兼容视觉接口或本机 Ollama（视觉理解，默认 `http://127.0.0.1:11434/v1`、`qwen3.5:4b`）。
 - 包名是 `dsh-makeit`（显示名「做出来」/ MakeIt），仓库为 `dawnmlxh/dsh-makeit`；已发布到 npm，也可从本仓库源码链接安装。DSH 的插件 API 仍在演进，其他版本请先在独立的 DSH profile 中试用确认。
 
 ## 安装
 
-**要求**：DSH NEXT `0.3.0-rc.3`（或兼容的 `0.3.x`），Node.js 24。支持 `web`（CLI）与 `desktop`（DSH Desktop）两种 profile，两者互相独立，装进哪个 profile 只在哪个生效。
+**要求**：DSH NEXT `>=0.3.0-rc.3 <0.4.0-0`（0.3.x，仅 0.3.0-rc.3 实测），Node.js 24。支持 `web`（CLI）与 `desktop`（DSH Desktop）两种 profile，两者互相独立，装进哪个 profile 只在哪个生效。附件/语音/视觉的可选系统依赖见上文「环境与兼容性」。
 
 ### 从 npm 安装（推荐）
 
@@ -104,24 +111,45 @@ dsh plugin --profile web add dsh-makeit
 | 设置项 | 默认 | 允许值 | 作用 |
 |---|---|---|---|
 | `clarifyEnabled` | `true` | 布尔 | 创建前是否用模型澄清需求；关闭后直接进入需求确认，仍保留空需求校验与已填写回答 |
-| `clarifyMaxRounds` | `3` | 1–10 的整数 | 最多澄清轮数，最后一轮强制收敛 |
-| `clarifyMaxQuestions` | `3` | 1–10 的整数 | 每轮最多追问的问题数 |
+| `clarifyAutoRounds` | `true` | 布尔 | 自动选择澄清轮数：模型按复杂度建议轮数，安全上限 8 轮；关闭时按 `clarifyMaxRounds` |
+| `clarifyMaxRounds` | `3` | 1–15 的整数 | 手动/最大澄清轮数，到达上限或模型判断收敛时结束 |
+| `clarifyMaxQuestions` | `6` | 1–12 的整数 | 每轮最多追问的问题数 |
 | `autoJudgeEnabled` | `true` | 布尔 | 回合结束和启动补偿时是否调用模型自动判断；关闭后仍可由 Agent 调用 `makeit` 验收 |
-| `researchEnabled` | `true` | 布尔 | 建卡前是否自动联网做功课（生成检索式、搜索并整理功课单）；关闭或失败时降级继续，不阻塞创建 |
-| `researchMaxQueries` | `3` | 1–5 的整数 | 做功课最多生成并执行的检索式数量 |
-| `researchMaxSources` | `5` | 1–10 的整数 | 做功课最多保留的来源数量（按 URL 去重） |
-| `researchSearchProvider` | `""` | 空或 DSH 宿主已注册的搜索提供方 ID | 做功课使用的搜索提供方；留空跟随 DSH 宿主当前 web 设置，下拉列出宿主全部已注册搜索提供方（含其他搜索插件注册的引擎） |
 | `existingPageSize` | `10` | 1–50 的整数 | 「感知现有会话」每页条数与分页总数 |
 | `pollIntervalMs` | `3500` | 1000–60000 的整数 | 任务列表轮询间隔（毫秒） |
-| `modelTimeoutMs` | `30000` | 5000–300000 的整数 | 澄清与自动判断的辅助模型调用超时（毫秒） |
+| `modelTimeoutMs` | `30000` | 5000–300000 的整数 | 单次辅助模型调用超时（毫秒），用于澄清、判定与检索式生成 |
 | `defaultStartNewSession` | `true` | 布尔 | 新建任务表单中「立即开新会话」复选框的初始勾选状态 |
-| `dataFile` | `""` | 空字符串或绝对路径 | 空值使用默认位置；更改后新读写立即改用新文件，**不迁移**原数据文件 |
+| `dataFile` | `""` | 空字符串或绝对路径 | 空值使用默认位置；更改后新读写立即改用新文件，**不迁移**原数据文件；`work-jobs.json` 放在同目录 |
 | `modelProvider` / `modelName` | `""` / `""` | 成对留空，或已注册提供方 + 当前目录中的模型 ID | 需求澄清模型路由；留空跟随 DSH 默认模型；界面上是独立的澄清模型下拉（选项按提供方分组，含「跟随 DSH 默认模型」） |
 | `judgeModelProvider` / `judgeModelName` | `""` / `""` | 成对留空，或已注册提供方 + 当前目录中的模型 ID | 独立的完成判定模型；留空跟随 DSH 默认模型，不与澄清模型共用选择 |
+| `researchEnabled` | `true` | 布尔 | 建卡前是否自动联网做功课（生成检索式、搜索并整理功课单）；关闭或失败时降级继续，不阻塞创建 |
+| `researchMaxQueries` | `3` | 1–5 的整数 | 每轮做功课最多生成并执行的检索式数量 |
+| `researchMaxSources` | `5` | 1–10 的整数 | 做功课最多保留的来源数量（按 URL 去重） |
+| `researchSearchProvider` | `""` | 空或 DSH 宿主已注册的搜索提供方 ID | 做功课使用的搜索提供方；留空跟随 DSH 宿主当前 web 设置，下拉列出宿主全部已注册搜索提供方（含其他搜索插件注册的引擎） |
+| `researchMaxRounds` | `2` | 1–4 的整数 | 做功课多轮补充检索的轮次预算 |
+| `researchTimeoutMs` | `45000` | 10000–300000 的整数 | 单轮做功课检索总超时（毫秒） |
 | `entryLocation` | `both` | `both` / `sidebar` / `settings` | 入口显示位置：侧边栏与 DSH 设置页、仅侧边栏、仅设置页；保存后即注销/挂载对应槽位，持久化到 profile |
+| `uiLanguage` | `auto` | `auto` / `zh` / `en` | 插件界面语言；后端提示词、澄清问题与失败原因同步按所选语言输出 |
+| `floatCardEnabled` | `true` | 布尔 | 对话页右上角是否显示悬浮进度卡 |
 | `defaultAgentPreset` | `""` | 空或当前健康的 Agent 预设 ID | 新会话默认模式（预填新建卡片） |
 | `defaultPermissionPreset` | `""` | 空或 `permissionPresets.catalog()` 中的选项 | 新会话默认权限（预填新建卡片） |
 | `defaultWorkspaceId` | `auto` | `auto` / `none` / 具体工作区 ID | 新会话默认工作区；`none` 即不指定/宿主默认（未指定工作区） |
+| `maxConcurrentJobs` | `3` | 1–12 的整数 | 后台做功课队列并发上限，超出自动排队 |
+| `sttEngine` | `auto` | `auto` / `host` / `local-whisper` / `external-command` | 语音转写引擎；`auto` 优先宿主 `speechToText`，缺失时回退本地 faster-whisper |
+| `sttProviderId` | `""` | 空或宿主 `speechToText` 提供方 ID | 宿主语音服务提供方；留空自动选择 |
+| `sttLanguage` | `auto` | 语言代码或 `auto` | 转写语言；`auto` 自动检测 |
+| `sttCommand` | `""` | 命令字符串（≤1000 字符） | 外部 STT 命令，`{input}` 替换为临时音频路径，stdout 为文本或含 `text` 的 JSON |
+| `sttPythonPath` | `""` | Python 路径 | 本地 faster-whisper 使用的 Python；留空走 PATH 的 `python` |
+| `sttModelDir` | `""` | 模型目录或模型名 | faster-whisper 模型；留空使用 `small` |
+| `sttTimeoutMs` | `120000` | 5000–600000 的整数 | 语音识别超时（毫秒） |
+| `visionBaseUrl` | `http://127.0.0.1:11434/v1` | OpenAI 兼容接口地址 | 图片视觉理解接口；默认本机 Ollama |
+| `visionModel` | `qwen3.5:4b` | 模型名 | 视觉理解模型 |
+| `visionApiKey` | `ollama` | 字符串 | 视觉接口 Bearer Token；本机 Ollama 可保持默认 |
+| `attachmentPython` | `""` | Python 路径 | 附件解析（PDF/DOCX/ZIP）使用的 Python；留空走 PATH 的 `python` |
+| `attachmentMaxFileMB` | `25` | 1–500 的整数 | 单个附件文件上限（MB） |
+| `attachmentMaxTotalMB` | `100` | 5–2000 的整数 | 单批附件总量上限（MB） |
+| `attachmentContextChars` | `24000` | 2000–100000 的整数 | 附件抽取内容注入提示词的上下文预算（字符） |
+| `skillRecommendationCount` | `8` | 1–50 的整数 | 技能推荐默认展示数量 |
 
 这些字段在宿主插件中通过 `Config`（Schemastery schema）声明为 `.volatile()`，`lib/settings.js` 提供纯函数校验与合并，`lib/model-catalog.js` 读取并校验模型目录；面板通过同源 JSON API 的 `settings` / `saveSettings` 动作调用宿主配置编辑器（`configEditor`）保存。没有配置编辑器时设置面板只读并显示原因。模型选择仅接受 DSH 当前目录中的文本生成模型；个别提供方目录读取失败或超时会在表单内提示该提供方，不阻塞其它提供方展示。
 
@@ -138,12 +166,20 @@ lib/store.js          卡片持久化（串行写 + 原子替换，数据文件�
 lib/operations.js     面板与工具共有的卡片操作（创建、启动、编辑、归档、删除、完成、人工确认/覆写、取消确认、拒绝、返工），按卡片互斥
 lib/file-lock.js      跨进程 O_EXCL 锁文件（数据文件锁 + 按卡片操作锁、过期锁回收、token 释放）
 lib/session-delete.js 永久删除卡片时清理 DSH 会话日志、投影缓存、工作区记账与 subagent 子会话（写租约占用时拒绝）
-lib/http.js           同源 JSON API：create / start / revise / update / archive / delete / restoreDeleted / purge / approve / unapprove / detail / clarify / existingSessions / importSession / settings / saveSettings / modelCatalog；GET 与 `makeit list` 返回轻量列表摘要（含 `?includeDeleted=1` 的回收站摘要），`detail` 返回完整卡片（含回收站）
+lib/http.js           同源 JSON API：create / start / revise / update / archive / delete / restoreDeleted / purge / approve / unapprove / detail / clarify / existingSessions / importSession / settings / saveSettings / modelCatalog，以及 sttCapabilities / transcribeAudio / processAttachments / workJobs* / skillCatalog / rankSkills / skillDetail / launchOptions 等；GET 与 `makeit list` 返回轻量列表摘要（含 `?includeDeleted=1` 的回收站摘要），`detail` 返回完整卡片（含回收站）
 lib/web-providers.js  宿主 ctx.web 搜索提供方兼容层：列出其他搜索插件注册的引擎、按提供方 id 搜索并截断结果
 lib/llm.js            通过 DSH llm.stream 调用所选辅助模型或默认模型，并选最低支持推理等级
 lib/clarify.js        需求澄清提示词、输出解析与收敛规则（轮数/问题数可配置）
 lib/judge.js          会话事件分析、完成判断提示词/解析、显式工具动作提取
 lib/perception.js     会话感知器：回合事件、评估队列、启动补偿、现有会话导入与分页（页大小可配置）
+lib/stt.js            语音转文字适配层（宿主 speechToText / 本地 faster-whisper / 外部命令、ffmpeg 转码）
+lib/attachments.js    附件解析注册表（图片视觉、文本、PDF、DOCX 内置 ZIP/XML 兜底、ZIP 安全解压、限额与上下文预算）
+lib/jobs.js           后台做功课队列（work-jobs.json 持久化、并发上限、取消/重试/多选澄清/确认建卡）
+lib/skills-scan.js    本机技能目录扫描（SKILL.md frontmatter 与正文、兼容性标记）
+lib/skill-rank.js     技能本地 BM25 检索与模型重排推荐
+lib/token-count.js    提示词 Token 计数与模型 usage 累加（@huggingface/tokenizers 离线 tokenizer）
+lib/rework.js         一次性返工单 issues 整理与提示词引用
+lib/session-start.js  会话创建后的模型/权限设置、提示词发送与失败时携带 sessionId
 locale/               插件管理器的中英文元数据
 docs/                 功能细节与设计文档
 ```
@@ -171,9 +207,21 @@ docs/                 功能细节与设计文档
   - 新会话语义中的「未指定工作区」即 `workspaceId=none`（不加入具名工作区、走宿主默认目录）；如果该承载目录还用于 omp MCP 与 DSH 通信，请在创建/编辑卡片时明确选择目标工作区，或在设置中配置默认工作区。
   - 错误响应统一为 HTTP 400（本地插件语义），未细分 500 等服务器错误码。
 
+## 开发与测试
+
+```sh
+npm install                                 # 或 npm ci；安装 @huggingface/tokenizers 与测试用 devDependencies
+python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs 生成 DOCX / PDF 测试样本
+node --test                                 # 运行全部测试（当前 269 条）
+```
+
+- CI 使用 Node 24 + `npm ci`（依赖由 `package-lock.json` 锁定）与 Python 3.12 + `python-docx` / `pymupdf`；修改依赖后请同步提交 lockfile。
+- 测试不连接真实 DSH profile，也不需要模型 API Key；STT/附件用例依赖本机 `python`（可用 `MAKEIT_TEST_PYTHON` 覆盖）与生成的标准 WAV 样本。`ffmpeg`、`faster-whisper` 与真实视觉模型仅用于手动验证对应可选功能。
+- 裸跑前请先执行上面的 `npm install`（或 `npm ci`）与 `pip install`；否则依赖 `@huggingface/tokenizers`、`python-docx`、`pymupdf` 的用例会失败。
+
 ## 贡献
 
-欢迎通过 Issue 反馈问题或提出改进，也欢迎提交 Pull Request。提交前请确认改动可正常加载运行，不要提交 `cards.json`、真实会话内容或任何凭据。
+欢迎通过 Issue 反馈问题或提出改进，也欢迎提交 Pull Request。提交前请确认改动可正常加载运行并跑通 `node --test`，不要提交 `cards.json`、真实会话内容或任何凭据。
 
 ## 收录声明
 

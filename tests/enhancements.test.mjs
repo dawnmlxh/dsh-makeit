@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createSttService } from '../lib/stt.js';
+import { createSttService, defaultLocalWhisperConfig } from '../lib/stt.js';
 import { createAttachmentRegistry, DEFAULT_ATTACHMENT_LIMITS } from '../lib/attachments.js';
 import { WorkJobManager } from '../lib/jobs.js';
 import { clarifyRequirement, normalizeClarifyHistory, combineAnswersIntoRequirement } from '../lib/clarify.js';
@@ -62,6 +62,12 @@ test('STT adapter reports host missing, empty audio, timeout/cancel without cras
   assert.equal(caps.hostMounted, false);
   assert.equal(caps.recordingMode, 'record-then-transcribe');
   assert.ok(Array.isArray(caps.engines));
+  // 默认本地引擎走 PATH 与 faster-whisper 模型名，不能携带任何开发机绝对路径
+  assert.deepEqual(defaultLocalWhisperConfig(), [{ python: 'python', model: 'small' }]);
+  const localInfo = caps.engines.find(item => item.id === 'local-whisper');
+  assert.equal(localInfo.python, 'python');
+  assert.equal(localInfo.modelDir, 'small');
+  assert.doesNotMatch(`${localInfo.reason} ${localInfo.python} ${localInfo.modelDir}`, /ComfyUI|dsh-Mnemon|dsh-bin|[A-Za-z]:[\\/]/);
 
   const empty = await stt.transcribeAudio({ data: '' });
   assert.equal(empty.ok, false);
@@ -196,6 +202,17 @@ test('attachments handle corrupted docx/zip, empty PDF (scanned), nested zip lim
     assert.equal(byName['huge.txt'].status, 'failed');
     // 超大附件或解析失败完全不阻塞后续纯文本需求
     assert.ok(batch.contextText.includes('【附件上下文清单】'));
+
+    // Python 解释器不存在时，DOCX 仍由内置纯 Node ZIP/XML 兜底解析，不依赖本机 fflate 或绝对路径
+    const noPythonReg = createAttachmentRegistry({ python: join(dir, 'missing-python') });
+    const fallback = await noPythonReg.processBuffer({
+      buffer: await readFile(join(dir, 'good.docx')),
+      name: 'good.docx',
+      workDir: dir,
+    });
+    assert.equal(fallback.status, 'ok', `DOCX fallback failed: ${JSON.stringify(fallback)}`);
+    assert.equal(fallback.meta.parser, 'xml-fallback');
+    assert.match(fallback.text, /多选澄清/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

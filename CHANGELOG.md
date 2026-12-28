@@ -2,12 +2,29 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.6] - 2026-12-28
+
+### Added
+
+- **Token 计数可见性修复**（1.4.5 之后的修复，随 1.4.6 正式发布）：卡片展开详情即显示本次提示词 Token 摘要（如「本次提示词 Token：766（含计数元数据 800）」），不再需要逐层展开才能发现计数已生效；「最近一次发送给新会话的提示词」正文下方仍附独立可解析 JSON 行。`makeit` 工具的 `create(start=true)` / `start` / `get` 返回文本最后一行也附同一 JSON 元数据行，绝不拼入提示词正文。
+
+### Changed
+
+- **兼容范围收回至实际验证范围**：`engines.dsh` 与 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-tools` 的 `peerDependencies` 由 11 段并集收窄为 `>=0.3.0-rc.3 <0.4.0-0`，与 README/DETAIL 的「0.3.x，仅 0.3.0-rc.3 实测」对齐；1.2.0 声明的 0.1.2–0.4.0 范围（曾写「覆盖 47 个已发布版本」）没有逐版本验证，0.1/0.2 缺少 `sidebarRightTabs`、`configEditor`、`conversation.session.header.utilities` 等能力，不再对外承诺。
+- **工程与依赖保护**：新增 `package-lock.json` 锁定依赖；`@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-llm` / `@deepseek-ai/schemastery` 加入 `devDependencies` 供测试与 CI 使用；GitHub Actions 测试与发布流程从 `npm install --omit=peer --no-package-lock` 改为 `npm ci`。
+- **文档与事实对齐**：README / docs/DETAIL 配置字段数由 22 更新为 42（补齐设置表），并补充每任务技能、目标/计划模式、附件解析、语音转写、视觉理解、后台做功课队列、系统依赖与测试说明。
+- **发布史标注**：CHANGELOG 的 `[1.1.5]` 明确标注未发布到 npm（npm 上不存在该版本，请使用 1.1.6+）。
+
+### Fixed
+
+- **移除发布包中的开发机绝对路径**：`lib/stt.js` 的本地 Whisper 默认 Python/模型、ffmpeg 候选路径不再指向开发机目录，改为设置项或 PATH（`python` / `small` / `ffmpeg`）；`lib/attachments.js` 的 DOCX 纯 Node 兜底不再引用 `C:/Users/...` 本机 `fflate`，改为基于 `node:zlib` 的内置 ZIP/XML 解析，无 Python 时也能抽取 `word/document.xml`。
+- **补充 1.1.1 修复的行为测试**：通过真实 `apply()` + `/makeit/api` 验证「陈旧默认启动项未改动时保存设置返回 200」「改动为无效默认值仍被拒绝」，以及「start 预校验会话模型失败时 `startError` 返回且不创建/关联会话」。
+
 ## [1.4.5] - 2026-12-26
 
 ### Added
 
 - **提示词 Token 计数元数据**：开始任务与返工生成最终提示词后，返回并随卡片保存独立的 `promptTokenMetadata` / `lastPromptTokenMetadata`，在卡片详情正文下方展示一行可解析 JSON；元数据不进入发送给模型的提示词正文。新增 `lib/token-count.js`，按实际会话模型路由选择 DeepSeek / Qwen 离线 tokenizer；支持空输入、超长与多语言文本；分词失败时降级并在元数据中附原因。`prompt_with_metadata_token_count` 严格按一次性自指口径计算；`model_usage` 在单次生成流程内累加所有模型调用的 `prompt_tokens` / `completion_tokens` / `total_tokens`，缺失时附 `model_usage_error`。`lib/llm.js` 的辅助模型调用现在通过 `onUsage` 上报真实 usage。
-- **Token 计数可见性修复**：卡片展开详情即显示本次提示词 Token 摘要（如「本次提示词 Token：766（含计数元数据 800）」），不再需要逐层展开才能发现计数已生效；「最近一次发送给新会话的提示词」正文下方仍附独立可解析 JSON 行。`makeit` 工具的 `create(start=true)` / `start` / `get` 返回文本最后一行也附同一 JSON 元数据行，绝不拼入提示词正文。
 
 ## [1.4.0] - 2026-12-25
 
@@ -57,7 +74,7 @@
 
 ### Changed
 
-- **兼容范围下探到 `0.1.2-alpha.2`**：`engines.dsh` 与 `peerDependencies` 由 `^0.3.0-rc.3` 放开，覆盖 47 个已发布版本。下界取 0.1.2-alpha.2 而非更早，是因为 0.1.0-rc.7 ~ 0.1.1-rc.2 缺少 `sessionController`（该包在 0.1.2-alpha.2 才出现），缺它时无法新建会话。范围写成 11 段而非简写，是因为 semver 只把「同一 major.minor.patch 的预发布」纳入范围。上界 `<0.4.1-0` 只放行 0.4.0 系列。
+- **兼容范围曾声明下探到 `0.1.2-alpha.2`**：`engines.dsh` 与 `peerDependencies` 曾由 `^0.3.0-rc.3` 放宽为 11 段并集，但未逐版本验证（0.1/0.2 缺少 `sidebarRightTabs`、`configEditor`、`conversation.session.header.utilities` 等能力）；1.4.6 已收回为 `>=0.3.0-rc.3 <0.4.0-0`，仅 DSH NEXT 0.3.0-rc.3 实测。
 - 卡片新增 `skills`、`directiveMode`、`directiveText`、`directiveStatus` 字段，列表与详情投影同步带上。
 
 ### Fixed
@@ -85,6 +102,8 @@
 - **进行中卡的会话阶段显示两次**：卡片里既有一行「进行中 · 运行中」，会话行后缀又带一次「运行中」；现在阶段只在会话行出现一次。
 
 ## [1.1.5] - 2026-12-24
+
+> 未发布到 npm（npm 上不存在 `dsh-makeit@1.1.5`，安装请使用 1.1.6 或更高版本；本版本条目仅保留历史记录）。
 
 ### Changed
 
