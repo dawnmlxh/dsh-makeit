@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { apply, clarifyPolicy } from '../index.js';
-import { TaskCardStore } from '../lib/store.js';
+import { buildInitialPromptText, TaskCardStore } from '../lib/store.js';
+import { countPromptTokensDetailed } from '../lib/token-count.js';
 
 /** 启动真实 apply() 并通过捕获的 /makeit/api handler 发请求，覆盖设置保存与启动预校验的端到端行为。 */
 async function bootPlugin(t, { config = {}, services = {} } = {}) {
@@ -259,4 +260,56 @@ test('acceptance checklist blocks approve until every item is checked through re
   assert.equal(approved.json.card.completed, true);
   assert.equal(approved.json.card.acceptanceItems.length, 2);
   assert.ok(approved.json.card.acceptanceItems.every(item => item.humanChecked === true));
+});
+
+test('previewPrompt uses selected session model tokenizer and returns exact/approx previews through real apply()', async t => {
+  const { handler } = await bootPlugin(t, {});
+  const draft = {
+    title: '预览卡',
+    requirement: '做一个可拖入 Excel 的报销表网页',
+    research: { status: 'ok', dossier: { deliverable: '网页', acceptance: ['能汇总'] } },
+    skills: ['skill-a'],
+    directiveMode: 'goal',
+    directiveText: '完成页面',
+    sessionModelProvider: 'deepseek',
+    sessionModelName: 'deepseek-v4.1-flash',
+    launchTarget: 'session',
+  };
+  const buildExpected = async routeDraft => {
+    const prompt = buildInitialPromptText({
+      id: 'tc-preview-00000000-00000000',
+      title: routeDraft.title,
+      requirement: routeDraft.requirement,
+      research: routeDraft.research,
+      skills: routeDraft.skills,
+      directiveMode: routeDraft.directiveMode,
+      directiveText: routeDraft.directiveText,
+    });
+    const detailed = await countPromptTokensDetailed(prompt, {
+      provider: routeDraft.sessionModelProvider,
+      model: routeDraft.sessionModelName,
+    });
+    return { prompt, detailed };
+  };
+  const exactExpected = await buildExpected(draft);
+  const exact = await request(handler, { action: 'previewPrompt', draft });
+  assert.equal(exact.status, 200, exact.text);
+  assert.equal(exact.json.ok, true);
+  assert.equal(exact.json.prompt_token_count, exactExpected.detailed.count);
+  assert.equal(exact.json.prompt_token_approx, false);
+  assert.equal(exact.json.prompt_preview, exactExpected.prompt.slice(0, 8000));
+  assert.equal(exact.json.prompt_preview_truncated, exactExpected.prompt.length > 8000);
+
+  const approxDraft = { ...draft, sessionModelProvider: 'anthropic', sessionModelName: 'claude-3-7-sonnet' };
+  const approxExpected = await buildExpected(approxDraft);
+  const approx = await request(handler, { action: 'previewPrompt', draft: approxDraft });
+  assert.equal(approx.status, 200, approx.text);
+  assert.equal(approx.json.ok, true);
+  assert.equal(approx.json.prompt_token_approx, true);
+  assert.equal(approx.json.prompt_token_count, approxExpected.detailed.count);
+
+  const empty = await request(handler, { action: 'previewPrompt' });
+  assert.equal(empty.status, 200, empty.text);
+  assert.equal(empty.json.ok, true);
+  assert.ok(empty.json.prompt_token_count > 0);
 });

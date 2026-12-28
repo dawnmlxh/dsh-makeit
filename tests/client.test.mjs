@@ -3726,3 +3726,122 @@ test('client ghost text respects disabled setting and feedback focus prediction 
   assert.equal(calls.some(body => body.action === 'revise'), false, 'ghost accept never auto submits feedback');
   boot.unmount();
 });
+
+test('client confirm review previews prompt tokens with debounce and approx/failure states', async () => {
+  const previewCalls = [];
+  let previewResponse = {
+    ok: true,
+    prompt_token_count: 123,
+    prompt_token_approx: false,
+    prompt_preview: 'PREVIEW BODY',
+    prompt_preview_truncated: false,
+  };
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      if (body.action === 'clarify') {
+        return {
+          ok: true,
+          status: 'clear',
+          refinedRequirement: '清晰需求',
+          summary: 'ok',
+          research: { status: 'ok', at: 1, sources: [], dossier: { deliverable: '页面', acceptance: [] } },
+        };
+      }
+      if (body.action === 'previewPrompt') {
+        previewCalls.push(body);
+        return previewResponse;
+      }
+      return undefined;
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  boot.change(findAll(tree, node => node.type === 'input' && node.props.id === 'tc-title-input')[0], '预览标题');
+  boot.change(findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0], '做一个页面');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle(5);
+  tree = boot.tree();
+  const previewLine = () => findAll(boot.tree(), node => node.props?.['data-prompt-token-preview'])[0];
+  assert.ok(previewLine());
+  assert.match(textOf(previewLine()), /预计提示词 Token：—/);
+  assert.equal(previewCalls.length, 0);
+  await boot.advanceTimers(399);
+  assert.equal(previewCalls.length, 0);
+  await boot.advanceTimers(1);
+  assert.equal(previewCalls.length, 1);
+  const firstDraft = previewCalls[0].draft;
+  assert.equal(firstDraft.title, '预览标题');
+  assert.equal(firstDraft.requirement, '清晰需求');
+  assert.equal(firstDraft.research.status, 'ok');
+  assert.deepEqual(firstDraft.skills, []);
+  assert.equal(firstDraft.directiveMode, 'none');
+  assert.equal(firstDraft.directiveText, '');
+  assert.equal(firstDraft.launchTarget, 'session');
+  tree = boot.tree();
+  assert.match(textOf(previewLine()), /预计提示词 Token：123/);
+  assert.ok(String(previewLine().props.title).includes('将发送给新会话的提示词正文'));
+  const details = findAll(tree, node => node.type === 'details' && hasClass(node, 'tc-prompt') && textOf(node).includes('查看将发送的提示词'))[0];
+  assert.ok(details);
+  assert.ok(findAll(details, node => node.type === 'pre').some(node => textOf(node).includes('PREVIEW BODY')));
+
+  const refined = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-clarified-input')[0];
+  boot.change(refined, '新需求');
+  await boot.advanceTimers(399);
+  assert.equal(previewCalls.length, 1);
+  previewResponse = {
+    ok: true,
+    prompt_token_count: 45,
+    prompt_token_approx: true,
+    prompt_preview: 'APPROX BODY',
+    prompt_preview_truncated: true,
+  };
+  await boot.advanceTimers(1);
+  assert.equal(previewCalls.length, 2);
+  assert.equal(previewCalls[1].draft.requirement, '新需求');
+  tree = boot.tree();
+  assert.match(textOf(previewLine()), /预计提示词 Token：≈45（估算）/);
+  assert.ok(textOf(tree).includes('…（预览已截断，实际提示词更长）'));
+
+  previewResponse = { ok: false, error: '分词计数失败' };
+  boot.change(findAll(boot.tree(), node => node.type === 'textarea' && node.props.id === 'tc-clarified-input')[0], '失败需求');
+  await boot.advanceTimers(400);
+  assert.match(textOf(previewLine()), /预计提示词 Token：—/);
+  boot.unmount();
+});
+
+test('client card meta and detail summary annotate exact and approximate token counts', async () => {
+  const meta = { prompt_token_count: 42, prompt_token_approx: true, prompt_with_metadata_token_count: 50 };
+  const summary = summaryCard({
+    id: 'token-card',
+    title: 'Token 卡片',
+    requirement: '需求',
+    lastPromptTokenMetadata: meta,
+  });
+  const full = { ...summary, history: [] };
+  const boot = bootClient({
+    cards: [summary],
+    onDetail: () => ({ ok: true, card: full }),
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  assert.ok(textOf(tree).includes('提示词 ≈42 tokens'));
+  const show = findAll(tree, node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(show);
+  boot.click(show);
+  await boot.settle(5);
+  tree = boot.tree();
+  assert.ok(textOf(tree).includes('本次提示词 Token：≈42（估算）（含计数元数据 50）'));
+  boot.unmount();
+
+  const exactSummary = summaryCard({
+    id: 'token-exact',
+    title: 'Exact Token 卡片',
+    requirement: '需求',
+    lastPromptTokenMetadata: { prompt_token_count: 43, prompt_with_metadata_token_count: 51 },
+  });
+  const exactBoot = bootClient({ cards: [exactSummary], onDetail: () => ({ ok: true, card: { ...exactSummary, history: [] } }) });
+  await exactBoot.settle();
+  assert.ok(textOf(exactBoot.tree()).includes('提示词 43 tokens'));
+  exactBoot.unmount();
+});

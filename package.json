@@ -1,6 +1,6 @@
 {
   "name": "dsh-makeit",
-  "version": "1.4.9",
+  "version": "1.4.10",
   "type": "module",
   "description": "MakeIt (做出来): turn ideas into visible, finished deliverables with requirement clarification, web research, cross-session execution, human sign-off, and one-shot rework.",
   "license": "SEE LICENSE IN LICENSE",
@@ -69,6 +69,7 @@
     }
   },
   "dependencies": {
-    "@huggingface/tokenizers": "^0.3.0"
+    "@huggingface/tokenizers": "^0.3.0",
+    "gpt-tokenizer": "^4.1.2"
   }
 }

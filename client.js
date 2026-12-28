@@ -727,6 +727,14 @@ window.__ModuleLoader__.load({
         errFeedbackRequired: '请先填写哪里不满意。',
         lastPrompt: '最近一次发送给新会话的提示词',
         promptTokensSummary: '本次提示词 Token：{count}（含计数元数据 {total}）',
+        promptTokensSummaryApprox: '本次提示词 Token：≈{count}（估算）（含计数元数据 {total}）',
+        promptTokensShort: '提示词 {count} tokens',
+        promptTokensShortApprox: '提示词 ≈{count} tokens',
+        promptTokenPreview: '预计提示词 Token：{count}',
+        promptTokenPreviewApprox: '预计提示词 Token：≈{count}（估算）',
+        promptTokenPreviewHint: '将发送给新会话的提示词正文（按所选/默认会话模型的分词器统计；估算模型带 ≈）；不含系统消息与工具定义',
+        promptPreviewToggle: '查看将发送的提示词',
+        promptPreviewTruncated: '…（预览已截断，实际提示词更长）',
         emptyTitle: '还没有想做的事',
         emptyBody: '把想做的事写下来：AI 会先查资料、问清边界，再开始做；做出来你看成品决定行不行。可以从下面的例子开始。',
         emptyStep1: '1. 说清你想做出来的东西，最好能一句话讲明白。',
@@ -1306,6 +1314,14 @@ window.__ModuleLoader__.load({
         errFeedbackRequired: 'Describe what you are unsatisfied with first.',
         lastPrompt: 'Prompt sent to the latest new session',
         promptTokensSummary: 'Prompt tokens: {count} (with count metadata: {total})',
+        promptTokensSummaryApprox: 'Prompt tokens: ≈{count} (approx.) (with count metadata: {total})',
+        promptTokensShort: 'Prompt {count} tokens',
+        promptTokensShortApprox: 'Prompt ≈{count} tokens',
+        promptTokenPreview: 'Estimated prompt tokens: {count}',
+        promptTokenPreviewApprox: 'Estimated prompt tokens: ≈{count} (approx.)',
+        promptTokenPreviewHint: 'Prompt body to be sent to the new session (counted with the selected/default session model tokenizer; approximate models use ≈); excludes system messages and tool definitions',
+        promptPreviewToggle: 'View the prompt to be sent',
+        promptPreviewTruncated: '… (preview truncated; the actual prompt is longer)',
         emptyTitle: 'Nothing on your list yet',
         emptyBody: 'Write down what you want built: the AI researches it first, asks about the boundaries, then builds it; you look at the result and decide whether it is good enough. Start from an example below.',
         emptyStep1: '1. Say what you want to end up with, ideally in one sentence.',
@@ -2740,6 +2756,7 @@ window.__ModuleLoader__.load({
           const [feedbackText, setFeedbackText] = useState('');
           const [feedbackError, setFeedbackError] = useState('');
           const [clarify, setClarify] = useState(null);
+          const [promptPreview, setPromptPreview] = useState(null);
           const [clarifyAnswer, setClarifyAnswer] = useState('');
           const [clarifyAnswers, setClarifyAnswers] = useState({});
           const [clarifyOtherAnswers, setClarifyOtherAnswers] = useState({});
@@ -2798,6 +2815,7 @@ window.__ModuleLoader__.load({
           const rootRef = useRef(null);
           const clarifyRef = useRef(null);
           const lastClarifyScrollRef = useRef('');
+          const promptPreviewSeqRef = useRef(0);
           const detailCacheRef = useRef({});
           const detailSeqRef = useRef(new Map());
           const detailRequestsRef = useRef(new Map());
@@ -3724,6 +3742,58 @@ window.__ModuleLoader__.load({
               }
             };
           }, [feedbackCardId]);
+
+          useEffect(() => {
+            const seq = ++promptPreviewSeqRef.current;
+            if (!clarify || clarify.stage !== 'review') {
+              setPromptPreview(null);
+              return undefined;
+            }
+            const previewResearch = clarify.research && typeof clarify.research === 'object'
+              ? clarify.research
+              : (research && typeof research === 'object' ? research : null);
+            const draft = {
+              title: form.title,
+              requirement: clarify.refinedRequirement || form.requirement,
+              ...(previewResearch ? { research: previewResearch } : {}),
+              skills: Array.isArray(skillDraft) ? skillDraft : [],
+              directiveMode: directiveDraft,
+              directiveText: directiveTextDraft,
+              sessionModelProvider: launchForm.sessionModelProvider,
+              sessionModelName: launchForm.sessionModelName,
+              launchTarget: launchForm.launchTarget,
+            };
+            const timer = setTimeout(async () => {
+              try {
+                const data = await apiRequest('POST', { action: 'previewPrompt', draft });
+                if (!aliveRef.current || promptPreviewSeqRef.current !== seq) return;
+                if (data && data.ok !== false && typeof data.prompt_token_count === 'number' && Number.isFinite(data.prompt_token_count)) {
+                  setPromptPreview({
+                    count: data.prompt_token_count,
+                    approx: data.prompt_token_approx === true,
+                    preview: typeof data.prompt_preview === 'string' ? data.prompt_preview : '',
+                    truncated: data.prompt_preview_truncated === true,
+                  });
+                } else {
+                  setPromptPreview(null);
+                }
+              } catch {
+                if (aliveRef.current && promptPreviewSeqRef.current === seq) setPromptPreview(null);
+              }
+            }, 400);
+            return () => clearTimeout(timer);
+          }, [
+            clarify?.stage,
+            clarify?.refinedRequirement,
+            form.title,
+            skillDraft,
+            directiveDraft,
+            directiveTextDraft,
+            launchForm.sessionModelProvider,
+            launchForm.sessionModelName,
+            launchForm.launchTarget,
+            lang,
+          ]);
 
           const cardRevisionOf = card => (card && Number.isInteger(card.revision) && card.revision >= 1 ? card.revision : 1);
 
@@ -5849,6 +5919,14 @@ window.__ModuleLoader__.load({
               focusLater(moreButtonRefs.current[card.id]);
             };
 
+            const promptTokenMeta = card.lastPromptTokenMetadata && typeof card.lastPromptTokenMetadata === 'object'
+              ? card.lastPromptTokenMetadata
+              : null;
+            const promptTokenCount = promptTokenMeta && typeof promptTokenMeta.prompt_token_count === 'number'
+              && Number.isFinite(promptTokenMeta.prompt_token_count)
+              ? promptTokenMeta.prompt_token_count
+              : null;
+            const promptTokenApprox = promptTokenMeta?.prompt_token_approx === true;
             const header = h('div', { className: 'tc-card-head' },
               h('input', {
                 type: 'checkbox',
@@ -5880,6 +5958,10 @@ window.__ModuleLoader__.load({
                 h('h2', { className: 'tc-card-title' }, titleShown),
                 h('div', { className: 'tc-card-meta' },
                   created ? h('span', null, `${text.createdAtLabel} ${created}`) : null,
+                  promptTokenCount !== null
+                    ? h('span', { className: 'tc-meta-prompt-tokens' },
+                        fillTemplate(promptTokenApprox ? text.promptTokensShortApprox : text.promptTokensShort, { count: promptTokenCount }))
+                    : null,
                   overridden ? h('span', { className: 'tc-meta-override' }, text.overriddenBadge) : null,
                   priority !== 'normal' ? h('span', { className: `tc-meta-priority-${priority}` }, priorityText) : null,
                   dueDate.length > 0
@@ -6343,7 +6425,9 @@ window.__ModuleLoader__.load({
                   heavyReady && view.lastPromptTokenMetadata && typeof view.lastPromptTokenMetadata === 'object'
                     && typeof view.lastPromptTokenMetadata.prompt_token_count === 'number'
                     ? h('div', { className: 'tc-muted', 'data-prompt-token-summary': 'true' },
-                        fillTemplate(text.promptTokensSummary, {
+                        fillTemplate(view.lastPromptTokenMetadata.prompt_token_approx === true
+                          ? text.promptTokensSummaryApprox
+                          : text.promptTokensSummary, {
                           count: view.lastPromptTokenMetadata.prompt_token_count,
                           total: typeof view.lastPromptTokenMetadata.prompt_with_metadata_token_count === 'number'
                             ? view.lastPromptTokenMetadata.prompt_with_metadata_token_count : '—',
@@ -6878,7 +6962,20 @@ window.__ModuleLoader__.load({
                       setClarify(previous => (previous && previous.stage === 'review' ? { ...previous, refinedRequirement: value } : previous));
                       if (clarifyError) setClarifyError('');
                     },
-                  })),
+                  }),
+                  h('div', {
+                    className: 'tc-muted tc-prompt-preview-meta',
+                    'data-prompt-token-preview': 'true',
+                    title: text.promptTokenPreviewHint,
+                  }, promptPreview && typeof promptPreview.count === 'number'
+                    ? fillTemplate(promptPreview.approx ? text.promptTokenPreviewApprox : text.promptTokenPreview, { count: promptPreview.count })
+                    : fillTemplate(text.promptTokenPreview, { count: '—' })),
+                  promptPreview && typeof promptPreview.preview === 'string'
+                    ? h('details', { className: 'tc-prompt' },
+                        h('summary', null, text.promptPreviewToggle),
+                        h('pre', null, promptPreview.preview),
+                        promptPreview.truncated ? h('div', { className: 'tc-muted' }, text.promptPreviewTruncated) : null)
+                    : null),
                 clarifyError ? h('div', { className: 'tc-inline-error', role: 'alert' }, clarifyError) : null,
                 h('div', { className: 'tc-clarify-actions' },
                   h('button', {

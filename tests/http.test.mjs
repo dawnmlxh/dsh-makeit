@@ -1011,3 +1011,64 @@ test('predictInput returns predictor suggestion, falls back to requirement and n
   assert.equal(failed.status, 200, failed.text);
   assert.deepEqual(failed.json, { ok: true, suggestion: '' });
 });
+
+test('previewPrompt forwards draft and keeps failures as HTTP 200 ok:false', async t => {
+  const { ops } = await setup(t);
+  const drafts = [];
+  const handler = createTaskCardsHandler(ops, {
+    promptPreviewTokens: async draft => {
+      drafts.push(draft);
+      if (draft.requirement === 'throw') throw new Error('preview failed');
+      if (draft.requirement === 'false') return { ok: false, error: '分词计数失败' };
+      return {
+        ok: true,
+        prompt_token_count: 123,
+        prompt_token_approx: true,
+        prompt_preview: 'PREVIEW BODY',
+        prompt_preview_truncated: true,
+      };
+    },
+  });
+  const ok = await request(handler, {
+    method: 'POST',
+    body: { action: 'previewPrompt', draft: { title: 'T', requirement: '做一个页面' } },
+  });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.ok, true);
+  assert.equal(ok.json.prompt_token_count, 123);
+  assert.equal(ok.json.prompt_token_approx, true);
+  assert.equal(ok.json.prompt_preview, 'PREVIEW BODY');
+  assert.equal(ok.json.prompt_preview_truncated, true);
+  assert.deepEqual(drafts[0], { title: 'T', requirement: '做一个页面' });
+
+  const missingDraft = await request(handler, {
+    method: 'POST',
+    body: { action: 'previewPrompt' },
+  });
+  assert.equal(missingDraft.status, 200, missingDraft.text);
+  assert.deepEqual(drafts.at(-1), {});
+
+  const failed = await request(handler, {
+    method: 'POST',
+    body: { action: 'previewPrompt', draft: { requirement: 'throw' } },
+  });
+  assert.equal(failed.status, 200, failed.text);
+  assert.equal(failed.json.ok, false);
+  assert.match(failed.json.error, /preview failed/);
+
+  const returnedFalse = await request(handler, {
+    method: 'POST',
+    body: { action: 'previewPrompt', draft: { requirement: 'false' } },
+  });
+  assert.equal(returnedFalse.status, 200, returnedFalse.text);
+  assert.deepEqual(returnedFalse.json, { ok: false, error: '分词计数失败' });
+
+  const noHandler = createTaskCardsHandler(ops);
+  const missing = await request(noHandler, {
+    method: 'POST',
+    body: { action: 'previewPrompt', draft: { requirement: 'x' } },
+  });
+  assert.equal(missing.status, 200, missing.text);
+  assert.equal(missing.json.ok, false);
+  assert.equal(typeof missing.json.error, 'string');
+});

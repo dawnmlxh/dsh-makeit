@@ -2,6 +2,18 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.10] - 2026-12-28
+
+### Added
+
+- **多模型分词器**：OpenAI 族使用新运行时依赖 `gpt-tokenizer`（MIT，纯 JS）按模型精确计数（`o200k_base` / `cl100k_base`）；DeepSeek-V4.1 使用内置 `tokenizers/deepseek-v4.1/tokenizer.json`（V3 与 Qwen2.5 保留）；Llama、Mistral、GLM、Kimi/Moonshot 等有公开 HF `tokenizer.json` 的族按需下载并缓存到 `$DSH_HOME/makeit/tokenizers/<family>`（下载/加载失败降级估算）；Claude、Gemini 与未知模型改为估算（`o200k_base` 基础计数 × factor）并写 `prompt_token_approx: true`，界面显示 `≈N（估算）`。
+- **确认边界页 Token 预估与提示词预览**：新增 `buildInitialPromptText` 共享正文构造、`index.js` 的 `promptPreviewTokens` 与 HTTP `previewPrompt` 动作（按所选/默认会话模型分词器统计，返回 count/approx/preview/truncated）；客户端确认页 400ms 防抖显示「预计提示词 Token」（估算带 ≈、失败或无数字显示 —），可展开「查看将发送的提示词」。
+- **卡片列表 token 数**：卡片头部 meta 行在存在上次提示词元数据时显示「提示词 N tokens」（估算为「提示词 ≈N tokens」）。
+
+### Changed
+
+- Token 计数不再因未知模型报错，改为估算并标注 `prompt_token_approx`；`makeit` 工具文本尾行与卡片详情摘要同步显示「≈N（估算）…」；分类/自计数元数据与 JSON 行保留。
+
 ## [1.4.9] - 2026-12-28
 
 ### Added

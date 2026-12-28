@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
 
-**当前版本**：1.4.9（详见 [CHANGELOG](CHANGELOG.md)）
+**当前版本**：1.4.10（详见 [CHANGELOG](CHANGELOG.md)）
 
 **做出来（dsh-makeit）** 把「探索一个东西」的过程变成一条能收尾的工作流：
 
@@ -45,7 +45,7 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 - **返工**：填写不满意反馈后立即取消勾选并标记返工中，由原始需求、本次反馈、历史反馈和上一轮完成说明生成新提示词，新建会话并发送，再把页面切到新会话。返工窗口内旧会话的迟到自动判定会被丢弃；新会话关联后，旧会话的自动判定与显式 `complete` 都会被最新会话校验拒绝。启动中途失败时已创建但未关联的会话会停止并归档；宿主无清理能力时改为关联回卡片，清理与补挂都失败则在 `startError` 中给出会话 ID。会话关联失败会先重试一次，仍失败再按上述规则兜底。
 - **一次性返工单**：返工前读取上一轮会话、反馈、原始需求、功课单与卡片已有验收点（`reopen` 前快照，含 `[未满足]` / `[人工未勾选]` / `[已确认]` 标记），由判定模型输出 `issues`（blocker/major/minor 排序去重）、范围与验收点，存入 `reworkBrief` 并在 UI 折叠展示；提示词要求返工单不得丢掉已有验收点，并一次修完清单全部问题；读会话/模型失败自动退回仅用反馈的旧提示词。
 - **成品优先交付规则**：初始与返工提示词共用 `DELIVERY_RULES`，要求第一交付物是用户看得见的成品、交付前自己跑一遍用户路径、交付说明只写在哪看/看到什么/怎么验，没做到如实写明。
-- **提示词 Token 计数元数据**：每次开始任务或返工生成最终提示词后，卡片展开详情即显示 Token 摘要，「最近一次发送给新会话的提示词」会在正文下方单独展示一行可解析的 JSON 元数据，不拼入正文、不影响发送；`makeit` 工具的 `create(start=true)` / `start` / `get` 返回文本最后一行也附同一 JSON 行。`prompt_token_count` 是最终正文的 token 数；`prompt_with_metadata_token_count` 按“正文 + 不含该字段的元数据行”一次性计算后写入，不迭代重算；`model_usage` 累加本次生成流程内所有模型调用的 `prompt_tokens` / `completion_tokens` / `total_tokens`。分词器按最终会话模型路由选择（内置 DeepSeek 与 Qwen 离线 tokenizer）；本次流程没有模型调用或模型未返回 usage 时，`model_usage` 缺失并附 `model_usage_error`；其他模型没有可用本地 tokenizer 时对应 token 字段缺失并附原因，不影响提示词生成与模型调用。
+- **提示词 Token 计数与预览**：按实际会话模型选择分词器分三档：OpenAI 族用 `gpt-tokenizer` 精确计数（`gpt-4o`/`gpt-5`/`o3` 等 `o200k_base`，`gpt-4`/`gpt-3.5-turbo`/`davinci`/`text-embedding-3-small` 等 `cl100k_base`）；DeepSeek-V4.1（内置 `tokenizers/deepseek-v4.1/tokenizer.json`）、DeepSeek V3 与 Qwen2.5 用内置 tokenizer；Llama、Mistral、GLM、Kimi/Moonshot 等有公开 HF `tokenizer.json` 的族按需下载并缓存到 `$DSH_HOME/makeit/tokenizers/<family>`（失败降级估算）；Claude（`o200k_base × 1.15`）、Gemini（`× 1.0`）与未知模型（`× 1.0`）用估算并写 `prompt_token_approx: true`，界面显示 `≈N（估算）`，不再因模型不认识而报错；`gpt-tokenizer` 不可用时回退 CJK 0.6 字/其他 0.3 字向上取整。确认边界页实时显示「预计提示词 Token」（400ms 防抖，估算带 ≈，无数字显示 —）并可展开「查看将发送的提示词」；卡片列表直接显示「提示词 N tokens」（估算为「提示词 ≈N tokens」）。每次开始任务或返工生成最终提示词后，卡片展开详情仍显示 Token 摘要与独立可解析 JSON 行，`makeit` 工具的 `create(start=true)` / `start` / `get` 文本尾行保留 JSON（估算时附「提示词 Token：≈N（估算）」）。`prompt_token_count` 是最终正文 token 数；`prompt_with_metadata_token_count` 按“正文 + 不含该字段的元数据行”一次性计算；`model_usage` 累加本次流程模型调用的 `prompt_tokens` / `completion_tokens` / `total_tokens`；没有模型调用或未返回 usage 时 `model_usage` 缺失并附 `model_usage_error`。
 - **启动配置**：新建任务与编辑卡片时可自选执行方式（新会话 / 在当前或所选父会话下派发子智能体）、工作区（跟随当前会话 / 未指定 / 具体工作区）、模式（DSH Agent 预设）、会话权限（权限预设）与新会话使用的模型（跟随 DSH 默认模型或目录中的具体提供方/模型）；卡片持久化这些字段，开始/返工沿用，旧卡片缺省兼容。启动新会话前会在宿主模型目录中预校验所选模型与选择能力，校验失败直接返回 `startError`，不创建或挂上空会话；模型在会话创建后通过宿主 `sessionController.selectModel` 应用；子智能体沿用父会话模型。设置新增「新会话默认值」三项，只预填新卡片。子智能体权限由宿主继承父会话：仅父会话为完全访问（`danger-full-access`，或 `auto`）时子智能体继承完全权限，审批策略固定为 `never`，插件不单独提权。
 - **设置**：面板内编辑界面与入口、需求澄清与技能推荐、辅助模型与视觉理解、新会话默认值、自动感知/联网做功课/后台并发队列/语音与附件、任务与数据参数（44 个配置字段）；保存、校验报错、取消回滚、恢复默认值均在面板内完成，保存后立即生效且刷新页面后保留。设置读取不等待模型目录：打开设置直接使用已加载缓存，模型目录通过独立 `modelCatalog` 动作加载，未就绪时只禁用模型下拉，其他设置可以先保存。
 - **单任务单活跃会话**：开始/返工新会话前先停止该卡片上一轮仍在运行的会话并等待空闲（最多 5 秒）；停止失败或超时会取消启动并保留提示词与未勾选状态。本进程能取消自己的会话；若旧会话不在本进程，会读取共享会话日志，发现仍有未结束回合（会话仍在另一个 DSH 进程中运行）时拒绝启动/返工，不会接管或并行启动（本插件仍不能远程取消另一个实例的会话，需等它结束或到那个窗口停止）。同一卡片的 start/revise/complete/approve/reject/update/archive/delete 等操作除了进程内互斥，还通过按卡片 ID 的跨进程锁互斥，并在锁内重新读取数据文件校验；跨实例 start/revise 在等待锁前记录卡片 revision，拿到锁后若版本已变则拒绝过期请求。两个 store 实例或两个真实 OS 子进程同时 start/revise 同一卡片只会启动一个会话。
@@ -59,7 +59,7 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 
 - 在 **DSH NEXT 0.3.0-rc.3**（Windows、Node.js v24.20.0）上开发。
 - **兼容范围**：`package.json` 的 `engines.dsh` 与 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-llm` 的 `peerDependencies` 声明为 `>=0.3.0-rc.3 <0.4.0-0`；0.3.0-rc.3 / 0.3.0-rc.4 / 0.3.0-rc.5 已由 `dsh-compat` 兼容矩阵实测通过，0.4.0-rc.1 作为 npm latest 探测通过（尚未纳入声明范围）。其他未列出的版本请先在独立 DSH profile 中试用确认（0.1/0.2 缺少 `sidebarRightTabs`、`configEditor`、`conversation.session.header.utilities` 等能力，不在支持范围内）。
-- npm 运行时依赖只有 `@huggingface/tokenizers`（离线提示词 Token 计数，随插件安装，无需构建步骤）；宿主提供的 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` 由 `peerDependencies` 声明并由 DSH 运行时模块路由解析（linked 插件缺这层声明会报 `ERR_MODULE_NOT_FOUND`）；同时使用宿主服务（`tools`、`webServer`、`configEditor`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`agentDefaultModel`、`llm`，以及附件/视觉/语音相关的可选服务）。
+- npm 运行时依赖为 `@huggingface/tokenizers`（DeepSeek/Qwen/按需 HF 分词器）与 `gpt-tokenizer`（MIT，纯 JS OpenAI 精确计数，随插件安装，无需构建步骤）；宿主提供的 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` 由 `peerDependencies` 声明并由 DSH 运行时模块路由解析（linked 插件缺这层声明会报 `ERR_MODULE_NOT_FOUND`）；同时使用宿主服务（`tools`、`webServer`、`configEditor`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`agentDefaultModel`、`llm`，以及附件/视觉/语音相关的可选服务）。
 - 可选系统依赖（按功能启用，缺省时对应功能给出明确报错，不影响文本任务、澄清、联网功课与宿主图片链路）：Python 3 + `pip install python-docx pymupdf`（PDF/DOCX/ZIP 附件解析；ZIP 只用标准库，DOCX 另有纯 Node 兜底）；`ffmpeg`（非标准 WAV 音频转码，可用 `MAKEIT_FFMPEG` 指定路径）与 Python `faster-whisper`（本地语音转写）；OpenAI 兼容视觉接口或本机 Ollama（视觉理解，默认 `http://127.0.0.1:11434/v1`、`qwen3.5:4b`）。
 - 包名是 `dsh-makeit`（显示名「做出来」/ MakeIt），仓库为 `dawnmlxh/dsh-makeit`；已发布到 npm，也可从本仓库源码链接安装。DSH 的插件 API 仍在演进，其他版本请先在独立的 DSH profile 中试用确认。
 
@@ -169,7 +169,7 @@ lib/store.js          卡片持久化（串行写 + 原子替换，数据文件�
 lib/operations.js     面板与工具共有的卡片操作（创建、启动、编辑、归档、删除、完成、人工确认/覆写、取消确认、拒绝、返工），按卡片互斥
 lib/file-lock.js      跨进程 O_EXCL 锁文件（数据文件锁 + 按卡片操作锁、过期锁回收、token 释放）
 lib/session-delete.js 永久删除卡片时清理 DSH 会话日志、投影缓存、工作区记账与 subagent 子会话（写租约占用时拒绝）
-lib/http.js           同源 JSON API：create / start / revise / update / archive / delete / restoreDeleted / purge / approve / unapprove / detail / clarify / existingSessions / importSession / settings / saveSettings / modelCatalog / predictInput，以及 sttCapabilities / transcribeAudio / processAttachments / workJobs* / skillCatalog / rankSkills / skillDetail / launchOptions 等；GET 与 `makeit list` 返回轻量列表摘要（含 `?includeDeleted=1` 的回收站摘要），`detail` 返回完整卡片（含回收站）
+lib/http.js           同源 JSON API：create / start / revise / update / archive / delete / restoreDeleted / purge / approve / unapprove / detail / clarify / existingSessions / importSession / settings / saveSettings / modelCatalog / predictInput / previewPrompt，以及 sttCapabilities / transcribeAudio / processAttachments / workJobs* / skillCatalog / rankSkills / skillDetail / launchOptions 等；GET 与 `makeit list` 返回轻量列表摘要（含 `?includeDeleted=1` 的回收站摘要），`detail` 返回完整卡片（含回收站）
 lib/web-providers.js  宿主 ctx.web 搜索提供方兼容层：列出其他搜索插件注册的引擎、按提供方 id 搜索并截断结果
 lib/llm.js            通过 DSH llm.stream 调用所选辅助模型或默认模型，并选最低支持推理等级
 lib/clarify.js        需求澄清提示词、输出解析与收敛规则（轮数/问题数可配置）
@@ -182,7 +182,7 @@ lib/attachments.js    附件解析注册表（图片视觉、文本、PDF、DOCX
 lib/jobs.js           后台做功课队列（work-jobs.json 持久化、并发上限、取消/重试/多选澄清/确认建卡）
 lib/skills-scan.js    本机技能目录扫描（SKILL.md frontmatter 与正文、兼容性标记）
 lib/skill-rank.js     技能本地 BM25 检索与模型重排推荐
-lib/token-count.js    提示词 Token 计数与模型 usage 累加（@huggingface/tokenizers 离线 tokenizer）
+lib/token-count.js    提示词 Token 计数与模型 usage 累加（gpt-tokenizer OpenAI 精确、内置 DeepSeek/Qwen、HF 按需下载、估算降级与 prompt_token_approx）
 lib/rework.js         一次性返工单 issues 整理与提示词引用
 lib/session-start.js  会话创建后的模型/权限设置、提示词发送与失败时携带 sessionId
 locale/               插件管理器的中英文元数据
@@ -217,7 +217,7 @@ docs/                 功能细节与设计文档
 ```sh
 npm install                                 # 或 npm ci；安装 @huggingface/tokenizers 与测试用 devDependencies
 python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs 生成 DOCX / PDF 测试样本
-node --test                                 # 运行全部测试（当前 324 条）
+node --test                                 # 运行全部测试（当前 331 条）
 ```
 
 - CI 使用 Node 24 + `npm ci`（依赖由 `package-lock.json` 锁定）与 Python 3.12 + `python-docx` / `pymupdf`；修改依赖后请同步提交 lockfile。
@@ -230,7 +230,7 @@ node --test                                 # 运行全部测试（当前 324 �
 
 ## 致谢
 
-输入框智能补全（ghost text）的交互契约参考 [r13v/use-prediction](https://github.com/r13v/use-prediction)（MIT），客户端为内联实现，未新增运行时依赖。
+输入框智能补全（ghost text）的交互契约参考 [r13v/use-prediction](https://github.com/r13v/use-prediction)（MIT），客户端为内联实现，未新增运行时依赖。OpenAI 族精确 Token 计数使用 [gpt-tokenizer](https://github.com/niieani/gpt-tokenizer)（MIT）。
 
 ## 收录声明
 

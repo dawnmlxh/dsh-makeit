@@ -7,7 +7,8 @@
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import z from '@deepseek-ai/schemastery';
-import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText } from './lib/store.js';
+import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText, buildInitialPromptText } from './lib/store.js';
+import { countPromptTokensDetailed } from './lib/token-count.js';
 import { predictInput } from './lib/predict.js';
 import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
 import { createTaskCardsHandler } from './lib/http.js';
@@ -729,7 +730,10 @@ function summarizeCard(card) {
 function withPromptTokenMetadataLine(message, metadata) {
   if (!metadata || typeof metadata !== 'object') return message;
   try {
-    return `${message}\n${JSON.stringify(metadata)}`;
+    const approx = metadata.prompt_token_approx === true && typeof metadata.prompt_token_count === 'number'
+      ? `\n提示词 Token：≈${metadata.prompt_token_count}（估算）`
+      : '';
+    return `${message}${approx}\n${JSON.stringify(metadata)}`;
   } catch {
     return message;
   }
@@ -983,6 +987,48 @@ export function apply(ctx, config = {}) {
       });
     } catch {
       return '';
+    }
+  };
+  const promptPreviewTokens = async draft => {
+    try {
+      const input = draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : {};
+      const asText = value => (typeof value === 'string' ? value : '');
+      const title = asText(input.title).slice(0, MAX_TITLE_CHARS);
+      const requirement = asText(input.requirement).slice(0, MAX_REQUIREMENT_CHARS);
+      const research = input.research && typeof input.research === 'object' && !Array.isArray(input.research)
+        ? input.research
+        : null;
+      const skills = (Array.isArray(input.skills) ? input.skills : [])
+        .filter(item => typeof item === 'string' && item.trim())
+        .slice(0, 20)
+        .map(item => item.trim().slice(0, 120));
+      const directiveMode = ['none', 'goal', 'plan'].includes(input.directiveMode) ? input.directiveMode : 'none';
+      const directiveText = asText(input.directiveText).slice(0, 2000);
+      const sessionModelProvider = asText(input.sessionModelProvider).trim();
+      const sessionModelName = asText(input.sessionModelName).trim();
+      const launchTarget = input.launchTarget === 'subagent' ? 'subagent' : 'session';
+      const prompt = buildInitialPromptText({
+        id: 'tc-preview-00000000-00000000',
+        title,
+        requirement,
+        research,
+        skills,
+        directiveMode,
+        directiveText,
+      });
+      const route = launchTarget !== 'subagent' && sessionModelProvider && sessionModelName
+        ? { provider: sessionModelProvider, model: sessionModelName }
+        : resolveDefaultRoute(ctx);
+      const detailed = await countPromptTokensDetailed(prompt, route || {});
+      return {
+        ok: true,
+        prompt_token_count: detailed.count,
+        prompt_token_approx: detailed.approx === true,
+        prompt_preview: prompt.slice(0, 8000),
+        prompt_preview_truncated: prompt.length > 8000,
+      };
+    } catch {
+      return { ok: false, error: '分词计数失败' };
     }
   };
   const researchCache = new Map();
@@ -1499,6 +1545,7 @@ export function apply(ctx, config = {}) {
     researchResolver: input => resolveResearch(input, { cacheOnly: true }),
     acceptanceDeriver,
     predictor,
+    promptPreviewTokens,
     skillCatalog: async () => ({ skills: await scanSkills() }),
     skillRanker,
     skillDetail,

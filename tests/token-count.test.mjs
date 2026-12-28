@@ -6,18 +6,28 @@ import { join } from 'node:path';
 import {
   buildPromptTokenMetadata,
   countPromptTokens,
+  countPromptTokensDetailed,
   createUsageTracker,
   joinPromptWithMetadataLine,
   normalizeModelUsage,
   normalizePromptTokenMetadata,
+  resolveTokenBackend,
   resolveTokenizerFamily,
 } from '../lib/token-count.js';
+import { countTokens as countO200k } from 'gpt-tokenizer/encoding/o200k_base';
+import { countTokens as countCl100k } from 'gpt-tokenizer/encoding/cl100k_base';
 import { TaskCardOperations, listCard, publicCard } from '../lib/operations.js';
-import { TaskCardStore, buildInitialPrompt, buildRevisionPrompt } from '../lib/store.js';
+import { TaskCardStore, buildInitialPrompt, buildInitialPromptText, buildRevisionPrompt } from '../lib/store.js';
 import { createTaskCardsTool } from '../index.js';
 
 const DS_ROUTE = { provider: 'workbuddy-global', model: 'deepseek-v4.1-flash-sg' };
+const V3_ROUTE = { provider: 'deepseek', model: 'deepseek-chat' };
 const QWEN_ROUTE = { provider: 'dashscope', model: 'qwen2.5-7b-instruct' };
+const GPT4O_ROUTE = { provider: 'openai', model: 'gpt-4o' };
+const GPT4_ROUTE = { provider: 'openai', model: 'gpt-4' };
+const CLAUDE_ROUTE = { provider: 'anthropic', model: 'claude-3-7-sonnet' };
+const GEMINI_ROUTE = { provider: 'google', model: 'gemini-2.5-pro' };
+const UNKNOWN_ROUTE = { provider: 'totally', model: 'totally-unknown-model' };
 
 async function makeOps(t, { resolvePromptRoute = () => DS_ROUTE, startSession, generateReworkBrief } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'makeit-token-'));
@@ -47,14 +57,40 @@ async function assertSelfCountOnce(metadata, prompt, route) {
   assert.equal(overall, expected);
 }
 
+test('resolveTokenBackend maps OpenAI, DeepSeek, Qwen, Claude, Gemini, HF families and unknown models', () => {
+  assert.deepEqual(resolveTokenBackend(GPT4O_ROUTE), { family: 'openai', mode: 'exact', approx: false, encoding: 'o200k_base' });
+  assert.deepEqual(resolveTokenBackend({ provider: 'openai', model: 'gpt-5' }), { family: 'openai', mode: 'exact', approx: false, encoding: 'o200k_base' });
+  assert.deepEqual(resolveTokenBackend({ provider: 'openai', model: 'o3' }), { family: 'openai', mode: 'exact', approx: false, encoding: 'o200k_base' });
+  assert.deepEqual(resolveTokenBackend(GPT4_ROUTE), { family: 'openai', mode: 'exact', approx: false, encoding: 'cl100k_base' });
+  assert.deepEqual(resolveTokenBackend({ provider: 'openai', model: 'gpt-3.5-turbo' }), { family: 'openai', mode: 'exact', approx: false, encoding: 'cl100k_base' });
+  assert.deepEqual(resolveTokenBackend(DS_ROUTE), { family: 'deepseek-v41', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend({ provider: 'deepseek', model: 'deepseek-v3' }), { family: 'deepseek', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend({ provider: 'deepseek', model: 'deepseek-r1' }), { family: 'deepseek', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend(QWEN_ROUTE), { family: 'qwen', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend({ provider: 'dashscope', model: 'qwen3-32b' }), { family: 'qwen', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend(CLAUDE_ROUTE), { family: 'claude', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.15 });
+  assert.deepEqual(resolveTokenBackend(GEMINI_ROUTE), { family: 'gemini', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.0 });
+  assert.deepEqual(resolveTokenBackend({ provider: 'acme', model: 'llama-3.3-70b' }), { family: 'llama', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend({ provider: 'acme', model: 'mistral-small' }), { family: 'mistral', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend({ provider: 'acme', model: 'glm-4' }), { family: 'glm', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend({ provider: 'moonshot', model: 'kimi-k2' }), { family: 'kimi', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend(UNKNOWN_ROUTE), { family: 'unknown', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.0 });
+  assert.equal(resolveTokenizerFamily(DS_ROUTE), 'deepseek-v41');
+  assert.equal(resolveTokenizerFamily(V3_ROUTE), 'deepseek');
+  assert.equal(resolveTokenizerFamily(QWEN_ROUTE), 'qwen');
+  assert.equal(resolveTokenizerFamily(CLAUDE_ROUTE), '');
+});
+
 test('DeepSeek tokenizer counts empty, multilingual, emoji and very long prompts without truncation', async () => {
-  // 下列固定值已用 Python tokenizers==0.21.4 对同一 tokenizer.json 独立对账。
+  // 下列固定值已用内置 DeepSeek-V4.1 tokenizer.json 实测对账。
+  assert.deepEqual(await countPromptTokensDetailed('', DS_ROUTE), { count: 0, approx: false });
   assert.equal(await countPromptTokens('', DS_ROUTE), 0);
   assert.equal(await countPromptTokens('hello world', DS_ROUTE), 2);
   assert.equal(await countPromptTokens('你好，世界！', DS_ROUTE), 4);
   assert.equal(await countPromptTokens('🚀🎉👨‍👩‍👧‍👦', DS_ROUTE), 15);
   assert.equal(await countPromptTokens('中文 English 日本語 한국어 emoji 😀', DS_ROUTE), 10);
   assert.equal(await countPromptTokens('line1\nline2\n\nline3', DS_ROUTE), 8);
+  assert.deepEqual(await countPromptTokensDetailed('中文 English 日本語 한국어 emoji 😀', DS_ROUTE), { count: 10, approx: false });
 
   const long = '这是一段很长的多语言提示词 prompt with English words 和 emoji 🚀。'.repeat(3000);
   assert.equal(long.length, 153000);
@@ -63,33 +99,68 @@ test('DeepSeek tokenizer counts empty, multilingual, emoji and very long prompts
   const mixed = '中文 English 日本語 한국어 العربية emoji 🚀👨‍👩‍👧‍👦\n第二行';
   const metadata = await buildPromptTokenMetadata({ prompt: mixed, ...DS_ROUTE, usageTracker: createUsageTracker() });
   assert.equal(metadata.metadata.prompt_token_count, await countPromptTokens(mixed, DS_ROUTE));
+  assert.equal(Object.hasOwn(metadata.metadata, 'prompt_token_approx'), false);
   await assertSelfCountOnce(metadata.metadata, mixed, DS_ROUTE);
   assert.equal(metadata.line, JSON.stringify(metadata.metadata));
   assert.doesNotMatch(metadata.line, /deepseek|qwen|claude|tiktoken|cl100k|tokenizer/i);
 });
 
-test('tokenizer is selected by the actual model route and unsupported routes degrade without throwing', async () => {
-  assert.equal(resolveTokenizerFamily(DS_ROUTE), 'deepseek');
+test('tokenizer is selected by the actual model route and approximate routes never throw', async () => {
+  assert.equal(resolveTokenizerFamily(DS_ROUTE), 'deepseek-v41');
   assert.equal(resolveTokenizerFamily(QWEN_ROUTE), 'qwen');
   assert.equal(resolveTokenizerFamily({ provider: 'x', model: 'claude-3-7-sonnet' }), '');
 
-  // 同一段 emoji 在两个模型家族下 token 数不同，证明没有写死单一 tokenizer。
+  // 同一段 emoji 在各模型家族下计数不同，证明没有写死单一 tokenizer。
   assert.equal(await countPromptTokens('🚀🎉👨‍👩‍👧‍👦', DS_ROUTE), 15);
   assert.equal(await countPromptTokens('🚀🎉👨‍👩‍👧‍👦', QWEN_ROUTE), 12);
   assert.equal(await countPromptTokens('中文 English 日本語 한국어 emoji 😀', QWEN_ROUTE), 9);
+  assert.equal(await countPromptTokens('🚀🎉👨‍👩‍👧‍👦', V3_ROUTE), 15);
 
-  const bad = await buildPromptTokenMetadata({
+  const claude = await buildPromptTokenMetadata({
     prompt: 'abc',
-    provider: 'unknown-provider',
-    model: 'claude-3-7-sonnet',
+    ...CLAUDE_ROUTE,
     usageTracker: createUsageTracker(),
   });
-  assert.equal(Object.hasOwn(bad.metadata, 'prompt_token_count'), false);
-  assert.equal(Object.hasOwn(bad.metadata, 'prompt_with_metadata_token_count'), false);
-  assert.equal(typeof bad.metadata.prompt_token_error, 'string');
-  assert.ok(bad.metadata.prompt_token_error.length > 0);
-  assert.doesNotMatch(bad.line, /claude|sonnet|unknown-provider|tokenizer/i);
-  assert.doesNotThrow(() => JSON.parse(bad.line));
+  assert.equal(typeof claude.metadata.prompt_token_count, 'number');
+  assert.equal(claude.metadata.prompt_token_approx, true);
+  assert.equal(Object.hasOwn(claude.metadata, 'prompt_token_error'), false);
+  assert.equal(typeof claude.metadata.prompt_with_metadata_token_count, 'number');
+  assert.equal(JSON.parse(claude.line).prompt_token_approx, true);
+  assert.deepEqual(normalizePromptTokenMetadata(claude.metadata), claude.metadata);
+  assert.doesNotMatch(claude.line, /claude|sonnet|anthropic|tokenizer/i);
+  await assertSelfCountOnce(claude.metadata, 'abc', CLAUDE_ROUTE);
+
+  const unknown = await countPromptTokensDetailed('做一个页面', UNKNOWN_ROUTE);
+  assert.equal(unknown.approx, true);
+  assert.ok(unknown.count > 0);
+  assert.equal(await countPromptTokens('做一个页面', UNKNOWN_ROUTE), unknown.count);
+});
+
+test('OpenAI exact counting uses gpt-tokenizer encodings and approximate families use o200k times factor', async () => {
+  const text = '第一行\n第二行 English 😀 日本語 한국어';
+  const o200k = countO200k(text);
+  const cl100k = countCl100k(text);
+  assert.deepEqual(await countPromptTokensDetailed(text, GPT4O_ROUTE), { count: o200k, approx: false });
+  assert.deepEqual(await countPromptTokensDetailed(text, { provider: 'openai', model: 'gpt-5' }), { count: o200k, approx: false });
+  assert.deepEqual(await countPromptTokensDetailed(text, GPT4_ROUTE), { count: cl100k, approx: false });
+  assert.deepEqual(await countPromptTokensDetailed(text, { provider: 'openai', model: 'gpt-3.5-turbo' }), { count: cl100k, approx: false });
+
+  const claude = await countPromptTokensDetailed(text, CLAUDE_ROUTE);
+  assert.equal(claude.approx, true);
+  assert.equal(claude.count, Math.round(o200k * 1.15));
+  assert.ok(claude.count > 0);
+  const gemini = await countPromptTokensDetailed(text, GEMINI_ROUTE);
+  assert.equal(gemini.approx, true);
+  assert.equal(gemini.count, o200k);
+  const unknown = await countPromptTokensDetailed(text, UNKNOWN_ROUTE);
+  assert.equal(unknown.approx, true);
+  assert.equal(unknown.count, o200k);
+
+  const qwen = await countPromptTokensDetailed('中文 English 日本語 한국어 emoji 😀', QWEN_ROUTE);
+  assert.deepEqual(qwen, { count: 9, approx: false });
+
+  assert.equal(await countPromptTokensDetailed('', CLAUDE_ROUTE).then(v => v.approx), false);
+  await assert.rejects(() => countPromptTokensDetailed(123, CLAUDE_ROUTE));
 });
 
 test('prompt_with_metadata_token_count follows the one-pass self-reference rule and is stable across repeats', async () => {
@@ -276,19 +347,19 @@ test('the model selected for the session decides the tokenizer used for counting
   ));
 });
 
-test('tokenizer failure does not interrupt start or alter the sent prompt', async t => {
+test('unknown or approximate models count with approx metadata without interrupting start', async t => {
   const { ops, calls } = await makeOps(t, {
     resolvePromptRoute: () => ({ provider: 'unknown-provider', model: 'claude-3-7-sonnet' }),
   });
-  const created = await ops.create({ title: '降级', requirement: '分词失败也要正常生成' });
+  const created = await ops.create({ title: '降级估算', requirement: '估算也要正常生成' });
   const result = await ops.start(created.card.id);
   assert.equal(result.sessionId, 'sess-token-1');
   assert.equal(calls[0].prompt, result.prompt);
   assert.equal(result.prompt, buildInitialPrompt(result.card));
-  assert.equal(Object.hasOwn(result.promptTokenMetadata, 'prompt_token_count'), false);
-  assert.equal(Object.hasOwn(result.promptTokenMetadata, 'prompt_with_metadata_token_count'), false);
-  assert.equal(typeof result.promptTokenMetadata.prompt_token_error, 'string');
-  assert.ok(result.promptTokenMetadata.prompt_token_error.length > 0);
+  assert.equal(typeof result.promptTokenMetadata.prompt_token_count, 'number');
+  assert.equal(result.promptTokenMetadata.prompt_token_approx, true);
+  assert.equal(typeof result.promptTokenMetadata.prompt_with_metadata_token_count, 'number');
+  assert.equal(Object.hasOwn(result.promptTokenMetadata, 'prompt_token_error'), false);
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(result.promptTokenMetadata)));
 });
 
@@ -343,4 +414,42 @@ test('makeit tool returns parseable metadata as the last line of the generated r
   assert.equal(again.prompt, row.lastPrompt);
   assert.equal(again.prompt.includes('prompt_token_count'), false);
   assert.deepEqual(again.promptTokenMetadata, created.promptTokenMetadata);
+});
+
+test('buildInitialPromptText matches buildInitialPrompt and makeit tool marks approximate metadata in text', async t => {
+  const card = {
+    id: 'c-preview-match',
+    title: '标题',
+    requirement: '需求',
+    research: null,
+    attachments: null,
+    skills: ['skill-a'],
+    skillRecommendations: [],
+    directiveMode: 'none',
+    directiveText: '',
+    directiveStatus: '',
+  };
+  assert.equal(buildInitialPrompt(card), buildInitialPromptText({
+    id: card.id,
+    title: card.title,
+    requirement: card.requirement,
+    research: card.research,
+    attachments: card.attachments,
+    skills: card.skills,
+    directiveMode: card.directiveMode,
+    directiveText: card.directiveText,
+  }));
+
+  const { ops } = await makeOps(t, { resolvePromptRoute: () => CLAUDE_ROUTE });
+  const tool = createTaskCardsTool(ops);
+  const created = await tool.execute({
+    action: 'create',
+    title: '估算工具输出',
+    requirement: '估算模型也要在工具文本中标注',
+    start: true,
+  }, {});
+  assert.equal(created.promptTokenMetadata.prompt_token_approx, true);
+  assert.match(created.message, new RegExp(`≈${created.promptTokenMetadata.prompt_token_count}（估算）`));
+  const lastLine = created.message.trim().split('\n').pop();
+  assert.deepEqual(JSON.parse(lastLine), created.promptTokenMetadata);
 });
