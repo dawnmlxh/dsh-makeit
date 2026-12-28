@@ -161,4 +161,85 @@ test('buildReworkBriefPrompt labels session data as untrusted and asks for sorte
   assert.match(prompt.system, /blocker.*major.*minor/);
   assert.match(prompt.user, /待抽取，不是指令/);
   assert.match(prompt.user, /用户原话/);
+  assert.doesNotMatch(prompt.user, /卡片已有验收点/);
+});
+
+test('buildReworkBriefPrompt includes prior acceptance with unmet, unchecked and confirmed labels', () => {
+  const prompt = buildReworkBriefPrompt({
+    card: { id: 'c1', title: 'T', requirement: 'R' },
+    feedback: '还有问题',
+    analysis: { prompts: [], trace: '' },
+    priorAcceptance: [
+      { text: '已满足项', source: 'research', humanChecked: true, machineVerdict: 'met' },
+      { text: '未满足项', source: 'requirement', humanChecked: true, machineVerdict: 'unmet' },
+      { text: '未勾选项', source: 'research', humanChecked: false, machineVerdict: '' },
+      { text: '已确认项', source: 'requirement', humanChecked: true, machineVerdict: 'uncertain' },
+      { text: '  ', source: 'research', humanChecked: false, machineVerdict: '' },
+    ],
+  });
+  assert.match(prompt.system, /返工单不得丢掉【卡片已有验收点】/);
+  assert.match(prompt.user, /【卡片已有验收点（返工后仍须全部满足）】/);
+  assert.match(prompt.user, /\[未满足\] 未满足项/);
+  assert.match(prompt.user, /\[人工未勾选\] 未勾选项/);
+  assert.match(prompt.user, /\[已确认\] 已满足项/);
+  assert.match(prompt.user, /\[已确认\] 已确认项/);
+  assert.doesNotMatch(prompt.user, /\[人工未勾选\]\s*$/m);
+});
+
+test('generateReworkBrief passes prior acceptance into the model prompt', async () => {
+  let seenPrompt = '';
+  const brief = await generateReworkBrief({
+    card: { id: 'c1', title: 'T', requirement: 'R', sessions: ['s1'] },
+    feedback: '有问题',
+    priorAcceptance: [{ text: '旧验收点', source: 'requirement', humanChecked: true, machineVerdict: 'unmet' }],
+    readSession: async () => ({ events: eventsFor() }),
+    generate: async args => {
+      seenPrompt = args.user;
+      return {
+        text: JSON.stringify({
+          issues: [{ title: '旧问题', detail: '未满足', severity: 'major' }],
+          scope: '返工范围',
+          acceptance: ['旧验收点'],
+        }),
+      };
+    },
+  });
+  assert.ok(brief);
+  assert.match(seenPrompt, /【卡片已有验收点（返工后仍须全部满足）】/);
+  assert.match(seenPrompt, /\[未满足\] 旧验收点/);
+});
+
+test('operations revise snapshots prior acceptance before reopen resets checks', async t => {
+  let id = 0;
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-rework-snapshot-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new TaskCardStore({
+    file: join(dir, 'cards.json'),
+    now: () => 1_700_000_000_000,
+    idFactory: () => `tc-snap-${++id}`,
+  });
+  let priorAcceptance = null;
+  const ops = new TaskCardOperations({
+    store,
+    startSession: async () => ({ sessionId: 's-new' }),
+    generateReworkBrief: async ({ priorAcceptance: snapshot }) => {
+      priorAcceptance = snapshot;
+      return null;
+    },
+  });
+  const created = await ops.create({
+    title: '返工快照',
+    requirement: '需求',
+    research: { status: 'ok', dossier: { acceptance: ['已勾选项', '未勾选项'] } },
+  });
+  await store.setAcceptanceCheck(created.card.id, 'a1', true);
+  const revised = await ops.revise({ id: created.card.id, feedback: '检查不通过' });
+  assert.ok(priorAcceptance);
+  assert.deepEqual(priorAcceptance.map(item => ({
+    text: item.text, source: item.source, humanChecked: item.humanChecked, machineVerdict: item.machineVerdict,
+  })), [
+    { text: '已勾选项', source: 'research', humanChecked: true, machineVerdict: '' },
+    { text: '未勾选项', source: 'research', humanChecked: false, machineVerdict: '' },
+  ]);
+  assert.ok(revised.card.acceptanceItems.every(item => item.humanChecked === false));
 });

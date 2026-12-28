@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { TaskCardStore, buildInitialPrompt, buildRevisionPrompt, defaultDataFile, legacyDataFile, normalizeAcceptanceItems, syncAcceptanceItems } from '../lib/store.js';
+import { TaskCardStore, buildInitialPrompt, buildRevisionPrompt, defaultDataFile, legacyDataFile, normalizeAcceptanceItems, normalizeRequirementAcceptance, syncAcceptanceItems } from '../lib/store.js';
 import { DELIVERY_RULES } from '../lib/store.js';
 import { TaskCardOperations, publicCard } from '../lib/operations.js';
 
@@ -1574,6 +1574,78 @@ test('create builds acceptance items from research; setReworkBrief appends and p
     { id: 'a2', text: 'B', source: 'research', checked: true },
     { id: 'a3', text: 'C', source: 'research', checked: false },
     { id: 'a4', text: 'D', source: 'rework', checked: false },
+  ]);
+});
+
+test('normalizeRequirementAcceptance trims, dedupes, caps count and length and ignores non-strings', () => {
+  assert.deepEqual(normalizeRequirementAcceptance(null), []);
+  assert.deepEqual(normalizeRequirementAcceptance('A'), []);
+  const long = 'x'.repeat(600);
+  const items = normalizeRequirementAcceptance([' A ', 'A', 1, '', `  ${long}  `, 'B', 'C', 'D']);
+  assert.equal(items.length, 4);
+  assert.equal(items[0], 'A');
+  assert.equal(items[1].length, 500);
+  assert.deepEqual(items.slice(2), ['B', 'C']);
+});
+
+test('requirement acceptance fills in without research, dedupes with research/rework and clears on requirement update', async t => {
+  const { store } = await makeStore(t);
+  const card = await store.create({
+    title: '需求兜底验收点',
+    requirement: '做一个列表',
+    research: { status: 'ok', dossier: { acceptance: ['页面能打开', '按钮可用'] } },
+    requirementAcceptance: [' 按钮可用 ', '列表能新增', '列表能新增', '导出可用'],
+  });
+  assert.deepEqual(card.requirementAcceptance, ['按钮可用', '列表能新增', '导出可用']);
+  assert.deepEqual(card.acceptanceItems.map(item => ({ id: item.id, text: item.text, source: item.source })), [
+    { id: 'a1', text: '页面能打开', source: 'research' },
+    { id: 'a2', text: '按钮可用', source: 'research' },
+    { id: 'a3', text: '列表能新增', source: 'requirement' },
+    { id: 'a4', text: '导出可用', source: 'requirement' },
+  ]);
+
+  await store.setAcceptanceCheck(card.id, 'a3', true);
+  const withRework = await store.setReworkBrief(card.id, {
+    issues: [{ title: '列表不能删除', detail: '点击删除无反应', severity: 'major' }],
+    acceptance: ['列表能新增', '能删除'],
+  });
+  assert.deepEqual(withRework.acceptanceItems.map(item => ({ text: item.text, source: item.source, checked: item.humanChecked })), [
+    { text: '页面能打开', source: 'research', checked: false },
+    { text: '按钮可用', source: 'research', checked: false },
+    { text: '列表能新增', source: 'requirement', checked: true },
+    { text: '导出可用', source: 'requirement', checked: false },
+    { text: '能删除', source: 'rework', checked: false },
+  ]);
+
+  const updated = await store.update(card.id, { requirement: '改成一个完全不同的需求' });
+  assert.deepEqual(updated.requirementAcceptance, []);
+  assert.deepEqual(updated.acceptanceItems, []);
+});
+
+test('reopen and attachSession keep requirement acceptance text but clear its checked state', async t => {
+  const { store } = await makeStore(t);
+  const card = await store.create({
+    title: '需求验收点重置',
+    requirement: '做一个列表',
+    requirementAcceptance: ['列表能新增', '导出可用'],
+  });
+  assert.deepEqual(card.acceptanceItems.map(item => [item.text, item.source]), [
+    ['列表能新增', 'requirement'],
+    ['导出可用', 'requirement'],
+  ]);
+  await store.setAcceptanceCheck(card.id, 'a1', true);
+  const reopened = await store.reopen(card.id, { feedback: '还没做好' });
+  assert.deepEqual(reopened.requirementAcceptance, ['列表能新增', '导出可用']);
+  assert.deepEqual(reopened.acceptanceItems.map(item => [item.text, item.source, item.humanChecked, item.machineVerdict]), [
+    ['列表能新增', 'requirement', false, ''],
+    ['导出可用', 'requirement', false, ''],
+  ]);
+
+  await store.setAcceptanceCheck(card.id, 'a1', true);
+  const attached = await store.attachSession(card.id, { sessionId: 'sess-next', prompt: '继续修' });
+  assert.deepEqual(attached.acceptanceItems.map(item => [item.text, item.source, item.humanChecked, item.machineVerdict]), [
+    ['列表能新增', 'requirement', false, ''],
+    ['导出可用', 'requirement', false, ''],
   ]);
 });
 

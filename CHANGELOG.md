@@ -2,6 +2,19 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.8] - 2026-12-28
+
+### Added
+
+- **验收点兜底**：建卡时若功课单没有可用验收点（无 `research.dossier.acceptance` 或为空），由辅助模型从需求派生 `requirementAcceptance`（最多 4 条，`source: requirement`，每条 ≤80 字），经 `acceptanceDeriver` 进入 `acceptanceItems`；派生失败、超时或非数组输出自动降级为空且不阻塞建卡。新增 `lib/acceptance.js`（`buildAcceptanceDerivePrompt` / `parseAcceptanceItemsOutput` / `deriveAcceptanceItems`）；`normalizeRequirementAcceptance` 负责 trim、去重、每条 ≤500 字、最多 4 条；`syncAcceptanceItems` 按 research → requirement → rework 顺序去重并保留先出现来源，改需求清空 `requirementAcceptance`，`reopen`/`attachSession` 保留文本并清空勾选与机器结论。`makeit` 工具的 `create` 同样在无功课验收点时调用派生。
+- **卡片成品面与运行说明**：卡片展开详情在验收点区块前展示功课单的「成品面」与「怎么跑起来看」两行（各截断 300 字加省略号，复制使用完整原文），每行右侧带复制按钮；成功提示「已复制」，剪贴板不可用或失败提示「复制失败，请手动选择文本复制」且不抛错。验收点来源标签新增「需求」（`source: requirement`）。
+- **返工单覆盖已有验收点**：`TaskCardOperations.revise` 在 `reopen` 前快照卡片已有验收点（`text/source/humanChecked/machineVerdict`）传入 `generateReworkBrief`；提示词在原始需求后新增【卡片已有验收点（返工后仍须全部满足）】，按 `[未满足]`（机器判定 unmet 优先）/ `[人工未勾选]` / `[已确认]` 标注，系统规则要求返工单不得丢掉这些条目。
+
+### Changed
+
+- **需求澄清默认「功课优先」**：新增设置 `clarifyMode`（`light` / `thorough`，默认 `light`），设置字段总数 42 → 43。`light` 固定最多 1 轮提问、每轮最多 3 题，只问会改变成品面或验收且功课回答不了的取舍，用户明显不耐烦时可直接 0 题收敛，第 2 轮强制收敛且响应不带 `autoRounds`/`maxRounds`；`thorough` 保留原自动轮数（安全上限 8 轮）与手动轮数/每轮题数配置。新增 `clarifyPolicy` 统一服务端策略；`clarifyRequirement` / `buildClarifyPrompt` 缺省 `mode='thorough'` 保持直接调用兼容；客户端设置表单仅在 `thorough` 下显示自动轮数、最多轮数与每轮问题数控件。
+- 文档同步：README / README.en / docs/DETAIL 更新澄清默认、43 个配置字段与 `clarifyMode`、验收点来源与成品面复制说明、返工单已有验收点快照以及当前测试数 310。
+
 ## [1.4.7] - 2026-12-28
 
 ### Added

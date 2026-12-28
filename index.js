@@ -25,10 +25,12 @@ import { createSttService } from './lib/stt.js';
 import { createAttachmentRegistry, readHostAttachmentLimits } from './lib/attachments.js';
 import { WorkJobManager } from './lib/jobs.js';
 import { generateReworkBrief } from './lib/rework.js';
+import { deriveAcceptanceItems } from './lib/acceptance.js';
 import { analyzeSessionEvents, judgeCompletion } from './lib/judge.js';
 import { SessionPerceptor } from './lib/perception.js';
 import {
   ENTRY_LOCATIONS,
+  CLARIFY_MODES,
   SETTING_DEFAULTS,
   SETTING_RULES,
   readSettings,
@@ -42,12 +44,36 @@ import { deleteDshSessions } from './lib/session-delete.js';
 export const name = 'dsh-makeit';
 export const inject = ['tools', 'webServer'];
 
+/** 按澄清模式计算本次澄清策略：light 固定最多 1 轮、最多 3 题；thorough 沿用可配置轮数/题数。 */
+export function clarifyPolicy(active, input) {
+  const settings = active && typeof active === 'object' ? active : {};
+  const positive = (value, fallback) => (Number.isInteger(value) && value > 0 ? value : fallback);
+  if (settings.clarifyMode === 'thorough') {
+    const autoRounds = typeof settings.clarifyAutoRounds === 'boolean'
+      ? settings.clarifyAutoRounds
+      : SETTING_DEFAULTS.clarifyAutoRounds;
+    return {
+      mode: 'thorough',
+      autoRounds: autoRounds && input?.autoRounds !== false,
+      maxRounds: positive(settings.clarifyMaxRounds, SETTING_DEFAULTS.clarifyMaxRounds),
+      maxQuestions: positive(settings.clarifyMaxQuestions, SETTING_DEFAULTS.clarifyMaxQuestions),
+    };
+  }
+  return {
+    mode: 'light',
+    autoRounds: false,
+    maxRounds: 2,
+    maxQuestions: Math.min(3, positive(settings.clarifyMaxQuestions, SETTING_DEFAULTS.clarifyMaxQuestions)),
+  };
+}
+
 /**
  * 插件设置 schema：DSH 用它校验 profile 配置并生成设置项目。
  * 每个字段都是 volatile，保存后通过活引用就地生效，不重启插件。
  */
 export const Config = z.object({
   clarifyEnabled: z.boolean().default(SETTING_DEFAULTS.clarifyEnabled).volatile(),
+  clarifyMode: z.union(CLARIFY_MODES).default(SETTING_DEFAULTS.clarifyMode).volatile(),
   clarifyAutoRounds: z.boolean().default(SETTING_DEFAULTS.clarifyAutoRounds).volatile(),
   clarifyMaxRounds: z.number().step(1)
     .min(SETTING_RULES.clarifyMaxRounds.min)
@@ -708,7 +734,7 @@ function withPromptTokenMetadataLine(message, metadata) {
 }
 
 /** 构建 makeit 工具：Agent 通过它读取状态并在验收后勾选完成 / 记录检查不通过。 */
-export function createTaskCardsTool(operations) {
+export function createTaskCardsTool(operations, acceptanceDeriver) {
   return defineTool({
     name: 'makeit',
     description:
@@ -782,9 +808,19 @@ export function createTaskCardsTool(operations) {
       }
 
       if (action === 'create') {
+        let requirementAcceptance = [];
+        if (typeof acceptanceDeriver === 'function') {
+          try {
+            const derived = await acceptanceDeriver({ requirement: args.requirement, title: args.title });
+            requirementAcceptance = Array.isArray(derived) ? derived : [];
+          } catch {
+            requirementAcceptance = [];
+          }
+        }
         const result = await operations.create({
           title: args.title,
           requirement: args.requirement,
+          requirementAcceptance,
           start: args.start === true,
           workspaceId: args.workspaceId,
           cwd: args.cwd,
@@ -856,13 +892,14 @@ export function apply(ctx, config = {}) {
     deleteSessions: ({ sessionIds, protectedSessionIds }) => deleteDshSessions(ctx, sessionIds, { protectedSessionIds }),
     // 卡片显式指定的会话模型由 operations 优先解析；其余情况（含子智能体）回退到 DSH 默认路由。
     resolvePromptRoute: () => resolveDefaultRoute(ctx),
-    generateReworkBrief: async ({ card, feedback, onUsage }) => {
+    generateReworkBrief: async ({ card, feedback, priorAcceptance = [], onUsage }) => {
       const active = currentSettings();
       const sessionQuery = getOptionalService(ctx, 'sessionQuery');
       if (!sessionQuery || typeof sessionQuery.readSession !== 'function') return null;
       return generateReworkBrief({
         card,
         feedback,
+        priorAcceptance,
         readSession: sessionId => sessionQuery.readSession(sessionId),
         generate: args => judgeGenerate({ ...args, ...(onUsage ? { onUsage } : {}) }),
         timeoutMs: active.modelTimeoutMs,
@@ -990,6 +1027,23 @@ export function apply(ctx, config = {}) {
     });
     return normalized;
   };
+  const acceptanceDeriver = async ({ requirement, title, language, sessionId } = {}) => {
+    try {
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available()) return [];
+      const active = currentSettings();
+      return await deriveAcceptanceItems({
+        requirement,
+        title,
+        generate: clarifyGenerate,
+        language: normalizeUiLanguage(language, active.uiLanguage),
+        timeoutMs: active.modelTimeoutMs,
+        sessionId,
+      });
+    } catch {
+      return [];
+    }
+  };
+
   const clarifier = async input => {
     const active = currentSettings();
     const research = await resolveResearch(input);
@@ -1027,15 +1081,17 @@ export function apply(ctx, config = {}) {
     } catch {
       availableSkills = [];
     }
+    const policy = clarifyPolicy(active, input);
     const result = await clarifyRequirement({
       ...input,
       research,
       availableSkills,
       language,
-      autoRounds: active.clarifyAutoRounds && input?.autoRounds !== false,
+      mode: policy.mode,
+      autoRounds: policy.autoRounds,
+      maxRounds: policy.maxRounds,
+      maxQuestions: policy.maxQuestions,
       ...(input?.forceFinalize === true ? { forceFinalize: true } : {}),
-      maxRounds: active.clarifyMaxRounds,
-      maxQuestions: active.clarifyMaxQuestions,
       timeoutMs: active.modelTimeoutMs,
       generate: clarifyGenerate,
     });
@@ -1376,12 +1432,13 @@ export function apply(ctx, config = {}) {
         signal,
       });
     },
-    runClarify: async ({ requirement, title, history, research, attachmentContext, forceFinalize, signal, maxRounds, language }) => {
+    runClarify: async ({ requirement, title, history, research, attachmentContext, forceFinalize, signal, language }) => {
       const active = currentSettings();
       let availableSkills = [];
       try {
         availableSkills = await scanSkills();
       } catch { availableSkills = []; }
+      const policy = clarifyPolicy(active);
       return clarifyRequirement({
         requirement,
         title,
@@ -1392,9 +1449,10 @@ export function apply(ctx, config = {}) {
         signal,
         availableSkills,
         language: normalizeUiLanguage(language, active.uiLanguage),
-        autoRounds: active.clarifyAutoRounds,
-        maxRounds: maxRounds || active.clarifyMaxRounds,
-        maxQuestions: active.clarifyMaxQuestions,
+        mode: policy.mode,
+        autoRounds: policy.autoRounds,
+        maxRounds: policy.maxRounds,
+        maxQuestions: policy.maxQuestions,
         timeoutMs: active.modelTimeoutMs,
         generate: (args) => clarifyGenerate(signal ? { ...args, signal } : args),
       });
@@ -1412,6 +1470,7 @@ export function apply(ctx, config = {}) {
     settings: settingsService,
     launchOptions: ({ sessionId }) => launchOptionsFor(ctx, currentSettings(), sessionId),
     researchResolver: input => resolveResearch(input, { cacheOnly: true }),
+    acceptanceDeriver,
     skillCatalog: async () => ({ skills: await scanSkills() }),
     skillRanker,
     skillDetail,
@@ -1420,7 +1479,7 @@ export function apply(ctx, config = {}) {
     workJobs,
   });
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/makeit/api', handler }), 'dsh-makeit: HTTP API');
-  ctx.effect(() => ctx.tools.register(createTaskCardsTool(operations)), 'dsh-makeit: makeit tool');
+  ctx.effect(() => ctx.tools.register(createTaskCardsTool(operations, acceptanceDeriver)), 'dsh-makeit: makeit tool');
 
   // 会话感知：监听所有会话回合事件；卸载时解除监听并丢弃迟到的判断结果。
   ctx.effect(() => {

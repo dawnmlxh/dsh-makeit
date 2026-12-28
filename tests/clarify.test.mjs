@@ -347,3 +347,132 @@ test('existing selections and note are kept during forced convergence', async ()
   assert.match(forced.refinedRequirement, /深色/);
   assert.match(forced.refinedRequirement, /需要导出/);
 });
+
+test('light clarification prompt enforces research-first one round and at most three questions', () => {
+  const zh = buildClarifyPrompt({
+    requirement: '做个页面',
+    round: 1,
+    mustFinalize: false,
+    autoRounds: true,
+    maxRounds: 6,
+    maxQuestions: 6,
+    mode: 'light',
+  });
+  assert.match(zh.system, /这是轻量澄清：你最多只能问 1 轮、最多 3 个问题/);
+  assert.match(zh.system, /不耐烦/);
+  assert.match(zh.system, /宁少勿滥/);
+  assert.doesNotMatch(zh.system, /建议提出 4–/);
+  assert.doesNotMatch(zh.system, /自动轮数模式/);
+  assert.match(zh.user, /最多 2 轮/);
+
+  const en = buildClarifyPrompt({
+    requirement: 'Build a page',
+    language: 'en',
+    round: 1,
+    mustFinalize: false,
+    autoRounds: true,
+    maxRounds: 6,
+    maxQuestions: 6,
+    mode: 'light',
+  });
+  assert.match(en.system, /Light clarification: you may ask at most 1 round and at most 3 questions/);
+  assert.match(en.system, /impatient/);
+  assert.match(en.user, /safety cap 2/);
+
+  const thorough = buildClarifyPrompt({ requirement: '做个页面', round: 1, mustFinalize: false });
+  assert.doesNotMatch(thorough.system, /这是轻量澄清/);
+  assert.match(thorough.system, /4–6/);
+});
+
+test('light clarification asks at most three questions in the first round and omits auto round metadata', async () => {
+  let seenSystem = '';
+  const result = await clarifyRequirement({
+    requirement: '做一个桌面工具',
+    mode: 'light',
+    autoRounds: true,
+    maxRounds: 6,
+    maxQuestions: 6,
+    generate: async args => {
+      seenSystem = args.system;
+      return {
+        text: JSON.stringify({
+          clear: false,
+          questions: ['问题一？', '问题二？', '问题三？', '问题四？', '问题五？', '问题六？'],
+          refinedRequirement: '',
+          summary: '',
+        }),
+        route: 'test/model',
+      };
+    },
+  });
+  assert.match(seenSystem, /这是轻量澄清/);
+  assert.equal(result.status, 'needs_clarification');
+  assert.equal(result.round, 1);
+  assert.deepEqual(result.questions, ['问题一？', '问题二？', '问题三？']);
+  assert.equal(Object.hasOwn(result, 'autoRounds'), false);
+  assert.equal(Object.hasOwn(result, 'maxRounds'), false);
+});
+
+test('light clarification converges immediately when clear and after one answered round', async () => {
+  let seenSystem = '';
+  const clear = await clarifyRequirement({
+    requirement: '做一个计算器',
+    mode: 'light',
+    generate: async args => {
+      seenSystem = args.system;
+      return {
+        text: JSON.stringify({
+          clear: true,
+          questions: [],
+          refinedRequirement: '做一个网页版计算器',
+          summary: '边界清晰',
+        }),
+      };
+    },
+  });
+  assert.match(seenSystem, /这是轻量澄清/);
+  assert.equal(clear.status, 'clear');
+  assert.equal(clear.refinedRequirement, '做一个网页版计算器');
+  assert.equal(Object.hasOwn(clear, 'autoRounds'), false);
+  assert.equal(Object.hasOwn(clear, 'maxRounds'), false);
+
+  let mustFinalizeSeen = false;
+  const forced = await clarifyRequirement({
+    requirement: '做一个网页',
+    mode: 'light',
+    history: [{ questions: ['平台？'], answer: '浏览器' }],
+    generate: async args => {
+      mustFinalizeSeen = /最后一轮/.test(args.system) && /第 2 轮/.test(args.system);
+      return { text: JSON.stringify({ clear: false, questions: ['还要问吗？'], refinedRequirement: '', summary: '' }) };
+    },
+  });
+  assert.equal(mustFinalizeSeen, true);
+  assert.equal(forced.status, 'clear');
+  assert.equal(forced.round, 2);
+  assert.equal(Object.hasOwn(forced, 'autoRounds'), false);
+  assert.equal(Object.hasOwn(forced, 'maxRounds'), false);
+  assert.match(forced.refinedRequirement, /浏览器/);
+});
+
+test('light clarification finalizes deterministically once two rounds are answered', async () => {
+  let called = false;
+  const result = await clarifyRequirement({
+    requirement: '原始需求',
+    mode: 'light',
+    history: [
+      { questions: ['平台？'], answer: '网页' },
+      { questions: ['范围？'], answer: '只读' },
+    ],
+    generate: async () => {
+      called = true;
+      return '{}';
+    },
+  });
+  assert.equal(called, false);
+  assert.equal(result.status, 'clear');
+  assert.equal(result.round, 2);
+  assert.equal(Object.hasOwn(result, 'autoRounds'), false);
+  assert.equal(Object.hasOwn(result, 'maxRounds'), false);
+  assert.match(result.refinedRequirement, /用户回答：网页/);
+  assert.match(result.refinedRequirement, /用户回答：只读/);
+});

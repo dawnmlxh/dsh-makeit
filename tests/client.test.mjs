@@ -435,6 +435,7 @@ function bootClient(options = {}) {
     cancelAnimationFrame: () => {},
     console,
     URL,
+    ...(options.navigator ? { navigator: options.navigator } : {}),
   });
   let loaded = null;
   windowStub.__ModuleLoader__.load = definition => { loaded = definition; };
@@ -1236,7 +1237,7 @@ test('client settings opens from cache without refetch and refreshes on demand',
   const catalogB = { providers: [{ id: 'p2', name: 'P2', models: [{ id: 'm2', name: 'M2' }] }], errors: [], defaultRoute: null };
   const response = (rounds, catalog) => ({
     ok: true,
-    settings: { clarifyMaxRounds: rounds },
+    settings: { clarifyMode: 'thorough', clarifyMaxRounds: rounds },
     defaults: {},
     modelCatalog: catalog,
     writable: true,
@@ -1285,7 +1286,7 @@ test('client settings keeps dirty edits while manual refresh updates catalog', a
   const catalogB = { providers: [{ id: 'p2', name: 'P2', models: [{ id: 'm2', name: 'M2' }] }], errors: [], defaultRoute: null };
   const response = (rounds, catalog) => ({
     ok: true,
-    settings: { clarifyMaxRounds: rounds },
+    settings: { clarifyMode: 'thorough', clarifyMaxRounds: rounds },
     defaults: {},
     modelCatalog: catalog,
     writable: true,
@@ -1328,7 +1329,7 @@ test('client settings renders before model catalog and allows saving other field
     cards: [],
     onSettings: () => ({
       ok: true,
-      settings: { clarifyMaxRounds: 4 },
+      settings: { clarifyMode: 'thorough', clarifyMaxRounds: 4 },
       defaults: {},
       writable: true,
       modelCatalog: { providers: [], errors: [], defaultRoute: null },
@@ -1373,7 +1374,7 @@ test('client settings shows non-writable reason while keeping the cached form vi
       settingsCalls += 1;
       return {
         ok: true,
-        settings: { clarifyMaxRounds: 6 },
+        settings: { clarifyMode: 'thorough', clarifyMaxRounds: 6 },
         defaults: {},
         modelCatalog: catalog,
         writable: false,
@@ -3190,4 +3191,135 @@ test('client acceptance block is read-only for completed/archived cards and hidd
   await bootPlain.settle(5);
   assert.equal(findAll(bootPlain.tree(), node => hasClass(node, 'tc-acceptance')).length, 0);
   bootPlain.unmount();
+});
+
+test('client settings defaults clarify mode to light and exposes rounds only for thorough', async () => {
+  let saved = null;
+  const emptyCatalog = { providers: [], errors: [], defaultRoute: null };
+  const boot = bootClient({
+    cards: [],
+    onSettings: () => ({ ok: true, settings: {}, defaults: {}, modelCatalog: emptyCatalog, writable: true }),
+    onAction: body => {
+      if (body.action !== 'saveSettings') return undefined;
+      saved = body;
+      return { ok: true, settings: body.settings, defaults: {}, modelCatalog: emptyCatalog, writable: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0]);
+  let tree = boot.tree();
+  const modeSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-clarifyMode')[0];
+  const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
+  assert.equal(modeSelect().props.value, 'light');
+  assert.equal(rounds(), undefined);
+  assert.ok(textOf(tree).includes('功课优先'));
+  assert.ok(textOf(tree).includes('当前为功课优先'));
+  boot.change(modeSelect(), 'thorough');
+  tree = boot.tree();
+  assert.ok(rounds(), 'thorough shows numeric round controls');
+  assert.equal(String(rounds().props.value), '3');
+  assert.equal(String(findAll(tree, node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxQuestions')[0].props.value), '6');
+  boot.submit(findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-settings-form'))[0]);
+  await boot.settle();
+  assert.ok(saved);
+  assert.equal(saved.settings.clarifyMode, 'thorough');
+  assert.equal(saved.settings.clarifyMaxRounds, 3);
+  assert.equal(saved.settings.clarifyMaxQuestions, 6);
+  boot.unmount();
+});
+
+test('client detail shows requirement acceptance label and deliverable/how-to-run with copy', async () => {
+  const longDeliverable = '可打开的页面'.repeat(80);
+  const summary = summaryCard({ id: 'howto-card', title: '成品卡片', requirement: '需求', research: { status: 'ok', at: 1, sourceCount: 1 } });
+  const full = {
+    ...summary,
+    research: {
+      status: 'ok', at: 1, sources: [],
+      dossier: { deliverable: longDeliverable, howToRun: 'npm run dev', acceptance: [] },
+    },
+    acceptanceItems: [{
+      id: 'a1', text: '页面能打开', source: 'requirement', machineVerdict: '', machineEvidence: '',
+      humanChecked: false, humanCheckedAt: null,
+    }],
+    history: [],
+  };
+  const copies = [];
+  const boot = bootClient({
+    cards: [summary],
+    navigator: { clipboard: { writeText: async text => { copies.push(text); } } },
+    onDetail: () => ({ ok: true, card: full }),
+  });
+  await boot.settle();
+  const show = findAll(boot.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(show);
+  boot.click(show);
+  await boot.settle(5);
+  const tree = boot.tree();
+  const howto = findAll(tree, node => hasClass(node, 'tc-howto'))[0];
+  assert.ok(howto);
+  const howtoText = textOf(howto);
+  assert.match(howtoText, /成品面/);
+  assert.match(howtoText, /怎么跑起来看/);
+  assert.match(howtoText, /…/);
+  const buttons = findAll(howto, node => node.type === 'button' && hasClass(node, 'tc-howto-copy-btn'));
+  assert.equal(buttons.length, 2);
+  assert.match(String(buttons[0].props['aria-label']), /复制：成品面/);
+  boot.click(buttons[0]);
+  await boot.settle();
+  assert.deepEqual(copies, [longDeliverable], 'copy uses the full raw text, not the clipped display text');
+  assert.ok(textOf(boot.tree()).includes('已复制'));
+  const acceptance = findAll(boot.tree(), node => hasClass(node, 'tc-acceptance'))[0];
+  assert.ok(acceptance);
+  const source = findAll(acceptance, node => hasClass(node, 'tc-acceptance-source'))[0];
+  assert.equal(textOf(source), '需求');
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && hasClass(node, 'tc-howto-copy-btn'))[1]);
+  await boot.settle();
+  assert.equal(copies[1], 'npm run dev');
+  boot.unmount();
+});
+
+test('client copy feedback handles clipboard rejection, missing navigator, and absent dossier', async () => {
+  const summary = summaryCard({ id: 'howto-fail', title: '复制失败卡', requirement: '需求' });
+  const full = {
+    ...summary,
+    research: { status: 'ok', at: 1, sources: [], dossier: { deliverable: '', howToRun: 'npm start', acceptance: [] } },
+    history: [],
+  };
+  const openDetail = async boot => {
+    await boot.settle();
+    const show = findAll(boot.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+    assert.ok(show);
+    boot.click(show);
+    await boot.settle(5);
+  };
+  const rejecting = bootClient({
+    cards: [summary],
+    navigator: { clipboard: { writeText: async () => { throw new Error('denied'); } } },
+    onDetail: () => ({ ok: true, card: full }),
+  });
+  await openDetail(rejecting);
+  assert.equal(findAll(rejecting.tree(), node => hasClass(node, 'tc-howto-row')).length, 1);
+  rejecting.click(findAll(rejecting.tree(), node => node.type === 'button' && hasClass(node, 'tc-howto-copy-btn'))[0]);
+  await rejecting.settle();
+  assert.ok(textOf(rejecting.tree()).includes('复制失败，请手动选择文本复制'));
+  rejecting.unmount();
+
+  const missing = bootClient({
+    cards: [summary],
+    onDetail: () => ({ ok: true, card: full }),
+  });
+  await openDetail(missing);
+  missing.click(findAll(missing.tree(), node => node.type === 'button' && hasClass(node, 'tc-howto-copy-btn'))[0]);
+  await missing.settle();
+  assert.ok(textOf(missing.tree()).includes('复制失败，请手动选择文本复制'));
+  missing.unmount();
+
+  const plain = summaryCard({ id: 'howto-plain', title: '无功课卡', requirement: '需求' });
+  const plainBoot = bootClient({
+    cards: [plain],
+    onDetail: () => ({ ok: true, card: { ...plain, research: null, history: [] } }),
+  });
+  await openDetail(plainBoot);
+  assert.equal(findAll(plainBoot.tree(), node => hasClass(node, 'tc-howto')).length, 0);
+  plainBoot.unmount();
 });

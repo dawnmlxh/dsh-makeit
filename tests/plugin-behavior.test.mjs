@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { apply } from '../index.js';
+import { apply, clarifyPolicy } from '../index.js';
 import { TaskCardStore } from '../lib/store.js';
 
 /** 启动真实 apply() 并通过捕获的 /makeit/api handler 发请求，覆盖设置保存与启动预校验的端到端行为。 */
@@ -165,6 +165,68 @@ test('start pre-validates the card session model and creates no session when it 
   assert.deepEqual(selectCalls, [{ sessionId: 'sess-1', provider: 'real', model: 'real-model' }]);
   assert.equal(promptCalls.length, 1);
   assert.deepEqual(valid.json.card.sessions, ['sess-1']);
+});
+
+test('clarifyPolicy defaults to light and only honors thorough configuration explicitly', () => {
+  assert.deepEqual(clarifyPolicy({ clarifyMaxQuestions: 6 }), {
+    mode: 'light', autoRounds: false, maxRounds: 2, maxQuestions: 3,
+  });
+  assert.deepEqual(clarifyPolicy({ clarifyMaxQuestions: 2 }), {
+    mode: 'light', autoRounds: false, maxRounds: 2, maxQuestions: 2,
+  });
+  assert.deepEqual(clarifyPolicy({
+    clarifyMode: 'thorough', clarifyAutoRounds: true, clarifyMaxRounds: 5, clarifyMaxQuestions: 8,
+  }, {}), {
+    mode: 'thorough', autoRounds: true, maxRounds: 5, maxQuestions: 8,
+  });
+  assert.deepEqual(clarifyPolicy({
+    clarifyMode: 'thorough', clarifyAutoRounds: true, clarifyMaxRounds: 5, clarifyMaxQuestions: 8,
+  }, { autoRounds: false }), {
+    mode: 'thorough', autoRounds: false, maxRounds: 5, maxQuestions: 8,
+  });
+  assert.deepEqual(clarifyPolicy({
+    clarifyMode: 'thorough', clarifyAutoRounds: false, clarifyMaxRounds: 4, clarifyMaxQuestions: 6,
+  }, {}), {
+    mode: 'thorough', autoRounds: false, maxRounds: 4, maxQuestions: 6,
+  });
+});
+
+test('clarify mode defaults to light and saves through real apply() settings', async t => {
+  const configEditor = {
+    async edit(_entry, change) {
+      const base = { ...liveConfig };
+      const next = await change(base);
+      for (const key of Object.keys(liveConfig)) delete liveConfig[key];
+      Object.assign(liveConfig, next);
+      return next;
+    },
+  };
+  const { liveConfig, handler } = await bootPlugin(t, {
+    config: {},
+    services: { configEditor, llm: { listProviders: () => [], listModels: () => [] } },
+  });
+  const initial = await request(handler, { action: 'settings' });
+  assert.equal(initial.status, 200, initial.text);
+  assert.equal(initial.json.settings.clarifyMode, 'light');
+
+  const saved = await request(handler, {
+    action: 'saveSettings',
+    settings: { clarifyMode: 'thorough', clarifyMaxRounds: 5, clarifyMaxQuestions: 7 },
+  });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.json.settings.clarifyMode, 'thorough');
+  assert.equal(saved.json.settings.clarifyMaxRounds, 5);
+  assert.equal(liveConfig.clarifyMode, 'thorough');
+
+  const back = await request(handler, { action: 'saveSettings', settings: { clarifyMode: 'light' } });
+  assert.equal(back.status, 200, back.text);
+  assert.equal(back.json.settings.clarifyMode, 'light');
+  assert.equal(liveConfig.clarifyMode, 'light');
+
+  const bad = await request(handler, { action: 'saveSettings', settings: { clarifyMode: 'aggressive' } });
+  assert.equal(bad.status, 400, bad.text);
+  assert.match(bad.json.error, /需求澄清方式必须是 light 或 thorough 之一/);
+  assert.equal(liveConfig.clarifyMode, 'light');
 });
 
 test('acceptance checklist blocks approve until every item is checked through real apply() + handler', async t => {

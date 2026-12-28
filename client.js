@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
     const PREFETCH_VISIBLE_LIMIT = 24;
     const DEFAULT_SETTINGS = {
       clarifyEnabled: true,
+      clarifyMode: 'light',
       clarifyAutoRounds: true,
       clarifyMaxRounds: 3,
       clarifyMaxQuestions: 6,
@@ -212,6 +213,7 @@ window.__ModuleLoader__.load({
     }
 
     const ENTRY_LOCATION_VALUES = ['both', 'sidebar', 'settings'];
+    const CLARIFY_MODES = ['light', 'thorough'];
     const UI_LANGUAGE_VALUES = ['auto', 'zh', 'en'];
     let sharedUiLanguageOverride = ''; // '' means follow DSH locale
     const sharedLanguageListeners = new Set();
@@ -378,6 +380,7 @@ window.__ModuleLoader__.load({
         }
       }
       if (ENTRY_LOCATION_VALUES.includes(source.entryLocation)) result.entryLocation = source.entryLocation;
+      if (CLARIFY_MODES.includes(source.clarifyMode)) result.clarifyMode = source.clarifyMode;
       if (UI_LANGUAGE_VALUES.includes(source.uiLanguage)) result.uiLanguage = source.uiLanguage;
       if (typeof source.researchSearchProvider === 'string') result.researchSearchProvider = source.researchSearchProvider.trim();
       for (const key of SETTING_STRING_KEYS) {
@@ -396,6 +399,7 @@ window.__ModuleLoader__.load({
       const value = normalizeSettings(settings);
       const form = {
         clarifyEnabled: value.clarifyEnabled === true,
+        clarifyMode: value.clarifyMode,
         autoJudgeEnabled: value.autoJudgeEnabled === true,
         defaultStartNewSession: value.defaultStartNewSession === true,
         researchEnabled: value.researchEnabled === true,
@@ -421,6 +425,7 @@ window.__ModuleLoader__.load({
     function formToSettings(form) {
       const payload = {
         clarifyEnabled: form.clarifyEnabled === true,
+        clarifyMode: CLARIFY_MODES.includes(form.clarifyMode) ? form.clarifyMode : 'light',
         autoJudgeEnabled: form.autoJudgeEnabled === true,
         defaultStartNewSession: form.defaultStartNewSession === true,
         researchEnabled: form.researchEnabled === true,
@@ -673,6 +678,7 @@ window.__ModuleLoader__.load({
         acceptanceHeading: '验收点（{checked}/{total}）',
         acceptanceCheckboxAria: '验收点：{text}',
         acceptanceSourceResearch: '功课',
+        acceptanceSourceRequirement: '需求',
         acceptanceSourceRework: '返工单',
         acceptanceVerdictMet: '已满足',
         acceptanceVerdictUnmet: '未满足',
@@ -682,6 +688,11 @@ window.__ModuleLoader__.load({
         acceptanceDisabledCompleted: '已完成，取消完成确认后才能修改验收点',
         acceptanceDisabledArchived: '已归档，恢复后才能修改验收点',
         acceptanceDisabledDeleted: '卡片在回收站，恢复后才能修改验收点',
+        acceptanceHowToDeliverable: '成品面',
+        acceptanceHowToRun: '怎么跑起来看',
+        acceptanceHowToCopy: '复制',
+        acceptanceHowToCopied: '已复制',
+        acceptanceHowToCopyFailed: '复制失败，请手动选择文本复制',
         historyAcceptanceChecked: '确认验收点',
         historyAcceptanceUnchecked: '取消确认验收点',
         historyMachineVerified: '模型/Agent 验收通过',
@@ -949,6 +960,11 @@ window.__ModuleLoader__.load({
         settingsSectionUi: '界面与入口',
         settingClarifyEnabled: '创建前自动澄清需求',
         settingClarifyEnabledHint: '关闭后点击创建会直接进入需求确认，不调用模型追问。',
+        settingClarifyMode: '需求澄清方式',
+        clarifyModeLight: '功课优先：最多 1 轮、每轮 ≤3 题，只问影响成品面的取舍（默认）',
+        clarifyModeThorough: '多问细抠：可配置轮数与每轮题数',
+        settingClarifyModeHint: '功课查得到的不再问；用户明显不耐烦时直接收敛',
+        settingClarifyLightHint: '当前为功课优先：最多 1 轮、每轮 ≤3 题；切到「多问细抠」可调轮数与每轮题数。',
         settingClarifyAutoRounds: '自动选择澄清轮数',
         settingClarifyAutoRoundsHint: '开启后由模型按需求复杂度决定问几轮（安全上限 8 轮），不会在固定第 3 轮强行结束；关闭后严格按下方最多轮数。',
         settingUiLanguage: '插件界面语言',
@@ -1235,6 +1251,7 @@ window.__ModuleLoader__.load({
         acceptanceHeading: 'Acceptance points ({checked}/{total})',
         acceptanceCheckboxAria: 'Acceptance point: {text}',
         acceptanceSourceResearch: 'Research',
+        acceptanceSourceRequirement: 'Requirement',
         acceptanceSourceRework: 'Rework brief',
         acceptanceVerdictMet: 'Met',
         acceptanceVerdictUnmet: 'Unmet',
@@ -1244,6 +1261,11 @@ window.__ModuleLoader__.load({
         acceptanceDisabledCompleted: 'Completed; revoke completion sign-off before changing acceptance points',
         acceptanceDisabledArchived: 'Archived; restore before changing acceptance points',
         acceptanceDisabledDeleted: 'In Trash; restore before changing acceptance points',
+        acceptanceHowToDeliverable: 'Deliverable',
+        acceptanceHowToRun: 'How to run it',
+        acceptanceHowToCopy: 'Copy',
+        acceptanceHowToCopied: 'Copied',
+        acceptanceHowToCopyFailed: 'Copy failed — select the text and copy manually',
         historyAcceptanceChecked: 'Acceptance point checked',
         historyAcceptanceUnchecked: 'Acceptance point unchecked',
         historyMachineVerified: 'Model/agent verified',
@@ -1511,6 +1533,11 @@ window.__ModuleLoader__.load({
         settingsSectionUi: 'Interface and entry point',
         settingClarifyEnabled: 'Clarify requirements before creating',
         settingClarifyEnabledHint: 'When off, Create goes straight to requirement confirmation without model questions.',
+        settingClarifyMode: 'Clarification mode',
+        clarifyModeLight: 'Research-first: at most 1 round, up to 3 questions, only trade-offs affecting the deliverable (default)',
+        clarifyModeThorough: 'Detailed: configurable rounds and questions per round',
+        settingClarifyModeHint: 'Never ask what research already answers; converge immediately when the user is clearly impatient',
+        settingClarifyLightHint: 'Currently research-first: at most 1 round and 3 questions. Switch to "Detailed" to tune rounds and questions per round.',
         settingClarifyAutoRounds: 'Auto-select clarification rounds',
         settingClarifyAutoRoundsHint: 'The model decides how many rounds are needed (safety cap 8) and never stops just because round 3 arrived. Turn off to use the fixed max below.',
         settingUiLanguage: 'Plugin UI language',
@@ -1860,6 +1887,12 @@ window.__ModuleLoader__.load({
       ".tc-callout-success{border-left-color:var(--dsw-alias-state-success-primary);background:var(--dsw-alias-bg-base);}",
       ".tc-callout-info{border-left-color:var(--tc-brand);background:var(--dsw-alias-bg-base);}",
       ".tc-callout-error{border-left-color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-base);}",
+      ".tc-howto{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-howto-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;}",
+      ".tc-howto-copy{display:flex;flex:1 1 auto;flex-direction:column;gap:4px;min-width:0;color:var(--tc-text);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-howto-label{font-size:12px;font-weight:600;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-howto-text{min-width:0;overflow-wrap:anywhere;}",
+      ".tc-howto-copy-btn{flex:0 0 auto;min-height:28px;padding:0 8px;font-size:12px;}",
       ".tc-acceptance{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
       ".tc-acceptance-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;min-width:0;}",
       ".tc-acceptance-list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none;min-width:0;}",
@@ -4720,6 +4753,29 @@ window.__ModuleLoader__.load({
             }
           };
 
+          const copyHowToText = value => {
+            const fail = () => {
+              if (aliveRef.current) setActionError(text.acceptanceHowToCopyFailed);
+            };
+            try {
+              if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+                fail();
+                return;
+              }
+              Promise.resolve(navigator.clipboard.writeText(String(value || ''))).then(
+                () => {
+                  if (aliveRef.current) {
+                    setActionError('');
+                    setNotice(text.acceptanceHowToCopied);
+                  }
+                },
+                fail,
+              );
+            } catch {
+              fail();
+            }
+          };
+
           const resetCardFilters = () => {
             setStatusFilter('all');
             setCardQuery('');
@@ -5748,6 +5804,34 @@ window.__ModuleLoader__.load({
                         : null)
                   : null;
 
+              const howToDossier = view.research && typeof view.research === 'object'
+                && view.research.dossier && typeof view.research.dossier === 'object'
+                ? view.research.dossier
+                : null;
+              const howToDeliverable = howToDossier && typeof howToDossier.deliverable === 'string'
+                ? howToDossier.deliverable.trim()
+                : '';
+              const howToRun = howToDossier && typeof howToDossier.howToRun === 'string'
+                ? howToDossier.howToRun.trim()
+                : '';
+              const clipHowTo = value => (value.length > 300 ? `${value.slice(0, 300)}…` : value);
+              const renderHowToLine = (label, raw) => (raw
+                ? h('div', { className: 'tc-howto-row' },
+                    h('div', { className: 'tc-howto-copy' },
+                      h('span', { className: 'tc-howto-label' }, `${label}：`),
+                      h('span', { className: 'tc-howto-text' }, clipHowTo(raw))),
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost tc-howto-copy-btn',
+                      'aria-label': `${text.acceptanceHowToCopy}：${label}`,
+                      onClick: () => copyHowToText(raw),
+                    }, text.acceptanceHowToCopy))
+                : null);
+              const howToBlock = heavyReady && howToDossier && (howToDeliverable || howToRun)
+                ? h('div', { className: 'tc-howto' },
+                    renderHowToLine(text.acceptanceHowToDeliverable, howToDeliverable),
+                    renderHowToLine(text.acceptanceHowToRun, howToRun))
+                : null;
               const acceptanceItems = Array.isArray(view.acceptanceItems) ? view.acceptanceItems : [];
               const acceptanceChecked = acceptanceItems.filter(item => item && item.humanChecked === true).length;
               const acceptanceDisabledReason = detailDeleted
@@ -5777,7 +5861,11 @@ window.__ModuleLoader__.load({
                       const verdict = entry.machineVerdict === 'met' || entry.machineVerdict === 'unmet' || entry.machineVerdict === 'uncertain'
                         ? entry.machineVerdict
                         : '';
-                      const sourceLabel = entry.source === 'rework' ? text.acceptanceSourceRework : text.acceptanceSourceResearch;
+                      const sourceLabel = entry.source === 'rework'
+                        ? text.acceptanceSourceRework
+                        : entry.source === 'requirement'
+                          ? text.acceptanceSourceRequirement
+                          : text.acceptanceSourceResearch;
                       const itemText = String(entry.text || '');
                       const aria = `${fillTemplate(text.acceptanceCheckboxAria, { text: itemText })}${acceptanceDisabledReason ? `（${acceptanceDisabledReason}）` : ''}`;
                       const title = acceptanceDisabledReason ? `${itemText}（${acceptanceDisabledReason}）` : itemText;
@@ -5843,6 +5931,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'tc-callout-label' }, text.dissentLabel),
                     `${detailAuto.status === 'incomplete' ? text.perceiveIncomplete : text.perceiveUncertain}${detailAuto.reason || ''}\n${text.dissentFrozenNote}`) : null,
                   detailShowLiveNote ? h('div', { className: 'tc-live-note', role: 'status' }, text.perceiveRunning) : null,
+                  howToBlock,
                   acceptanceBlock,
                   h('div', { className: 'tc-sessions' },
                     h('span', { className: 'tc-label' }, text.sessionsLabel),
@@ -6759,10 +6848,18 @@ window.__ModuleLoader__.load({
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionClarify),
                   toggleSettingField('clarifyEnabled', text.settingClarifyEnabled, text.settingClarifyEnabledHint),
-                  toggleSettingField('clarifyAutoRounds', text.settingClarifyAutoRounds, text.settingClarifyAutoRoundsHint),
-                  h('div', { className: 'tc-settings-grid' },
-                    numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 15),
-                    numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 12)),
+                  selectSettingField('clarifyMode', text.settingClarifyMode, [
+                    h('option', { key: 'light', value: 'light' }, text.clarifyModeLight),
+                    h('option', { key: 'thorough', value: 'thorough' }, text.clarifyModeThorough),
+                  ], text.settingClarifyModeHint),
+                  ...(settingsForm.clarifyMode === 'thorough'
+                    ? [
+                        toggleSettingField('clarifyAutoRounds', text.settingClarifyAutoRounds, text.settingClarifyAutoRoundsHint),
+                        h('div', { className: 'tc-settings-grid' },
+                          numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 15),
+                          numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 12)),
+                      ]
+                    : [h('span', { className: 'tc-setting-hint' }, text.settingClarifyLightHint)]),
                   numberSettingField('skillRecommendationCount', text.settingSkillRecommendationCount, 1, 50),
                   h('span', { className: 'tc-setting-hint' }, text.settingSkillRecommendationCountHint)),
                 h('fieldset', { className: 'tc-settings-group' },

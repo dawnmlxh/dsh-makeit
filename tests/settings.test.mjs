@@ -17,8 +17,10 @@ const ABSOLUTE_DATA_FILE = process.platform === 'win32'
 test('readSettings reads plain values and live refs, falling back to defaults', () => {
   assert.deepEqual(readSettings(undefined), SETTING_DEFAULTS);
   assert.deepEqual(readSettings({ unknown: 1 }), SETTING_DEFAULTS);
+  assert.equal(SETTING_DEFAULTS.clarifyMode, 'light');
   const live = readSettings({
     clarifyEnabled: { get: () => false },
+    clarifyMode: { get: () => 'thorough' },
     clarifyMaxRounds: { get: () => 5 },
     clarifyMaxQuestions: { get: () => 4 },
     autoJudgeEnabled: { get: () => false },
@@ -34,6 +36,7 @@ test('readSettings reads plain values and live refs, falling back to defaults', 
     entryLocation: { get: () => 'settings' },
   });
   assert.equal(live.clarifyEnabled, false);
+  assert.equal(live.clarifyMode, 'thorough');
   assert.equal(live.clarifyMaxRounds, 5);
   assert.equal(live.clarifyMaxQuestions, 4);
   assert.equal(live.autoJudgeEnabled, false);
@@ -52,6 +55,7 @@ test('readSettings reads plain values and live refs, falling back to defaults', 
 test('readSettings ignores malformed stored values and keeps the matching default', () => {
   const read = readSettings({
     clarifyEnabled: 'yes',
+    clarifyMode: 'aggressive',
     clarifyMaxRounds: 0,
     clarifyMaxQuestions: 99,
     autoJudgeEnabled: null,
@@ -108,6 +112,8 @@ test('validateSettingsPatch merges partial patches and rejects bad values with f
   assert.throws(() => validateSettingsPatch({ pollIntervalMs: 999 }), /刷新间隔.*1000–60000/);
   assert.throws(() => validateSettingsPatch({ modelTimeoutMs: 300001 }), /模型调用超时.*5000–300000/);
   assert.throws(() => validateSettingsPatch({ clarifyEnabled: 'true' }), /自动澄清/);
+  assert.throws(() => validateSettingsPatch({ clarifyMode: 'aggressive' }), /需求澄清方式必须是 light 或 thorough 之一/);
+  assert.throws(() => validateSettingsPatch({ clarifyMode: 1 }), /需求澄清方式必须是 light 或 thorough 之一/);
   assert.throws(() => validateSettingsPatch({ dataFile: 'relative/cards.json' }), /绝对路径/);
   assert.throws(() => validateSettingsPatch({ dataFile: 123 }), /数据文件路径/);
 });
@@ -183,6 +189,18 @@ test('validateSettingsPatch accepts the three entry locations and rejects anythi
   assert.equal(kept.entryLocation, 'settings');
   assert.throws(() => validateSettingsPatch({ entryLocation: 'topbar' }), /both、sidebar 或 settings/);
   assert.throws(() => validateSettingsPatch({ entryLocation: true }), /入口显示位置必须是字符串/);
+});
+
+test('validateSettingsPatch accepts light and thorough clarification modes and keeps them on partial patches', () => {
+  assert.equal(validateSettingsPatch({ clarifyMode: ' light ' }).clarifyMode, 'light');
+  const thorough = validateSettingsPatch({ clarifyMode: ' thorough ' });
+  assert.equal(thorough.clarifyMode, 'thorough');
+  assert.equal(thorough.clarifyAutoRounds, SETTING_DEFAULTS.clarifyAutoRounds);
+  const kept = validateSettingsPatch({ clarifyMaxRounds: 4 }, thorough);
+  assert.equal(kept.clarifyMode, 'thorough');
+  assert.equal(kept.clarifyMaxRounds, 4);
+  assert.equal(readSettings({ clarifyMode: ' thorough ' }).clarifyMode, 'thorough');
+  assert.equal(readSettings({ clarifyMode: 'bogus' }).clarifyMode, 'light');
 });
 
 test('resolveDataFilePath uses the default for empty values and resolves configured paths', () => {

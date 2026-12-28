@@ -331,6 +331,89 @@ test('POST create resolves research with originalRequirement after clarify refin
   assert.equal(created.json.card.research.status, 'ok');
 });
 
+test('POST create derives requirement acceptance when research has no acceptance items', async t => {
+  const { ops } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const derivedInputs = [];
+  const handler = createTaskCardsHandler(ops, {
+    researchResolver: async () => ({
+      status: 'ok', queries: [], sources: [], dossier: { deliverable: '可打开的页面', acceptance: [] }, at: 1,
+    }),
+    acceptanceDeriver: async input => {
+      derivedInputs.push(input);
+      return ['页面能打开', '按钮能点'];
+    },
+  });
+  const created = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'create',
+      title: '兜底验收',
+      requirement: '做一个页面',
+      language: 'zh',
+      sessionId: 'sess-derive',
+    },
+  });
+  assert.equal(created.status, 200, created.text);
+  assert.deepEqual(derivedInputs, [{
+    requirement: '做一个页面',
+    title: '兜底验收',
+    language: 'zh',
+    sessionId: 'sess-derive',
+  }]);
+  assert.deepEqual(created.json.card.acceptanceItems.map(item => ({ text: item.text, source: item.source })), [
+    { text: '页面能打开', source: 'requirement' },
+    { text: '按钮能点', source: 'requirement' },
+  ]);
+  const stored = await ops.requireCard(created.json.card.id);
+  assert.deepEqual(stored.requirementAcceptance, ['页面能打开', '按钮能点']);
+});
+
+test('POST create skips acceptance derivation when research already has acceptance items', async t => {
+  const { ops } = await setup(t, async () => ({ sessionId: 'unused' }));
+  let derivedCalls = 0;
+  const handler = createTaskCardsHandler(ops, {
+    researchResolver: async () => ({
+      status: 'ok', queries: [], sources: [], dossier: { deliverable: '搜索页', acceptance: ['能搜索'] }, at: 1,
+    }),
+    acceptanceDeriver: async () => {
+      derivedCalls += 1;
+      return ['不应使用'];
+    },
+  });
+  const created = await request(handler, {
+    method: 'POST',
+    body: { action: 'create', title: '有功课验收点', requirement: '做一个搜索页' },
+  });
+  assert.equal(created.status, 200, created.text);
+  assert.equal(derivedCalls, 0);
+  assert.deepEqual(created.json.card.acceptanceItems.map(item => ({ text: item.text, source: item.source })), [
+    { text: '能搜索', source: 'research' },
+  ]);
+});
+
+test('POST create still succeeds with empty acceptance when derivation throws or returns non-array', async t => {
+  const { ops } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const throwingHandler = createTaskCardsHandler(ops, {
+    acceptanceDeriver: async () => { throw new Error('derive model down'); },
+  });
+  const created = await request(throwingHandler, {
+    method: 'POST',
+    body: { action: 'create', title: '派生失败', requirement: '需求仍能建卡' },
+  });
+  assert.equal(created.status, 200, created.text);
+  assert.deepEqual(created.json.card.acceptanceItems, []);
+
+  const nonArrayHandler = createTaskCardsHandler(ops, {
+    acceptanceDeriver: async () => 'not-an-array',
+  });
+  const second = await request(nonArrayHandler, {
+    method: 'POST',
+    body: { action: 'create', title: '派生非数组', requirement: '需求仍能建卡二' },
+  });
+  assert.equal(second.status, 200, second.text);
+  assert.deepEqual(second.json.card.acceptanceItems, []);
+});
+
 test('POST create with start sends prompt via starter; revise unchecks and starts a session', async t => {
   const calls = [];
   const { ops, handler } = await setup(t, async args => {

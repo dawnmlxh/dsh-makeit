@@ -168,7 +168,7 @@ test('work job manager enforces configurable concurrency (default 3), queues res
     manager.dispose();
     assert.ok(maxSeen <= 3);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
