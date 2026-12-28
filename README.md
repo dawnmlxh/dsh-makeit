@@ -212,7 +212,7 @@ docs/                 功能细节与设计文档
 ```sh
 npm install                                 # 或 npm ci；安装 @huggingface/tokenizers 与测试用 devDependencies
 python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs 生成 DOCX / PDF 测试样本
-node --test                                 # 运行全部测试（当前 286 条）
+node --test                                 # 运行全部测试（当前 287 条）
 ```
 
 - CI 使用 Node 24 + `npm ci`（依赖由 `package-lock.json` 锁定）与 Python 3.12 + `python-docx` / `pymupdf`；修改依赖后请同步提交 lockfile。
