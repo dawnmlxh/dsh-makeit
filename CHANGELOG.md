@@ -2,6 +2,17 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.9] - 2026-12-28
+
+### Added
+
+- **输入框智能补全（ghost text）**：原始需求输入框停笔 600ms 后续写想法；返工反馈框空框聚焦时按判定理由、未满足/未勾选验收点与完成说明预测一句具体反馈。灰字覆盖层展示，Tab 接受、Esc 取消并冷却当前前缀，绝不自动提交或创建卡片；支持 IME 组合保护、仅光标在末尾且无选区时显示、过期请求丢弃、同一前缀 LRU 缓存 ≤30 条。只用澄清模型，失败/超时静默隐藏不阻塞输入；设置新增 `inputPredictionEnabled`（默认开启，界面与入口组可关闭）。
+- **补全 HTTP 动作与纯 Node 模块**：新增 `POST {action:'predictInput', field, text, title?, cardId?, language?, sessionId?}`（返回 `{ok:true, suggestion}`，缺 predictor 也返回空建议且永不 400）；新增 `lib/predict.js` 负责需求续写提示词、返工反馈预测提示词、`sanitizeSuggestion` 与 `predictInput`；`index.js` 的 `predictor` 统一接入。
+
+### Changed
+
+- 设置配置字段 43 → 44（新增 `inputPredictionEnabled`，默认 `true`；`lib/settings.js`、`Config` schema、客户端设置表单与文档同步）。
+
 ## [1.4.8] - 2026-12-28
 
 ### Added

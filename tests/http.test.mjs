@@ -950,3 +950,64 @@ test('setAcceptance updates detail items, list counts and gates approve through 
   assert.equal(approved.json.card.completed, true);
   assert.ok(approved.json.card.acceptanceItems.every(item => item.humanChecked === true));
 });
+
+test('predictInput returns predictor suggestion, falls back to requirement and never returns 400', async t => {
+  const { ops } = await setup(t);
+  const calls = [];
+  const handler = createTaskCardsHandler(ops, {
+    predictor: async input => {
+      calls.push(input);
+      return input.field === 'feedback' ? '请先修复按钮点击无反应' : '，支持拖拽上传';
+    },
+  });
+  const requirement = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'predictInput',
+      field: 'unexpected',
+      text: '做一个页面',
+      title: '  页面标题  ',
+      cardId: 'card-1',
+      language: 'zh',
+      sessionId: 'sess-predict',
+    },
+  });
+  assert.equal(requirement.status, 200, requirement.text);
+  assert.equal(requirement.json.ok, true);
+  assert.equal(requirement.json.suggestion, '，支持拖拽上传');
+  assert.deepEqual(calls[0], {
+    field: 'requirement',
+    text: '做一个页面',
+    title: '页面标题',
+    cardId: 'card-1',
+    language: 'zh',
+    sessionId: 'sess-predict',
+  });
+
+  const feedback = await request(handler, {
+    method: 'POST',
+    body: { action: 'predictInput', field: 'feedback', text: '', cardId: 'card-1' },
+  });
+  assert.equal(feedback.status, 200, feedback.text);
+  assert.equal(feedback.json.suggestion, '请先修复按钮点击无反应');
+  assert.equal(calls[1].field, 'feedback');
+  assert.equal(calls[1].cardId, 'card-1');
+
+  const withoutPredictor = createTaskCardsHandler(ops);
+  const empty = await request(withoutPredictor, {
+    method: 'POST',
+    body: { action: 'predictInput', field: 'requirement', text: '做一个页面' },
+  });
+  assert.equal(empty.status, 200, empty.text);
+  assert.deepEqual(empty.json, { ok: true, suggestion: '' });
+
+  const throwing = createTaskCardsHandler(ops, {
+    predictor: async () => { throw new Error('predictor failed'); },
+  });
+  const failed = await request(throwing, {
+    method: 'POST',
+    body: { action: 'predictInput', field: 'requirement', text: '做一个页面' },
+  });
+  assert.equal(failed.status, 200, failed.text);
+  assert.deepEqual(failed.json, { ok: true, suggestion: '' });
+});

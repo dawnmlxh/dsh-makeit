@@ -320,6 +320,13 @@ function bootClient(options = {}) {
   const runtime = createReactRuntime();
   const fetchCalls = [];
   const listeners = new Map();
+  const fakeTimers = { now: 0, seq: 0, pending: new Map() };
+  const fakeSetTimeout = (fn, ms = 0, ...args) => {
+    const id = ++fakeTimers.seq;
+    fakeTimers.pending.set(id, { fn, at: fakeTimers.now + Math.max(0, Number(ms) || 0), args });
+    return id;
+  };
+  const fakeClearTimeout = id => { fakeTimers.pending.delete(id); };
   const state = {
     cards: options.cards || [],
     windowEvents: [],
@@ -424,8 +431,8 @@ function bootClient(options = {}) {
         });
       }
     },
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
     setInterval: () => 0,
     clearInterval: () => {},
     requestAnimationFrame: cb => {
@@ -527,9 +534,13 @@ function bootClient(options = {}) {
     runtime.act(() => node.props.onClick({ preventDefault() {}, stopPropagation() {} }));
   }
 
-  function change(node, value) {
+  function change(node, value, extra = {}) {
     assert.equal(typeof node?.props?.onChange, 'function', 'node has onChange');
-    runtime.act(() => node.props.onChange({ target: { value, checked: value === true } }));
+    runtime.act(() => node.props.onChange({
+      target: { value, checked: value === true, ...extra },
+      currentTarget: { value, ...extra },
+      nativeEvent: extra.nativeEvent || {},
+    }));
   }
 
   function submit(node) {
@@ -539,7 +550,62 @@ function bootClient(options = {}) {
 
   function keydown(node, key) {
     assert.equal(typeof node?.props?.onKeyDown, 'function', 'node has onKeyDown');
-    runtime.act(() => node.props.onKeyDown({ key, preventDefault() {}, stopPropagation() {} }));
+    const event = {
+      key,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+    };
+    runtime.act(() => node.props.onKeyDown(event));
+    return event;
+  }
+
+  function focus(node, extra = {}) {
+    assert.equal(typeof node?.props?.onFocus, 'function', 'node has onFocus');
+    runtime.act(() => node.props.onFocus({
+      target: { value: node.props?.value ?? '', ...extra },
+      currentTarget: { value: node.props?.value ?? '', ...extra },
+    }));
+  }
+
+  function blur(node, extra = {}) {
+    assert.equal(typeof node?.props?.onBlur, 'function', 'node has onBlur');
+    runtime.act(() => node.props.onBlur({
+      target: { value: node.props?.value ?? '', ...extra },
+      currentTarget: { value: node.props?.value ?? '', ...extra },
+    }));
+  }
+
+  function compositionStart(node) {
+    assert.equal(typeof node?.props?.onCompositionStart, 'function', 'node has onCompositionStart');
+    runtime.act(() => node.props.onCompositionStart({
+      target: { value: node.props?.value ?? '' },
+    }));
+  }
+
+  function compositionEnd(node, value) {
+    assert.equal(typeof node?.props?.onCompositionEnd, 'function', 'node has onCompositionEnd');
+    runtime.act(() => node.props.onCompositionEnd({
+      target: { value: value ?? node.props?.value ?? '', selectionStart: String(value ?? node.props?.value ?? '').length, selectionEnd: String(value ?? node.props?.value ?? '').length },
+    }));
+  }
+
+  async function advanceTimers(ms = 0) {
+    const target = fakeTimers.now + Math.max(0, Number(ms) || 0);
+    for (;;) {
+      let next = null;
+      for (const [id, item] of fakeTimers.pending) {
+        if (item.at > target) continue;
+        if (!next || item.at < next.item.at || (item.at === next.item.at && id < next.id)) next = { id, item };
+      }
+      if (!next) break;
+      fakeTimers.pending.delete(next.id);
+      fakeTimers.now = next.item.at;
+      runtime.act(() => { next.item.fn(...next.item.args); });
+      await settle(1);
+    }
+    fakeTimers.now = Math.max(fakeTimers.now, target);
+    await settle(3);
   }
 
   function fireFocus() {
@@ -568,6 +634,11 @@ function bootClient(options = {}) {
     change,
     submit,
     keydown,
+    focus,
+    blur,
+    compositionStart,
+    compositionEnd,
+    advanceTimers,
     fireFocus,
     unmount: () => runtime.unmount(),
   };
@@ -3468,4 +3539,190 @@ test('client copy feedback handles clipboard rejection, missing navigator, and a
   await openDetail(plainBoot);
   assert.equal(findAll(plainBoot.tree(), node => hasClass(node, 'tc-howto')).length, 0);
   plainBoot.unmount();
+});
+
+test('client requirement ghost text debounces, renders overlay, accepts with Tab and dismisses with Esc', async () => {
+  const calls = [];
+  const suggestion = '，支持拖入 Excel 自动汇总';
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      calls.push(body);
+      if (body.action === 'predictInput') return { ok: true, suggestion };
+      return undefined;
+    },
+  });
+  await boot.settle();
+  let tree = boot.tree();
+  const titleInput = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-title-input')[0];
+  const textarea = () => findAll(boot.tree(), node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  boot.change(titleInput(), '报销表');
+  boot.change(textarea(), '做一个报销表');
+  await boot.advanceTimers(599);
+  assert.equal(calls.filter(body => body.action === 'predictInput').length, 0, 'debounce waits 600ms');
+  await boot.advanceTimers(1);
+  const predictCalls = () => calls.filter(body => body.action === 'predictInput');
+  assert.equal(predictCalls().length, 1);
+  assert.equal(predictCalls()[0].field, 'requirement');
+  assert.equal(predictCalls()[0].text, '做一个报销表');
+  assert.equal(predictCalls()[0].title, '报销表');
+  assert.equal(predictCalls()[0].language, 'zh');
+  tree = boot.tree();
+  const ghost = findAll(tree, node => hasClass(node, 'tc-ghost-text'))[0];
+  assert.ok(ghost, 'ghost suggestion rendered');
+  assert.equal(textOf(ghost), suggestion);
+  const overlay = findAll(tree, node => hasClass(node, 'tc-ghost-overlay'))[0];
+  assert.ok(overlay);
+  assert.equal(textOf(overlay), `做一个报销表${suggestion}`);
+  assert.ok(textOf(tree).includes('Tab 接受 · Esc 取消'));
+  assert.ok(String(textarea().props['aria-describedby'] || '').includes('tc-requirement-ghost-hint'));
+
+  const tabEvent = boot.keydown(textarea(), 'Tab');
+  assert.equal(tabEvent.defaultPrevented, true);
+  await boot.settle();
+  assert.equal(textarea().props.value, `做一个报销表${suggestion}`);
+  assert.equal(predictCalls().length, 1, 'accepting does not send another prediction');
+  assert.equal(calls.some(body => body.action === 'create' || body.action === 'clarify'), false);
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-ghost-text')).length, 0);
+  await boot.advanceTimers(600);
+  assert.equal(predictCalls().length, 1, 'accepted prefix is cooled down');
+
+  boot.change(textarea(), '再做一个统计页');
+  await boot.advanceTimers(600);
+  assert.equal(predictCalls().length, 2);
+  tree = boot.tree();
+  assert.ok(findAll(tree, node => hasClass(node, 'tc-ghost-text'))[0]);
+  const escEvent = boot.keydown(textarea(), 'Escape');
+  assert.equal(escEvent.defaultPrevented, true);
+  await boot.settle();
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-ghost-text')).length, 0);
+  await boot.advanceTimers(600);
+  assert.equal(predictCalls().length, 2, 'Esc cools down the current prefix');
+  boot.change(textarea(), '再做一个统计页面');
+  await boot.advanceTimers(600);
+  assert.equal(predictCalls().length, 3, 'editing after Esc allows prediction again');
+  boot.unmount();
+});
+
+test('client ghost text ignores IME composition, drops stale responses and caches prefixes', async () => {
+  const calls = [];
+  const resolvers = [];
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      if (body.action !== 'predictInput') return undefined;
+      calls.push(body);
+      if (body.field === 'requirement' && body.text === '缓存前缀测试') {
+        return { ok: true, suggestion: '，缓存建议' };
+      }
+      return new Promise(resolve => resolvers.push(resolve));
+    },
+  });
+  await boot.settle();
+  const textarea = () => findAll(boot.tree(), node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  boot.compositionStart(textarea());
+  boot.change(textarea(), '中文输入中');
+  await boot.advanceTimers(900);
+  assert.equal(calls.length, 0, 'no request during IME composition');
+  boot.compositionEnd(textarea(), '中文输入中');
+  await boot.advanceTimers(599);
+  assert.equal(calls.length, 0);
+  await boot.advanceTimers(1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].text, '中文输入中');
+
+  boot.change(textarea(), '完全不同的新需求');
+  await boot.settle();
+  resolvers[0]({ ok: true, suggestion: '，旧建议' });
+  await boot.settle();
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-ghost-text')).length, 0, 'stale response discarded');
+  await boot.advanceTimers(600);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].text, '完全不同的新需求');
+  resolvers[1]({ ok: true, suggestion: '，新建议' });
+  await boot.settle();
+  assert.equal(textOf(findAll(boot.tree(), node => hasClass(node, 'tc-ghost-text'))[0]), '，新建议');
+
+  boot.change(textarea(), '缓存前缀测试');
+  await boot.advanceTimers(600);
+  assert.equal(calls.filter(body => body.text === '缓存前缀测试').length, 1);
+  assert.ok(textOf(findAll(boot.tree(), node => hasClass(node, 'tc-ghost-text'))[0]).includes('缓存建议'));
+  boot.change(textarea(), '换个内容');
+  await boot.settle();
+  boot.change(textarea(), '缓存前缀测试');
+  await boot.advanceTimers(600);
+  assert.equal(calls.filter(body => body.text === '缓存前缀测试').length, 1, 'same prefix served from LRU cache');
+  assert.equal(textOf(findAll(boot.tree(), node => hasClass(node, 'tc-ghost-text'))[0]), '，缓存建议');
+  boot.unmount();
+});
+
+test('client ghost text respects disabled setting and feedback focus prediction accepts with Tab', async () => {
+  const disabledCalls = [];
+  const disabled = bootClient({
+    cards: [],
+    onSettings: () => ({
+      ok: true,
+      settings: { inputPredictionEnabled: false },
+      defaults: {},
+      modelCatalog: { providers: [], errors: [], defaultRoute: null },
+      writable: true,
+    }),
+    onAction: body => {
+      disabledCalls.push(body);
+      if (body.action === 'predictInput') return { ok: true, suggestion: '不应出现' };
+      return undefined;
+    },
+  });
+  await disabled.settle(5);
+  const disabledTextarea = () => findAll(disabled.tree(), node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  disabled.change(disabledTextarea(), '关闭预测后的需求');
+  await disabled.advanceTimers(900);
+  assert.equal(disabledCalls.some(body => body.action === 'predictInput'), false);
+  assert.equal(findAll(disabled.tree(), node => hasClass(node, 'tc-ghost-text')).length, 0);
+  disabled.unmount();
+
+  const calls = [];
+  let feedbackResolve;
+  const card = summaryCard({ id: 'ghost-card', title: '反馈预测卡', requirement: '做一个页面' });
+  const full = { ...card, history: [], autoCheck: { status: 'incomplete', reason: '按钮点击没有反应' }, acceptanceItems: [] };
+  const boot = bootClient({
+    cards: [card],
+    onDetail: () => ({ ok: true, card: full }),
+    onAction: body => {
+      calls.push(body);
+      if (body.action === 'predictInput') {
+        return new Promise(resolve => { feedbackResolve = resolve; });
+      }
+      return undefined;
+    },
+  });
+  await boot.settle();
+  const show = findAll(boot.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(show);
+  boot.click(show);
+  await boot.settle(5);
+  const openFeedback = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '补充反馈并返工')[0];
+  assert.ok(openFeedback);
+  boot.click(openFeedback);
+  await boot.settle();
+  const feedback = () => findAll(boot.tree(), node => node.type === 'textarea' && node.props.id === 'tc-feedback-ghost-card')[0];
+  const feedbackBox = feedback();
+  assert.ok(feedbackBox);
+  boot.focus(feedbackBox);
+  await boot.settle();
+  const predict = calls.filter(body => body.action === 'predictInput');
+  assert.equal(predict.length, 1);
+  assert.equal(predict[0].field, 'feedback');
+  assert.equal(predict[0].cardId, 'ghost-card');
+  assert.equal(predict[0].text, '');
+  feedbackResolve({ ok: true, suggestion: '点击提交按钮没有反应，请修复交互' });
+  await boot.settle();
+  const ghost = findAll(boot.tree(), node => hasClass(node, 'tc-ghost-text'))[0];
+  assert.ok(ghost);
+  assert.equal(textOf(ghost), '点击提交按钮没有反应，请修复交互');
+  boot.keydown(feedback(), 'Tab');
+  await boot.settle();
+  assert.equal(feedback().props.value, '点击提交按钮没有反应，请修复交互');
+  assert.equal(calls.some(body => body.action === 'revise'), false, 'ghost accept never auto submits feedback');
+  boot.unmount();
 });

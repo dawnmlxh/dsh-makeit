@@ -8,6 +8,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import z from '@deepseek-ai/schemastery';
 import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText } from './lib/store.js';
+import { predictInput } from './lib/predict.js';
 import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
 import { createTaskCardsHandler } from './lib/http.js';
 import { createModelRunner, resolveDefaultRoute } from './lib/llm.js';
@@ -122,6 +123,7 @@ export const Config = z.object({
   entryLocation: z.union(ENTRY_LOCATIONS).default(SETTING_DEFAULTS.entryLocation).volatile(),
   uiLanguage: z.union(['auto', 'zh', 'en']).default(SETTING_DEFAULTS.uiLanguage).volatile(),
   floatCardEnabled: z.boolean().default(SETTING_DEFAULTS.floatCardEnabled).volatile(),
+  inputPredictionEnabled: z.boolean().default(SETTING_DEFAULTS.inputPredictionEnabled).volatile(),
   defaultAgentPreset: z.string().default(SETTING_DEFAULTS.defaultAgentPreset).volatile(),
   defaultPermissionPreset: z.string().default(SETTING_DEFAULTS.defaultPermissionPreset).volatile(),
   defaultWorkspaceId: z.string().default(SETTING_DEFAULTS.defaultWorkspaceId).volatile(),
@@ -958,6 +960,31 @@ export function apply(ctx, config = {}) {
     return clarifyModel.generate({ ...args, ...(sessionId ? { sessionId } : {}) });
   };
   const judgeGenerate = args => judgeModel.generate(args);
+  const predictor = async ({ field, text, title, cardId, language, sessionId } = {}) => {
+    try {
+      const active = currentSettings();
+      if (active.inputPredictionEnabled === false) return '';
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available()) return '';
+      const lang = normalizeUiLanguage(language, active.uiLanguage);
+      let card = null;
+      if (field === 'feedback') {
+        if (typeof cardId !== 'string' || !cardId.trim()) return '';
+        card = await operations.requireCard(cardId.trim());
+      }
+      return await predictInput({
+        field: field === 'feedback' ? 'feedback' : 'requirement',
+        text: typeof text === 'string' ? text : '',
+        title: typeof title === 'string' ? title : '',
+        card,
+        language: lang,
+        generate: clarifyGenerate,
+        timeoutMs: active.modelTimeoutMs,
+        sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined,
+      });
+    } catch {
+      return '';
+    }
+  };
   const researchCache = new Map();
   const trimResearchCache = () => {
     const now = Date.now();
@@ -1471,6 +1498,7 @@ export function apply(ctx, config = {}) {
     launchOptions: ({ sessionId }) => launchOptionsFor(ctx, currentSettings(), sessionId),
     researchResolver: input => resolveResearch(input, { cacheOnly: true }),
     acceptanceDeriver,
+    predictor,
     skillCatalog: async () => ({ skills: await scanSkills() }),
     skillRanker,
     skillDetail,

@@ -1,3 +1,4 @@
+// Ghost text behavior modeled after r13v/use-prediction (MIT).
 window.__ModuleLoader__.load({
   id: 'dsh-makeit',
   factory(require) {
@@ -30,6 +31,7 @@ window.__ModuleLoader__.load({
       judgeModelProvider: '',
       judgeModelName: '',
       researchEnabled: true,
+      inputPredictionEnabled: true,
       researchMaxQueries: 3,
       researchMaxSources: 5,
       researchSearchProvider: '',
@@ -57,7 +59,7 @@ window.__ModuleLoader__.load({
       defaultPermissionPreset: '',
       defaultWorkspaceId: 'auto',
     };
-    const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'clarifyAutoRounds', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled'];
+    const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'clarifyAutoRounds', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled', 'inputPredictionEnabled'];
     const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources', 'maxConcurrentJobs', 'sttTimeoutMs', 'attachmentMaxFileMB', 'attachmentMaxTotalMB', 'attachmentContextChars', 'researchMaxRounds', 'researchTimeoutMs', 'skillRecommendationCount'];
     const SETTING_STRING_KEYS = ['sttEngine', 'sttProviderId', 'sttLanguage', 'sttCommand', 'sttPythonPath', 'sttModelDir', 'attachmentPython', 'visionBaseUrl', 'visionModel', 'visionApiKey'];
     /** 宿主贴图（@deepseek-ai/dsh-attachment）支持的栅格图片 MIME；与宿主 ImageMediaType 白名单一致。 */
@@ -963,6 +965,9 @@ window.__ModuleLoader__.load({
         settingsSectionUi: '界面与入口',
         settingClarifyEnabled: '创建前自动澄清需求',
         settingClarifyEnabledHint: '关闭后点击创建会直接进入需求确认，不调用模型追问。',
+        settingInputPrediction: '输入框智能补全',
+        settingInputPredictionHint: '在需求与返工反馈输入框里用灰字预测下一句；Tab 接受、Esc 取消；关闭后不发送任何预测请求。',
+        ghostAcceptHint: 'Tab 接受 · Esc 取消',
         settingClarifyMode: '需求澄清方式',
         clarifyModeLight: '快速模式（功课优先）：最多 1 轮、每轮 ≤3 题，只问影响成品面的取舍',
         clarifyModeThorough: '多轮问答：自动选择轮数（安全上限 8 轮），每轮最多 6 题，可只问功课查不到的取舍（默认）',
@@ -1539,6 +1544,9 @@ window.__ModuleLoader__.load({
         settingsSectionUi: 'Interface and entry point',
         settingClarifyEnabled: 'Clarify requirements before creating',
         settingClarifyEnabledHint: 'When off, Create goes straight to requirement confirmation without model questions.',
+        settingInputPrediction: 'Input autocomplete',
+        settingInputPredictionHint: 'Predicts the next phrase in gray in the requirement and rework feedback inputs; Tab accepts, Esc cancels; when off, no prediction requests are sent.',
+        ghostAcceptHint: 'Tab to accept · Esc to cancel',
         settingClarifyMode: 'Clarification mode',
         clarifyModeLight: 'Quick mode (research-first): at most 1 round and up to 3 questions, only trade-offs affecting the deliverable',
         clarifyModeThorough: 'Multi-round Q&A: auto-select rounds (hard cap 8), up to 6 questions per round, research-only trade-offs (default)',
@@ -1779,6 +1787,10 @@ window.__ModuleLoader__.load({
       ".tc-field{display:flex;flex-direction:column;gap:8px;min-width:0;}",
       ".tc-label{display:block;font-size:12px;font-weight:500;line-height:1.5;color:var(--tc-sub);}",
       ".tc-input,.tc-textarea{display:block;width:100%;min-width:0;border:1px solid var(--tc-line-strong);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);padding:8px 12px;font:inherit;font-size:14px;line-height:1.5;transition:border-color 160ms ease,background-color 160ms ease;}",
+      ".tc-ghost-field{position:relative;display:block;min-width:0;}",
+      ".tc-ghost-overlay{position:absolute;inset:0;z-index:1;pointer-events:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;box-sizing:border-box;padding:8px 12px;border:1px solid transparent;border-radius:8px;font:inherit;font-size:14px;line-height:1.5;color:var(--tc-sub);opacity:.6;}",
+      ".tc-ghost-text{color:var(--tc-sub);opacity:.6;}",
+      ".tc-ghost-hint{margin:4px 0 0;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
       ".tc-input{height:40px;}",
       ".tc-textarea{min-height:88px;resize:vertical;}",
       ".tc-input::placeholder,.tc-textarea::placeholder{color:var(--tc-sub);opacity:1;}",
@@ -2405,6 +2417,271 @@ window.__ModuleLoader__.load({
           return dictFor(locale).title;
         }
 
+        /**
+         * 输入框 ghost text 辅助 hook（内联实现，无外部依赖）。
+         * 行为契约参考 r13v/use-prediction（MIT）：防抖、过期响应丢弃、IME 组合保护、
+         * 仅光标在末尾且无选区时显示、Tab 接受、Esc 取消并冷却、LRU 缓存 ≤30 条。
+         */
+        function useGhostText({
+          value,
+          onAccept,
+          request,
+          enabled,
+          debounce = 600,
+          minChars = 4,
+          immediateWhenEmpty = false,
+          inputRef = null,
+          scopeKey = '',
+        }) {
+          const [ghost, setGhost] = useState('');
+          const seqRef = useRef(0);
+          const cacheRef = useRef(new Map());
+          const timerRef = useRef(null);
+          const valueRef = useRef(value);
+          const requestRef = useRef(request);
+          const enabledRef = useRef(enabled);
+          const onAcceptRef = useRef(onAccept);
+          const composingRef = useRef(false);
+          const focusedRef = useRef(!immediateWhenEmpty);
+          const selectionAtEndRef = useRef(true);
+          const dismissedRef = useRef(null);
+          const lastValueRef = useRef(value);
+          const immediateFiredRef = useRef(false);
+          valueRef.current = value;
+          requestRef.current = request;
+          enabledRef.current = enabled;
+          onAcceptRef.current = onAccept;
+
+          const cancelPending = () => {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+            seqRef.current += 1;
+          };
+          const hideGhost = () => {
+            cancelPending();
+            setGhost('');
+          };
+          const syncSelection = event => {
+            const target = event?.target;
+            if (!target) return;
+            const len = String(typeof target.value === 'string' ? target.value : (valueRef.current ?? '')).length;
+            if (typeof target.selectionStart === 'number' && typeof target.selectionEnd === 'number') {
+              selectionAtEndRef.current = target.selectionStart === len && target.selectionEnd === len;
+            }
+            if (!selectionAtEndRef.current) hideGhost();
+          };
+          const caretAtEnd = () => {
+            const node = inputRef?.current;
+            if (node && typeof node.selectionStart === 'number' && typeof node.selectionEnd === 'number') {
+              const len = String(valueRef.current ?? '').length;
+              return node.selectionStart === len && node.selectionEnd === len;
+            }
+            return selectionAtEndRef.current !== false;
+          };
+          const requestMeta = text => {
+            try {
+              const meta = typeof requestRef.current === 'function' ? requestRef.current(text) : null;
+              return meta && typeof meta === 'object' ? meta : {};
+            } catch {
+              return {};
+            }
+          };
+          const cacheKeyFor = (text, meta) => `${meta.field ?? ''}|${meta.cardId ?? ''}|${text}`;
+          const remember = (key, suggestion) => {
+            if (!suggestion) return;
+            const map = cacheRef.current;
+            if (map.has(key)) map.delete(key);
+            map.set(key, suggestion);
+            while (map.size > 30) {
+              const first = map.keys().next().value;
+              if (first === undefined) break;
+              map.delete(first);
+            }
+          };
+          const requestNow = async text => {
+            const meta = requestMeta(text);
+            const cacheKey = cacheKeyFor(text, meta);
+            const cached = cacheRef.current.get(cacheKey);
+            if (typeof cached === 'string' && cached) {
+              if (enabledRef.current && valueRef.current === text && caretAtEnd()) setGhost(cached);
+              return;
+            }
+            if (!enabledRef.current || composingRef.current) return;
+            const seq = ++seqRef.current;
+            try {
+              const data = await apiRequest('POST', { action: 'predictInput', ...meta });
+              if (seq !== seqRef.current) return;
+              if (!enabledRef.current || composingRef.current) return;
+              if (valueRef.current !== text) return;
+              if (!caretAtEnd()) return;
+              const suggestion = data && typeof data.suggestion === 'string' ? data.suggestion.trim() : '';
+              if (!suggestion) {
+                setGhost('');
+                return;
+              }
+              remember(cacheKey, suggestion);
+              setGhost(suggestion);
+            } catch {
+              if (seq === seqRef.current) setGhost('');
+            }
+          };
+          const schedule = text => {
+            clearTimeout(timerRef.current);
+            timerRef.current = setTimeout(() => {
+              timerRef.current = null;
+              if (!enabledRef.current || composingRef.current) return;
+              if (String(valueRef.current ?? '') !== text) return;
+              void requestNow(text);
+            }, debounce);
+          };
+          const accept = () => {
+            const suggestion = ghost;
+            if (!suggestion) return;
+            const current = String(valueRef.current ?? '');
+            const meta = requestMeta(current);
+            remember(cacheKeyFor(current, meta), suggestion);
+            cancelPending();
+            setGhost('');
+            const next = `${current}${suggestion}`;
+            dismissedRef.current = next;
+            try {
+              onAcceptRef.current?.(next);
+            } catch {
+              // 调用方异常不影响输入框继续使用。
+            }
+            const focusEnd = () => {
+              try {
+                const node = inputRef?.current;
+                if (node && typeof node.setSelectionRange === 'function') {
+                  const len = next.length;
+                  node.setSelectionRange(len, len);
+                }
+              } catch {
+                // 忽略选区设置失败。
+              }
+            };
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusEnd);
+            else setTimeout(focusEnd, 0);
+          };
+          const dismiss = () => {
+            const current = String(valueRef.current ?? '');
+            const shouldCooldown = Boolean(ghost) || timerRef.current !== null;
+            cancelPending();
+            setGhost('');
+            if (shouldCooldown) dismissedRef.current = current;
+          };
+          useEffect(() => {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+            seqRef.current += 1;
+            setGhost('');
+            const current = String(value ?? '');
+            if (lastValueRef.current !== current) {
+              lastValueRef.current = current;
+              immediateFiredRef.current = false;
+              if (dismissedRef.current !== current) dismissedRef.current = null;
+            }
+            if (!enabled) {
+              immediateFiredRef.current = false;
+              return undefined;
+            }
+            if (composingRef.current || !focusedRef.current) return undefined;
+            if (dismissedRef.current === current) return undefined;
+            if (!caretAtEnd()) return undefined;
+            if (immediateWhenEmpty && current === '' && !immediateFiredRef.current) {
+              immediateFiredRef.current = true;
+              void requestNow(current);
+              return undefined;
+            }
+            if (current.trim().length < minChars) return undefined;
+            schedule(current);
+            return () => {
+              clearTimeout(timerRef.current);
+              timerRef.current = null;
+            };
+          }, [value, enabled, scopeKey]);
+          useEffect(() => () => {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+            seqRef.current += 1;
+          }, []);
+          const textareaHandlers = {
+            onKeyDown: event => {
+              const key = typeof event?.key === 'string' ? event.key : '';
+              if (key === 'Tab' && ghost) {
+                event.preventDefault();
+                accept();
+                return;
+              }
+              if (key === 'Escape') {
+                if (ghost || timerRef.current !== null) {
+                  event.preventDefault();
+                  dismiss();
+                }
+                return;
+              }
+              if (key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(key)) {
+                if (ghost || timerRef.current !== null) hideGhost();
+              }
+            },
+            onFocus: event => {
+              focusedRef.current = true;
+              syncSelection(event);
+              if (!enabledRef.current) return;
+              const current = String(valueRef.current ?? '');
+              if (dismissedRef.current === current) return;
+              if (immediateWhenEmpty && current === '' && !immediateFiredRef.current) {
+                immediateFiredRef.current = true;
+                clearTimeout(timerRef.current);
+                timerRef.current = null;
+                void requestNow(current);
+                return;
+              }
+              if (current.trim().length >= minChars && timerRef.current === null && !ghost) schedule(current);
+            },
+            onBlur: () => {
+              focusedRef.current = false;
+              composingRef.current = false;
+              immediateFiredRef.current = false;
+              hideGhost();
+            },
+            onCompositionStart: () => {
+              composingRef.current = true;
+              hideGhost();
+            },
+            onCompositionEnd: event => {
+              composingRef.current = false;
+              syncSelection(event);
+              if (!enabledRef.current) return;
+              const current = String(typeof event?.target?.value === 'string' ? event.target.value : (valueRef.current ?? ''));
+              if (dismissedRef.current === current) return;
+              if (current.trim().length >= minChars) schedule(current);
+              else if (immediateWhenEmpty && current === '' && focusedRef.current && !immediateFiredRef.current) {
+                immediateFiredRef.current = true;
+                void requestNow(current);
+              }
+            },
+            onSelect: event => {
+              syncSelection(event);
+            },
+            onPaste: () => {
+              if (ghost || timerRef.current !== null) hideGhost();
+            },
+            onScroll: () => {},
+            onChange: event => {
+              syncSelection(event);
+            },
+          };
+          return {
+            ghost,
+            hintVisible: Boolean(ghost),
+            textareaHandlers,
+            accept,
+            dismiss,
+            syncSelection,
+          };
+        }
+
         function TaskCardsPanel({ onEntryLocation, compact = false } = {}) {
           const [, setLocaleTick] = useState(0);
           useEffect(() => {
@@ -2516,6 +2793,8 @@ window.__ModuleLoader__.load({
           const existingViewRef = useRef({ page: 1, query: '' });
           const feedbackInputRef = useRef(null);
           const requirementInputRef = useRef(null);
+          const feedbackGhostOverlayRef = useRef(null);
+          const requirementGhostOverlayRef = useRef(null);
           const rootRef = useRef(null);
           const clarifyRef = useRef(null);
           const lastClarifyScrollRef = useRef('');
@@ -3146,6 +3425,7 @@ window.__ModuleLoader__.load({
           /** 把当前表单中的点子（含附件、已确认转写）投递到后台并发做功课队列，表单立即清空可继续输入下一点子。 */
           const submitToBackgroundQueue = async event => {
             if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            requirementGhost.dismiss();
             const requirement = form.requirement.trim();
             if (!requirement) {
               setFormError(text.errRequirementRequired);
@@ -4005,6 +4285,7 @@ window.__ModuleLoader__.load({
           const submitCreate = async event => {
             if (event && typeof event.preventDefault === 'function') event.preventDefault();
             if (creating || clarifyBusy || clarify) return;
+            requirementGhost.dismiss();
             const requirement = form.requirement.trim();
             const title = form.title.trim();
             if (!requirement) {
@@ -4171,6 +4452,7 @@ window.__ModuleLoader__.load({
 
           const cancelClarify = () => {
             if (clarifyBusy || creating) return;
+            requirementGhost.dismiss();
             setClarify(null);
             setClarifyAnswer('');
             setClarifyAnswers({});
@@ -4255,6 +4537,7 @@ window.__ModuleLoader__.load({
 
           const submitFeedback = async card => {
             if (busyCardId) return;
+            feedbackGhost.dismiss();
             const feedback = feedbackText.trim();
             if (!feedback) {
               setFeedbackError(text.errFeedbackRequired);
@@ -5807,13 +6090,36 @@ window.__ModuleLoader__.load({
                 const feedbackBlock = feedbackOpen && !detailDeleted && !detailArchived
                   ? h('div', { className: 'tc-feedback' },
                       h('label', { className: 'tc-label', htmlFor: feedbackId }, detailCompleted ? text.feedbackPromptCompleted : text.feedbackPromptIncomplete),
-                      h('textarea', {
-                        id: feedbackId, ref: feedbackInputRef, className: 'tc-textarea', rows: 3, value: feedbackText,
-                        placeholder: text.feedbackPlaceholder, disabled: busy,
-                        'aria-invalid': feedbackError ? 'true' : undefined,
-                        'aria-describedby': feedbackError ? `tc-feedback-error-${card.id}` : undefined,
-                        onChange: event => { setFeedbackText(event.target.value); if (feedbackError) setFeedbackError(''); },
-                      }),
+                      h('div', { className: 'tc-ghost-field' },
+                        h('textarea', {
+                          id: feedbackId, ref: feedbackInputRef, className: 'tc-textarea', rows: 3, value: feedbackText,
+                          placeholder: feedbackGhost.ghost ? '' : text.feedbackPlaceholder, disabled: busy,
+                          ...feedbackGhost.textareaHandlers,
+                          onScroll: event => {
+                            feedbackGhost.textareaHandlers.onScroll?.(event);
+                            if (feedbackGhostOverlayRef.current) {
+                              feedbackGhostOverlayRef.current.scrollTop = Number(event?.target?.scrollTop) || 0;
+                            }
+                          },
+                          'aria-invalid': feedbackError ? 'true' : undefined,
+                          'aria-describedby': [
+                            feedbackError ? `tc-feedback-error-${card.id}` : '',
+                            feedbackGhost.hintVisible ? `tc-feedback-ghost-${card.id}` : '',
+                          ].filter(Boolean).join(' ') || undefined,
+                          onChange: event => {
+                            feedbackGhost.syncSelection(event);
+                            setFeedbackText(event.target.value);
+                            if (feedbackError) setFeedbackError('');
+                          },
+                        }),
+                        feedbackGhost.ghost
+                          ? h('div', { className: 'tc-ghost-overlay', 'aria-hidden': 'true', ref: feedbackGhostOverlayRef },
+                              h('span', { style: { visibility: 'hidden' } }, feedbackText),
+                              h('span', { className: 'tc-ghost-text' }, feedbackGhost.ghost))
+                          : null),
+                      feedbackGhost.hintVisible
+                        ? h('div', { id: `tc-feedback-ghost-${card.id}`, className: 'tc-ghost-hint', role: 'status', 'aria-live': 'polite' }, text.ghostAcceptHint)
+                        : null,
                       feedbackError ? h('div', { id: `tc-feedback-error-${card.id}`, className: 'tc-inline-error', role: 'alert' }, feedbackError) : null,
                       h('div', { className: 'tc-feedback-actions' },
                         h('button', {
@@ -6094,6 +6400,28 @@ window.__ModuleLoader__.load({
           // 有任务卡片时默认收起新建表单，先让任务列表进入首屏；无卡片或用户主动展开时显示完整表单。
           const composeExpanded = composeOpen === null ? (!loading && cards.length === 0) : composeOpen;
           const inputsLocked = creating || clarifyBusy || clarifyActive;
+          const requirementGhost = useGhostText({
+            value: form.requirement,
+            onAccept: next => setForm(previous => ({ ...previous, requirement: next })),
+            request: text => ({ field: 'requirement', text, title: form.title, language: lang }),
+            enabled: settings.inputPredictionEnabled !== false && !inputsLocked && !creating,
+            debounce: 600,
+            minChars: 4,
+            immediateWhenEmpty: false,
+            inputRef: requirementInputRef,
+            scopeKey: 'requirement',
+          });
+          const feedbackGhost = useGhostText({
+            value: feedbackText,
+            onAccept: next => setFeedbackText(next),
+            request: text => ({ field: 'feedback', cardId: feedbackCardId || '', text, language: lang }),
+            enabled: settings.inputPredictionEnabled !== false && Boolean(feedbackCardId) && busyCardId == null,
+            debounce: 600,
+            minChars: 1,
+            immediateWhenEmpty: true,
+            inputRef: feedbackInputRef,
+            scopeKey: feedbackCardId || '',
+          });
           const startLocked = creating || clarifyBusy || (clarifyActive && clarify.stage !== 'review');
           const roundText = (round, auto) => (auto ? fillTemplate(text.roundAutoLabel, { round }) : (lang === 'en' ? `Round ${round}` : `第 ${round} 轮`));
 
@@ -6924,7 +7252,8 @@ window.__ModuleLoader__.load({
                     h('option', { key: 'en', value: 'en' }, 'English'),
                   ], text.settingUiLanguageHint),
                   entryLocationField,
-                  floatCardField),
+                  floatCardField,
+                  toggleSettingField('inputPredictionEnabled', text.settingInputPrediction, text.settingInputPredictionHint)),
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionClarify),
                   toggleSettingField('clarifyEnabled', text.settingClarifyEnabled, text.settingClarifyEnabledHint),
@@ -7428,22 +7757,40 @@ window.__ModuleLoader__.load({
                         })),
                       h('div', { className: 'tc-field' },
                         h('label', { className: 'tc-label', htmlFor: 'tc-requirement-input' }, text.requirementLabel),
-                        h('textarea', {
-                          id: 'tc-requirement-input',
-                          ref: requirementInputRef,
-                          className: 'tc-textarea',
-                          rows: 4,
-                          value: form.requirement,
-                          placeholder: text.requirementPlaceholder,
-                          disabled: inputsLocked,
-                          'aria-invalid': formErrorField === 'requirement' ? 'true' : undefined,
-                          onChange: event => {
-                            const value = event.target.value;
-                            setForm(previous => ({ ...previous, requirement: value }));
-                            if (formError) setFormError('');
-                            if (formErrorField) setFormErrorField('');
-                          },
-                        }),
+                        h('div', { className: 'tc-ghost-field' },
+                          h('textarea', {
+                            id: 'tc-requirement-input',
+                            ref: requirementInputRef,
+                            className: 'tc-textarea',
+                            rows: 4,
+                            value: form.requirement,
+                            placeholder: text.requirementPlaceholder,
+                            disabled: inputsLocked,
+                            ...requirementGhost.textareaHandlers,
+                            onScroll: event => {
+                              requirementGhost.textareaHandlers.onScroll?.(event);
+                              if (requirementGhostOverlayRef.current) {
+                                requirementGhostOverlayRef.current.scrollTop = Number(event?.target?.scrollTop) || 0;
+                              }
+                            },
+                            'aria-invalid': formErrorField === 'requirement' ? 'true' : undefined,
+                            'aria-describedby': requirementGhost.hintVisible ? 'tc-requirement-ghost-hint' : undefined,
+                            onChange: event => {
+                              requirementGhost.syncSelection(event);
+                              const value = event.target.value;
+                              setForm(previous => ({ ...previous, requirement: value }));
+                              if (formError) setFormError('');
+                              if (formErrorField) setFormErrorField('');
+                            },
+                          }),
+                          requirementGhost.ghost
+                            ? h('div', { className: 'tc-ghost-overlay', 'aria-hidden': 'true', ref: requirementGhostOverlayRef },
+                                h('span', { style: { visibility: 'hidden' } }, form.requirement),
+                                h('span', { className: 'tc-ghost-text' }, requirementGhost.ghost))
+                            : null),
+                        requirementGhost.hintVisible
+                          ? h('div', { id: 'tc-requirement-ghost-hint', className: 'tc-ghost-hint', role: 'status', 'aria-live': 'polite' }, text.ghostAcceptHint)
+                          : null,
                         renderMediaTools(),
                         h('div', { className: 'tc-media-bar' },
                           h('button', {
