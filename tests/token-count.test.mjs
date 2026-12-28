@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  HF_FAMILY_REPOS,
   buildPromptTokenMetadata,
   countPromptTokens,
   countPromptTokensDetailed,
@@ -70,15 +71,19 @@ test('resolveTokenBackend maps OpenAI, DeepSeek, Qwen, Claude, Gemini, HF famili
   assert.deepEqual(resolveTokenBackend({ provider: 'dashscope', model: 'qwen3-32b' }), { family: 'qwen', mode: 'exact', approx: false });
   assert.deepEqual(resolveTokenBackend(CLAUDE_ROUTE), { family: 'claude', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.15 });
   assert.deepEqual(resolveTokenBackend(GEMINI_ROUTE), { family: 'gemini', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.0 });
+  assert.equal(HF_FAMILY_REPOS.find(entry => entry.family === 'llama')?.repo, 'NousResearch/Meta-Llama-3.1-8B-Instruct');
+  assert.equal(HF_FAMILY_REPOS.some(entry => entry.family === 'kimi' || /kimi|moonshot/i.test(entry.regex.source)), false);
   assert.deepEqual(resolveTokenBackend({ provider: 'acme', model: 'llama-3.3-70b' }), { family: 'llama', mode: 'exact', approx: false });
   assert.deepEqual(resolveTokenBackend({ provider: 'acme', model: 'mistral-small' }), { family: 'mistral', mode: 'exact', approx: false });
   assert.deepEqual(resolveTokenBackend({ provider: 'acme', model: 'glm-4' }), { family: 'glm', mode: 'exact', approx: false });
-  assert.deepEqual(resolveTokenBackend({ provider: 'moonshot', model: 'kimi-k2' }), { family: 'kimi', mode: 'exact', approx: false });
+  assert.deepEqual(resolveTokenBackend({ provider: 'moonshot', model: 'kimi-k2' }), { family: 'unknown', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.0 });
+  assert.deepEqual(resolveTokenBackend({ provider: 'moonshot', model: 'moonshot-v1-8k' }), { family: 'unknown', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.0 });
   assert.deepEqual(resolveTokenBackend(UNKNOWN_ROUTE), { family: 'unknown', mode: 'approx', approx: true, encoding: 'o200k_base', factor: 1.0 });
   assert.equal(resolveTokenizerFamily(DS_ROUTE), 'deepseek-v41');
   assert.equal(resolveTokenizerFamily(V3_ROUTE), 'deepseek');
   assert.equal(resolveTokenizerFamily(QWEN_ROUTE), 'qwen');
   assert.equal(resolveTokenizerFamily(CLAUDE_ROUTE), '');
+  assert.equal(resolveTokenizerFamily({ provider: 'moonshot', model: 'kimi-k2' }), '');
 });
 
 test('DeepSeek tokenizer counts empty, multilingual, emoji and very long prompts without truncation', async () => {
@@ -452,4 +457,77 @@ test('buildInitialPromptText matches buildInitialPrompt and makeit tool marks ap
   assert.match(created.message, new RegExp(`≈${created.promptTokenMetadata.prompt_token_count}（估算）`));
   const lastLine = created.message.trim().split('\n').pop();
   assert.deepEqual(JSON.parse(lastLine), created.promptTokenMetadata);
+});
+
+test('HF remote tokenizer failures are negatively cached for 10 minutes and cleared on success', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'makeit-hf-'));
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const originalHome = process.env.DSH_HOME;
+  const originalEndpoint = process.env.DSH_MAKEIT_HF_ENDPOINT;
+  const originalOverride = process.env.DSH_MAKEIT_TOKENIZERS_DIR;
+  const tokenizerJson = await readFile(new URL('../tokenizers/deepseek-v3/tokenizer.json', import.meta.url));
+  const tokenizerConfig = await readFile(new URL('../tokenizers/deepseek-v3/tokenizer_config.json', import.meta.url));
+  const llamaRoute = { provider: 'acme', model: 'llama-3.1-8b' };
+  let fakeNow = 1_800_000_000_000;
+  let calls = 0;
+  let mode = 'fail';
+  const requested = [];
+
+  try {
+    process.env.DSH_HOME = home;
+    process.env.DSH_MAKEIT_HF_ENDPOINT = 'https://mock.invalid';
+    delete process.env.DSH_MAKEIT_TOKENIZERS_DIR;
+    Date.now = () => fakeNow;
+    globalThis.fetch = async url => {
+      calls += 1;
+      requested.push(String(url));
+      if (mode === 'fail') {
+        return { ok: false, status: 403, async arrayBuffer() { return new ArrayBuffer(0); } };
+      }
+      const body = String(url).endsWith('/tokenizer_config.json') ? tokenizerConfig : tokenizerJson;
+      return {
+        ok: true,
+        status: 200,
+        async arrayBuffer() {
+          return body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+        },
+      };
+    };
+
+    const text = 'HF negative cache probe';
+    const first = await countPromptTokensDetailed(text, llamaRoute);
+    assert.equal(first.approx, true);
+    assert.equal(first.count, countO200k(text));
+    assert.ok(calls > 0);
+    assert.ok(requested.every(url => url.includes('NousResearch/Meta-Llama-3.1-8B-Instruct/resolve/main/')));
+
+    const callsAfterFirst = calls;
+    const second = await countPromptTokensDetailed(text, llamaRoute);
+    assert.equal(second.approx, true);
+    assert.equal(second.count, first.count);
+    assert.equal(calls, callsAfterFirst);
+
+    // 10 分钟 TTL 到期后重试；fetch 成功返回有效分词器 -> exact 并清除失败记录。
+    fakeNow += 10 * 60 * 1000 + 1;
+    mode = 'success';
+    const third = await countPromptTokensDetailed(text, llamaRoute);
+    assert.equal(third.approx, false);
+    assert.ok(calls > callsAfterFirst);
+    assert.ok(requested.some(url => url.includes('NousResearch/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json')));
+
+    // 成功清除负缓存后，即使 fetch 被禁用也命中缓存分词器继续 exact，不发网络请求。
+    mode = 'fail';
+    const callsAfterThird = calls;
+    const fourth = await countPromptTokensDetailed(text, llamaRoute);
+    assert.equal(fourth.approx, false);
+    assert.equal(calls, callsAfterThird);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalNow;
+    if (originalHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = originalHome;
+    if (originalEndpoint === undefined) delete process.env.DSH_MAKEIT_HF_ENDPOINT; else process.env.DSH_MAKEIT_HF_ENDPOINT = originalEndpoint;
+    if (originalOverride === undefined) delete process.env.DSH_MAKEIT_TOKENIZERS_DIR; else process.env.DSH_MAKEIT_TOKENIZERS_DIR = originalOverride;
+    await rm(home, { recursive: true, force: true });
+  }
 });

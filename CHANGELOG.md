@@ -2,6 +2,18 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.11] - 2026-12-28
+
+### Fixed
+
+- **HF 按需分词器映射**：`HF_FAMILY_REPOS` 的 Llama 仓库由 gated 的 `meta-llama/Llama-3.3-70B-Instruct` 改为公开的 `NousResearch/Meta-Llama-3.1-8B-Instruct`；移除 `kimi`（`moonshotai/Kimi-K2-Instruct` 无 `tokenizer.json`，请求 404），Kimi/Moonshot 路由改为按未知模型估算（`o200k_base × 1.0`，带 `prompt_token_approx`）。
+- **分词器失败负缓存**：远端 `tokenizer.json` 下载或加载失败后，按模型族记录 10 分钟失败 TTL，期间直接走 approx 估算且不再发起网络请求；精确计数成功后清除该记录。只缓存「family 远端不可用」，不缓存 approx 计数结果。
+- **下载超时**：`downloadFile` 单请求超时从 30 秒调整为 90 秒，适配 Mistral/GLM 等 17–20MB 分词器首次下载。
+
+### Changed
+
+- 文档同步：README / README.en / docs/DETAIL 更新 Llama/Mistral/GLM 首次下载体积（约 7–20MB）、Kimi/Moonshot 与未知模型估算说明、10 分钟失败重试策略；测试总数 331 → 332。
+
 ## [1.4.10] - 2026-12-28
 
 ### Added
