@@ -856,6 +856,47 @@ test('buildJudgePrompt keeps the checklist within its own 1200-character budget'
   assert.ok(start >= 0 && end > start);
   const section = prompt.user.slice(start, end);
   assert.ok(section.length <= 1200, `验收点清单 ${section.length} 超出 1200 预算`);
+  for (let index = 1; index <= 20; index += 1) {
+    assert.ok(section.includes(`- [a${index}] `), `验收点清单缺少 a${index}`);
+  }
+});
+
+test('judgeCompletion still returns complete when all 20 acceptance items are met', async () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const items = Array.from({ length: 20 }, (_, index) => ({
+    id: `a${index + 1}`,
+    text: `验收点${index}-${'字'.repeat(247)}`,
+    source: index % 2 ? 'rework' : 'research',
+    machineVerdict: '',
+    machineEvidence: '',
+    humanChecked: false,
+    humanCheckedAt: null,
+  }));
+  const card = { id: 'c1', title: 'T', requirement: 'R', acceptanceItems: items };
+  let promptUser = '';
+  const verdict = await judgeCompletion({
+    card,
+    analysis,
+    generate: async ({ user }) => {
+      promptUser = user;
+      return {
+        text: JSON.stringify({
+          verdict: 'complete',
+          reason: '逐条核对都满足',
+          summary: '20 条验收点均有可见证据',
+          acceptance: items.map(item => ({ id: item.id, verdict: 'met', evidence: '已核对' })),
+        }),
+        route: 'test/model',
+      };
+    },
+  });
+  for (let index = 1; index <= 20; index += 1) {
+    assert.ok(promptUser.includes(`- [a${index}] `), `模型提示词缺少 a${index}`);
+  }
+  assert.equal(verdict.status, 'complete');
+  assert.equal(verdict.summary, '20 条验收点均有可见证据');
+  assert.equal(verdict.acceptance.length, 20);
+  assert.ok(verdict.acceptance.every(entry => entry.verdict === 'met'));
 });
 
 test('parseJudgeOutput normalizes acceptance verdicts, IDs and evidence length', () => {
