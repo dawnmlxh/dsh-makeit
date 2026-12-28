@@ -9,3 +9,6 @@ cards.json.*.tmp
 
 # Build artifacts
 *.tgz
+
+# Local WIP planning doc
+docs/demo-plan.md
