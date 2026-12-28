@@ -2,6 +2,19 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.7] - 2026-12-28
+
+### Added
+
+- **验收点逐条勾选**：卡片新增 `acceptanceItems`，自动来自功课单 `research.dossier.acceptance`（`source: research`）与返工单 `reworkBrief.acceptance`（`source: rework`），按文本去重后重排 `a1..aN`、最多 20 条；每条含 `text`、`source`、`machineVerdict`（`""`/`met`/`unmet`/`uncertain`）、`machineEvidence`、`humanChecked`、`humanCheckedAt`；旧卡/缺省读作 `[]`。同文本旧条目的勾选与机器结论在同步时保留，`reopen` 与新会话 `attachSession` 清空勾选及机器结论，改需求清空清单。
+- **判定模型逐条结论**：卡片有验收点时 `buildJudgePrompt` 单独输出【验收点清单（必须逐条核对）】（独立 1200 字预算，单条截到 200 字），要求输出 `acceptance:[{id,verdict,evidence}]`，shadow 段落不再重复验收点；`parseJudgeOutput` 归一 `met/unmet/uncertain` 并截断 evidence，`judgeCompletion` 把缺失条目补为 `uncertain`（`模型未给出该验收点结论`），若总评 `complete` 但存在非 `met` 条目则降级 `incomplete` 并在 `reason` 列出未满足条目；`applyAutoCheck` 只回填逐条机器结论，不改 `humanChecked`，人工确认冻结与 `auto_unchecked` 分支不改清单。
+- **人工逐条勾选与签收门禁**：卡片详情新增「验收点（checked/total）」区块（逐条 checkbox、来源小标、机器结论徽标、证据文本；已完成/已归档/回收站只读并说明原因）；新增 HTTP `setAcceptance` 动作与 `store.setAcceptanceCheck`（变更时 `revision+1` 并写 `acceptance_checked` / `acceptance_unchecked` 历史，状态未变不写）；`approve` 在存在未勾选验收点时抛错 `还有 N 个验收点未勾选，请先逐条确认`，`unapprove` 保留逐条勾选；无验收点的旧卡保持原单复选框流程。
+
+### Changed
+
+- `listCard` 与客户端摘要新增紧凑字段 `acceptance: { total, checked }`（不含 text/evidence）；`publicCard` 与 `makeit` 工具输出 schema 新增 `acceptanceItems`/`acceptance`。
+- 文档与兼容性同步：0.3.0-rc.3 / rc.4 / rc.5 已由 `dsh-compat` 矩阵实测，0.4.0-rc.1 探测通过（`engines.dsh` 仍保持 `>=0.3.0-rc.3 <0.4.0-0`）。
+
 ## [1.4.6] - 2026-12-28
 
 ### Added

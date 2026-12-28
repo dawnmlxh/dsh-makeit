@@ -178,6 +178,8 @@ const PUBLIC_CARD_SCHEMA = {
     sessions: { type: 'array', required: true, items: { type: 'string' } },
     research: { type: 'json', required: true },
     reworkBrief: { type: 'json', required: true },
+    acceptanceItems: { type: 'json' },
+    acceptance: { type: 'json' },
     createdAt: { type: 'number', required: true },
     updatedAt: { type: 'number', required: true },
     completionSummary: { type: 'string' },

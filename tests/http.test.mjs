@@ -819,3 +819,51 @@ test('POST approve without machine verification completes as a recorded human ov
   assert.equal(still.humanApproved, false);
   assert.equal(still.overridden, false);
 });
+
+test('setAcceptance updates detail items, list counts and gates approve through HTTP', async t => {
+  const { store, handler } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const card = await store.create({
+    title: '验收点 HTTP',
+    requirement: '需求',
+    research: { status: 'ok', dossier: { deliverable: '页面', acceptance: ['页面能打开', '按钮可用'] } },
+  });
+
+  const listed = await request(handler);
+  assert.equal(listed.status, 200);
+  const summary = listed.json.cards.find(item => item.id === card.id);
+  assert.deepEqual(summary.acceptance, { total: 2, checked: 0 });
+  assert.equal(Object.hasOwn(summary, 'acceptanceItems'), false);
+  assert.equal(JSON.stringify(summary).includes('按钮可用'), false);
+
+  const detail = await request(handler, { method: 'POST', body: { action: 'detail', id: card.id } });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.card.acceptanceItems.length, 2);
+  assert.equal(detail.json.card.acceptanceItems[0].text, '页面能打开');
+  assert.equal(detail.json.card.acceptanceItems[1].source, 'research');
+
+  const checked = await request(handler, {
+    method: 'POST',
+    body: { action: 'setAcceptance', id: card.id, itemId: 'a1', checked: true },
+  });
+  assert.equal(checked.status, 200);
+  assert.equal(checked.json.card.acceptanceItems[0].humanChecked, true);
+  assert.match(checked.json.message, /已确认验收点：页面能打开/);
+
+  const rejected = await request(handler, { method: 'POST', body: { action: 'approve', id: card.id } });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.json.error, /还有 1 个验收点未勾选/);
+  assert.match(rejected.json.error, /验收点/);
+
+  const listedAfter = await request(handler);
+  assert.deepEqual(listedAfter.json.cards.find(item => item.id === card.id).acceptance, { total: 2, checked: 1 });
+
+  const checkedSecond = await request(handler, {
+    method: 'POST',
+    body: { action: 'setAcceptance', id: card.id, itemId: 'a2', checked: true },
+  });
+  assert.equal(checkedSecond.status, 200);
+  const approved = await request(handler, { method: 'POST', body: { action: 'approve', id: card.id } });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.json.card.completed, true);
+  assert.ok(approved.json.card.acceptanceItems.every(item => item.humanChecked === true));
+});

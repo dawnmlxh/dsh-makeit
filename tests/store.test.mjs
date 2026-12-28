@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { TaskCardStore, buildInitialPrompt, buildRevisionPrompt, defaultDataFile, legacyDataFile } from '../lib/store.js';
+import { TaskCardStore, buildInitialPrompt, buildRevisionPrompt, defaultDataFile, legacyDataFile, normalizeAcceptanceItems, syncAcceptanceItems } from '../lib/store.js';
 import { DELIVERY_RULES } from '../lib/store.js';
 import { TaskCardOperations, publicCard } from '../lib/operations.js';
 
@@ -1459,4 +1459,306 @@ test('explicit custom dataFile does not trigger default legacy migration', async
   } finally {
     restore();
   }
+});
+
+test('acceptance items normalize limits, dedupe, defaults and old cards read as empty', async t => {
+  const raw = Array.from({ length: 25 }, (_, index) => ({
+    id: `id-${index}`,
+    text: ` 项${index} `,
+    source: index % 2 ? 'rework' : 'research',
+    machineVerdict: index === 0 ? 'met' : 'bogus',
+    machineEvidence: 'e'.repeat(400),
+    humanChecked: index === 0,
+    humanCheckedAt: index === 0 ? 123 : 'bad',
+  }));
+  raw.splice(1, 0, { id: 'dup', text: '项0', source: 'rework', machineVerdict: 'unmet', humanChecked: true, humanCheckedAt: 555 });
+  const items = normalizeAcceptanceItems(raw);
+  assert.equal(items.length, 20);
+  assert.equal(items[0].id, 'id-0');
+  assert.equal(items[0].text, '项0');
+  assert.equal(items[0].source, 'research');
+  assert.equal(items[0].machineVerdict, 'met');
+  assert.equal(items[0].machineEvidence.length, 300);
+  assert.equal(items[0].humanChecked, true);
+  assert.equal(items[0].humanCheckedAt, 123);
+  assert.equal(items.filter(item => item.text === '项0').length, 1);
+  assert.equal(items[1].machineVerdict, '');
+  assert.equal(items[2].machineVerdict, '');
+
+  const weird = normalizeAcceptanceItems([{
+    id: '   ',
+    text: 'x'.repeat(600),
+    source: 'other',
+    machineVerdict: 'bad',
+    machineEvidence: 'y'.repeat(400),
+    humanChecked: true,
+    humanCheckedAt: 'not-number',
+  }]);
+  assert.equal(weird.length, 1);
+  assert.equal(weird[0].id, 'a1');
+  assert.equal(weird[0].text.length, 500);
+  assert.equal(weird[0].source, 'research');
+  assert.equal(weird[0].machineVerdict, '');
+  assert.equal(weird[0].machineEvidence.length, 300);
+  assert.equal(weird[0].humanCheckedAt, null);
+
+  const { store, dir } = await makeStore(t);
+  const card = await store.create({ title: '旧卡', requirement: '旧数据' });
+  const file = join(dir, 'cards.json');
+  const data = JSON.parse(await readFile(file, 'utf8'));
+  delete data.cards[0].acceptanceItems;
+  await writeFile(file, JSON.stringify(data), 'utf8');
+  const loaded = await store.get(card.id);
+  assert.deepEqual(loaded.acceptanceItems, []);
+});
+
+test('syncAcceptanceItems reindexes items, preserves same-text state and resetChecks clears state', () => {
+  const card = {
+    acceptanceItems: [{
+      id: 'old',
+      text: 'A',
+      source: 'research',
+      machineVerdict: 'met',
+      machineEvidence: '证据',
+      humanChecked: true,
+      humanCheckedAt: 5,
+    }],
+    research: { dossier: { acceptance: ['A', 'B'] } },
+    reworkBrief: { acceptance: ['C', 'B'] },
+  };
+  const items = syncAcceptanceItems(card);
+  assert.deepEqual(items.map(item => [item.id, item.text, item.source]), [
+    ['a1', 'A', 'research'],
+    ['a2', 'B', 'research'],
+    ['a3', 'C', 'rework'],
+  ]);
+  assert.equal(items[0].machineVerdict, 'met');
+  assert.equal(items[0].machineEvidence, '证据');
+  assert.equal(items[0].humanChecked, true);
+  assert.equal(items[0].humanCheckedAt, 5);
+  assert.equal(items[1].humanChecked, false);
+  assert.equal(items[1].machineVerdict, '');
+  assert.deepEqual(card.acceptanceItems.map(item => item.text), ['A', 'B', 'C']);
+
+  const reset = syncAcceptanceItems(card, { resetChecks: true });
+  assert.deepEqual(reset.map(item => item.text), ['A', 'B', 'C']);
+  assert.ok(reset.every(item => item.humanChecked === false && item.humanCheckedAt === null));
+  assert.ok(reset.every(item => item.machineVerdict === '' && item.machineEvidence === ''));
+});
+
+test('create builds acceptance items from research; setReworkBrief appends and preserves same-text state', async t => {
+  const { store } = await makeStore(t);
+  const card = await store.create({
+    title: '自动验收点',
+    requirement: '需求',
+    research: {
+      status: 'ok',
+      dossier: { deliverable: '页面', acceptance: ['A', 'B', 'A', 'C'] },
+    },
+  });
+  assert.deepEqual(card.acceptanceItems.map(item => ({ id: item.id, text: item.text, source: item.source })), [
+    { id: 'a1', text: 'A', source: 'research' },
+    { id: 'a2', text: 'B', source: 'research' },
+    { id: 'a3', text: 'C', source: 'research' },
+  ]);
+  assert.ok(card.acceptanceItems.every(item =>
+    item.humanChecked === false && item.humanCheckedAt === null && item.machineVerdict === '' && item.machineEvidence === ''));
+
+  await store.setAcceptanceCheck(card.id, 'a2', true);
+  const updated = await store.setReworkBrief(card.id, {
+    issues: [{ title: '按钮点不动', detail: '点击无反应', severity: 'major' }],
+    acceptance: ['B', 'D'],
+  });
+  assert.deepEqual(updated.acceptanceItems.map(item => ({ id: item.id, text: item.text, source: item.source, checked: item.humanChecked })), [
+    { id: 'a1', text: 'A', source: 'research', checked: false },
+    { id: 'a2', text: 'B', source: 'research', checked: true },
+    { id: 'a3', text: 'C', source: 'research', checked: false },
+    { id: 'a4', text: 'D', source: 'rework', checked: false },
+  ]);
+});
+
+test('approve requires every acceptance item checked; unapprove keeps the checks', async t => {
+  const { store } = await makeStore(t);
+  const card = await store.create({
+    title: '签收门禁',
+    requirement: '需求',
+    research: { status: 'ok', dossier: { acceptance: ['页面能打开', '按钮可用'] } },
+  });
+  await store.complete(card.id, { summary: '已实现', sessionId: 'sess-1' });
+  await assert.rejects(() => store.approve(card.id), /还有 2 个验收点未勾选，请先逐条确认/);
+  await store.setAcceptanceCheck(card.id, 'a1', true);
+  await assert.rejects(() => store.approve(card.id), /还有 1 个验收点未勾选，请先逐条确认/);
+  await store.setAcceptanceCheck(card.id, 'a2', true);
+  const approved = await store.approve(card.id);
+  assert.equal(approved.completed, true);
+  assert.equal(approved.humanApproved, true);
+  assert.ok(approved.acceptanceItems.every(item => item.humanChecked === true));
+
+  const unapproved = await store.unapprove(card.id);
+  assert.equal(unapproved.completed, false);
+  assert.ok(unapproved.acceptanceItems.every(item => item.humanChecked === true));
+  assert.ok(unapproved.acceptanceItems.every(item => typeof item.humanCheckedAt === 'number'));
+});
+
+test('setAcceptanceCheck guards, bumps revision on change and records history', async t => {
+  const { store } = await makeStore(t);
+  const card = await store.create({
+    title: '逐条勾选',
+    requirement: '需求',
+    research: { status: 'ok', dossier: { acceptance: ['A'] } },
+  });
+  assert.equal(card.revision, 1);
+  const checked = await store.setAcceptanceCheck(card.id, 'a1', true);
+  assert.equal(checked.revision, 2);
+  assert.ok(checked.updatedAt > card.updatedAt);
+  assert.equal(checked.acceptanceItems[0].humanChecked, true);
+  assert.equal(typeof checked.acceptanceItems[0].humanCheckedAt, 'number');
+  assert.equal(checked.history.at(-1).kind, 'acceptance_checked');
+  assert.equal(checked.history.at(-1).by, 'user');
+  assert.equal(checked.history.at(-1).note, 'A');
+
+  const same = await store.setAcceptanceCheck(card.id, 'a1', true);
+  assert.equal(same.revision, 2);
+  const unchecked = await store.setAcceptanceCheck(card.id, 'a1', false);
+  assert.equal(unchecked.revision, 3);
+  assert.equal(unchecked.acceptanceItems[0].humanChecked, false);
+  assert.equal(unchecked.acceptanceItems[0].humanCheckedAt, null);
+  assert.equal(unchecked.history.at(-1).kind, 'acceptance_unchecked');
+  await assert.rejects(() => store.setAcceptanceCheck(card.id, 'missing', true), /验收点不存在：missing/);
+  await assert.rejects(() => store.setAcceptanceCheck('missing-card', 'a1', true), /任务卡片不存在/);
+
+  await store.archive(card.id, true);
+  await assert.rejects(
+    () => store.setAcceptanceCheck(card.id, 'a1', true),
+    /已归档的任务卡片不能修改验收点；请先恢复归档/,
+  );
+  await store.archive(card.id, false);
+  await store.setAcceptanceCheck(card.id, 'a1', true);
+  await store.approve(card.id);
+  await assert.rejects(
+    () => store.setAcceptanceCheck(card.id, 'a1', false),
+    /已完成的任务卡片不能修改验收点；请先取消完成确认/,
+  );
+});
+
+test('reopen, attachSession and requirement update rebuild acceptance items as specified', async t => {
+  const { store } = await makeStore(t);
+  const card = await store.create({
+    title: '验收点重建',
+    requirement: '需求',
+    sessionId: 'sess-1',
+    research: { status: 'ok', dossier: { acceptance: ['A', 'B'] } },
+  });
+  await store.setReworkBrief(card.id, {
+    issues: [{ title: '问题', detail: '细节', severity: 'major' }],
+    acceptance: ['C'],
+  });
+  await store.setAcceptanceCheck(card.id, 'a1', true);
+  await applyTerminalAutoCheck(store, card.id, {
+    sessionId: 'sess-1',
+    seq: 2,
+    status: 'complete',
+    reason: '通过',
+    summary: '完成',
+    acceptance: [
+      { id: 'a1', verdict: 'met', evidence: '证据A' },
+      { id: 'a2', verdict: 'met', evidence: '证据B' },
+    ],
+  });
+  let current = await store.get(card.id);
+  assert.equal(current.acceptanceItems[0].humanChecked, true);
+  assert.equal(current.acceptanceItems[0].machineVerdict, 'met');
+
+  const reopened = await store.reopen(card.id, { feedback: '不达标', sessionId: 'sess-1' });
+  assert.deepEqual(reopened.acceptanceItems.map(item => item.text), ['A', 'B']);
+  assert.ok(reopened.acceptanceItems.every(item => item.source === 'research'));
+  assert.ok(reopened.acceptanceItems.every(item =>
+    item.humanChecked === false && item.humanCheckedAt === null && item.machineVerdict === '' && item.machineEvidence === ''));
+
+  await store.setReworkBrief(card.id, {
+    issues: [{ title: '问题2', detail: '细节2', severity: 'major' }],
+    acceptance: ['D'],
+  });
+  await store.setAcceptanceCheck(card.id, 'a3', true);
+  await applyTerminalAutoCheck(store, card.id, {
+    sessionId: 'sess-1',
+    seq: 3,
+    status: 'complete',
+    reason: '再次通过',
+    summary: '再次完成',
+    acceptance: [{ id: 'a3', verdict: 'met', evidence: '证据D' }],
+  });
+  const attached = await store.attachSession(card.id, { sessionId: 'sess-2' });
+  assert.deepEqual(attached.acceptanceItems.map(item => item.text), ['A', 'B', 'D']);
+  assert.equal(attached.acceptanceItems[2].source, 'rework');
+  assert.ok(attached.acceptanceItems.every(item =>
+    item.humanChecked === false && item.humanCheckedAt === null && item.machineVerdict === '' && item.machineEvidence === ''));
+
+  const edited = await store.update(card.id, { requirement: '新需求' });
+  assert.deepEqual(edited.acceptanceItems, []);
+});
+
+test('applyAutoCheck writes per-item verdict and evidence without touching human checks or frozen states', async t => {
+  const { store } = await makeStore(t);
+  const card = await store.create({
+    title: '判定写回',
+    requirement: '需求',
+    sessionId: 'sess-1',
+    research: { status: 'ok', dossier: { acceptance: ['A', 'B'] } },
+  });
+  await store.setAcceptanceCheck(card.id, 'a1', true);
+  await applyTerminalAutoCheck(store, card.id, {
+    sessionId: 'sess-1',
+    seq: 2,
+    status: 'complete',
+    reason: '通过',
+    summary: '完成',
+    acceptance: [
+      { id: 'a1', verdict: 'met', evidence: '证据1' },
+      { id: 'unknown', verdict: 'met', evidence: '忽略' },
+    ],
+  });
+  let current = await store.get(card.id);
+  assert.equal(current.acceptanceItems[0].machineVerdict, 'met');
+  assert.equal(current.acceptanceItems[0].machineEvidence, '证据1');
+  assert.equal(current.acceptanceItems[0].humanChecked, true);
+  assert.equal(current.acceptanceItems[1].machineVerdict, '');
+  assert.equal(current.machineVerified, true);
+
+  // auto_unchecked 分支不改 items：同一会话后续 incomplete 不回写逐条结论。
+  const unchecked = await applyTerminalAutoCheck(store, card.id, {
+    sessionId: 'sess-1',
+    seq: 3,
+    status: 'incomplete',
+    reason: '后来发现未完成',
+    summary: '',
+    acceptance: [{ id: 'a1', verdict: 'unmet', evidence: '不应写入' }],
+  });
+  assert.equal(unchecked.machineVerified, false);
+  assert.equal(unchecked.acceptanceItems[0].machineVerdict, 'met');
+  assert.equal(unchecked.acceptanceItems[0].machineEvidence, '证据1');
+
+  // humanApproved 冻结分支（auto_dissent）不改 items。
+  const frozenCard = await store.create({
+    title: '冻结分支',
+    requirement: '需求',
+    sessionId: 'sess-2',
+    research: { status: 'ok', dossier: { acceptance: ['X'] } },
+  });
+  await store.setAcceptanceCheck(frozenCard.id, 'a1', true);
+  await store.complete(frozenCard.id, { summary: '已实现', sessionId: 'sess-2' });
+  await store.approve(frozenCard.id);
+  const dissent = await applyTerminalAutoCheck(store, frozenCard.id, {
+    sessionId: 'sess-2',
+    seq: 3,
+    status: 'incomplete',
+    reason: '模型后续异议',
+    summary: '',
+    acceptance: [{ id: 'a1', verdict: 'unmet', evidence: '不应写入' }],
+  });
+  assert.equal(dissent.completed, true);
+  assert.equal(dissent.humanApproved, true);
+  assert.equal(dissent.acceptanceItems[0].machineVerdict, '');
+  assert.equal(dissent.acceptanceItems[0].machineEvidence, '');
+  assert.equal(dissent.acceptanceItems[0].humanChecked, true);
 });

@@ -2957,3 +2957,237 @@ test('settings panel exposes vision endpoint/model/key fields and saves them', a
   assert.equal(saved[0].settings.visionApiKey, 'sk-test-key');
   boot.unmount();
 });
+
+test('client renders acceptance items after detail arrives and toggles one through setAcceptance', async () => {
+  const base = summaryCard({
+    id: 'card-acc',
+    title: '验收点卡片',
+    requirement: '需求',
+    revision: 1,
+    acceptance: { total: 2, checked: 1 },
+  });
+  const items = [
+    {
+      id: 'a1', text: '页面能打开', source: 'research', machineVerdict: 'met', machineEvidence: '截图已核对',
+      humanChecked: true, humanCheckedAt: 100,
+    },
+    {
+      id: 'a2', text: '按钮可用', source: 'rework', machineVerdict: 'unmet', machineEvidence: '按钮无反应',
+      humanChecked: false, humanCheckedAt: null,
+    },
+  ];
+  const detail1 = { ...base, acceptanceItems: items, history: [] };
+  const detail2 = {
+    ...base,
+    revision: 2,
+    acceptanceItems: [items[0], { ...items[1], humanChecked: true, humanCheckedAt: 200 }],
+    history: [{ kind: 'acceptance_checked', at: 200, by: 'user', note: '按钮可用' }],
+  };
+  const actions = [];
+  let detailCalls = 0;
+  let boot;
+  boot = bootClient({
+    cards: [base],
+    onDetail: () => {
+      detailCalls += 1;
+      return { ok: true, card: detailCalls === 1 ? detail1 : detail2 };
+    },
+    onAction: body => {
+      actions.push(body);
+      if (body.action === 'setAcceptance') {
+        boot.api.cards = [{ ...base, revision: 2, acceptance: { total: 2, checked: 2 } }];
+        return { ok: true, card: detail2 };
+      }
+      return undefined;
+    },
+  });
+  await boot.settle();
+  const show = findAll(boot.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(show);
+  boot.click(show);
+  await boot.settle(5);
+
+  let tree = boot.tree();
+  const block = findAll(tree, node => hasClass(node, 'tc-acceptance'))[0];
+  assert.ok(block, 'acceptance block renders when detail has items');
+  const blockText = textOf(block);
+  assert.match(blockText, /验收点（1\/2）/);
+  for (const fragment of ['页面能打开', '按钮可用', '功课', '返工单', '已满足', '未满足', '截图已核对', '按钮无反应']) {
+    assert.ok(blockText.includes(fragment), fragment);
+  }
+  const boxes = findAll(block, node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes.length, 2);
+  assert.equal(boxes[0].props.checked, true);
+  assert.equal(boxes[1].props.checked, false);
+  assert.equal(boxes[1].props.disabled, false);
+  assert.ok(String(boxes[1].props['aria-label']).includes('按钮可用'));
+
+  boot.change(boxes[1], true);
+  await boot.settle(8);
+  const setCall = actions.find(body => body.action === 'setAcceptance');
+  assert.deepEqual(setCall, { action: 'setAcceptance', id: 'card-acc', itemId: 'a2', checked: true });
+  tree = boot.tree();
+  const blockAfter = findAll(tree, node => hasClass(node, 'tc-acceptance'))[0];
+  assert.ok(blockAfter, 'acceptance block stays visible after write refresh');
+  assert.match(textOf(blockAfter), /验收点（2\/2）/);
+  const boxesAfter = findAll(blockAfter, node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxesAfter[1].props.checked, true);
+  assert.ok(textOf(tree).includes('已确认验收点：按钮可用'));
+  boot.unmount();
+});
+
+test('client main checkbox gate blocks approve until every acceptance item is checked', async () => {
+  const blocked = summaryCard({
+    id: 'gate-card',
+    title: '门禁卡片',
+    requirement: '需求',
+    machineVerified: false,
+    acceptance: { total: 2, checked: 1 },
+  });
+  const actions = [];
+  const blockedFull = {
+    ...blocked,
+    acceptanceItems: [
+      { id: 'a1', text: '页面能打开', source: 'research', machineVerdict: '', machineEvidence: '', humanChecked: true, humanCheckedAt: 1 },
+      { id: 'a2', text: '按钮可用', source: 'rework', machineVerdict: '', machineEvidence: '', humanChecked: false, humanCheckedAt: null },
+    ],
+    history: [],
+  };
+  const boot = bootClient({
+    cards: [blocked],
+    onDetail: () => ({ ok: true, card: blockedFull }),
+    onAction: body => {
+      actions.push(body);
+      return undefined;
+    },
+  });
+  await boot.settle();
+  const headerCheckbox = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox')[0];
+  assert.ok(headerCheckbox);
+  boot.change(headerCheckbox, true);
+  await boot.settle(6);
+  assert.equal(actions.some(body => body.action === 'approve'), false, 'approve must not be sent while items are unchecked');
+  const tree = boot.tree();
+  assert.ok(textOf(tree).includes('还有 1 个验收点未勾选，请先逐条确认'));
+  assert.equal(
+    findAll(tree, node => node.type === 'button' && String(node.props['aria-label'] || '').startsWith('确认人工覆写完成')).length,
+    0,
+    'must not enter the override confirmation while items are unchecked',
+  );
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-acceptance')).length, 1, 'card expands to show the acceptance checklist');
+  boot.unmount();
+
+  const ready = summaryCard({
+    id: 'ready-card',
+    title: '可批准卡片',
+    requirement: '需求',
+    machineVerified: true,
+    acceptance: { total: 1, checked: 1 },
+  });
+  const actions2 = [];
+  let boot2;
+  boot2 = bootClient({
+    cards: [ready],
+    onDetail: () => ({ ok: true, card: { ...ready, acceptanceItems: [], history: [] } }),
+    onAction: body => {
+      actions2.push(body);
+      if (body.action === 'approve') {
+        const updated = { ...ready, completed: true, humanApproved: true, revision: 2 };
+        boot2.api.cards = [updated];
+        return { ok: true, card: updated };
+      }
+      return undefined;
+    },
+  });
+  await boot2.settle(5);
+  const allCheckedBox = findAll(boot2.tree(), node => node.type === 'input' && node.props.type === 'checkbox')[0];
+  assert.ok(allCheckedBox);
+  boot2.change(allCheckedBox, true);
+  await boot2.settle(5);
+  assert.ok(actions2.some(body => body.action === 'approve' && body.id === 'ready-card'));
+  boot2.unmount();
+});
+
+test('client acceptance block is read-only for completed/archived cards and hidden without items', async () => {
+  const completed = summaryCard({
+    id: 'done-acc',
+    title: '完成卡片',
+    requirement: '需求',
+    completed: true,
+    humanApproved: true,
+    machineVerified: true,
+    acceptance: { total: 1, checked: 1 },
+  });
+  const completedFull = {
+    ...completed,
+    acceptanceItems: [{
+      id: 'a1', text: '已完成项', source: 'research', machineVerdict: 'met', machineEvidence: '证据',
+      humanChecked: true, humanCheckedAt: 1,
+    }],
+    history: [],
+  };
+  const actions = [];
+  const boot = bootClient({
+    cards: [completed],
+    onDetail: () => ({ ok: true, card: completedFull }),
+    onAction: body => { actions.push(body); return { ok: true }; },
+  });
+  await boot.settle();
+  const show = findAll(boot.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(show);
+  boot.click(show);
+  await boot.settle(5);
+  const block = findAll(boot.tree(), node => hasClass(node, 'tc-acceptance'))[0];
+  assert.ok(block);
+  const boxes = findAll(block, node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0].props.checked, true);
+  assert.equal(boxes[0].props.disabled, true);
+  assert.ok(String(boxes[0].props['aria-label']).includes('已完成，取消完成确认后才能修改验收点'));
+  boot.change(boxes[0], false);
+  await boot.settle();
+  assert.equal(actions.some(body => body.action === 'setAcceptance'), false);
+  boot.unmount();
+
+  const archived = summaryCard({
+    id: 'arch-acc',
+    title: '归档卡片',
+    requirement: '需求',
+    archived: true,
+    acceptance: { total: 1, checked: 0 },
+  });
+  const archivedFull = {
+    ...archived,
+    acceptanceItems: [{
+      id: 'a1', text: '归档项', source: 'research', machineVerdict: '', machineEvidence: '',
+      humanChecked: false, humanCheckedAt: null,
+    }],
+    history: [],
+  };
+  const bootArchived = bootClient({ cards: [archived], onDetail: () => ({ ok: true, card: archivedFull }) });
+  await bootArchived.settle();
+  const archivedFilter = findAll(bootArchived.tree(), node => node.props?.['data-filter'] === 'archived')[0];
+  assert.ok(archivedFilter);
+  bootArchived.click(archivedFilter);
+  await bootArchived.settle();
+  const showArchived = findAll(bootArchived.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(showArchived);
+  bootArchived.click(showArchived);
+  await bootArchived.settle(5);
+  const archivedBlock = findAll(bootArchived.tree(), node => hasClass(node, 'tc-acceptance'))[0];
+  assert.ok(archivedBlock);
+  const archivedBox = findAll(archivedBlock, node => node.type === 'input' && node.props.type === 'checkbox')[0];
+  assert.equal(archivedBox.props.disabled, true);
+  assert.ok(String(archivedBox.props['aria-label']).includes('已归档，恢复后才能修改验收点'));
+  bootArchived.unmount();
+
+  const plain = summaryCard({ id: 'plain-card', title: '旧卡', requirement: '需求' });
+  const bootPlain = bootClient({ cards: [plain], onDetail: () => ({ ok: true, card: { ...plain, history: [] } }) });
+  await bootPlain.settle();
+  const showPlain = findAll(bootPlain.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(showPlain);
+  bootPlain.click(showPlain);
+  await bootPlain.settle(5);
+  assert.equal(findAll(bootPlain.tree(), node => hasClass(node, 'tc-acceptance')).length, 0);
+  bootPlain.unmount();
+});

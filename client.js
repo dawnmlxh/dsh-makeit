@@ -248,6 +248,8 @@ window.__ModuleLoader__.load({
       auto_dissent: 'historyAutoDissent',
       deleted: 'historyDeleted',
       restored: 'historyRestored',
+      acceptance_checked: 'historyAcceptanceChecked',
+      acceptance_unchecked: 'historyAcceptanceUnchecked',
     };
     const HISTORY_ACTOR_KEYS = {
       system: 'historyBySystem',
@@ -337,6 +339,22 @@ window.__ModuleLoader__.load({
         reworkBrief: brief ? {
           issueCount: Array.isArray(brief.issues) ? brief.issues.length : 0,
         } : null,
+        acceptance: acceptanceProgress(card),
+      };
+    }
+
+    /** 读取验收点总进度：优先用列表摘要的 acceptance，回退到详情里的 acceptanceItems。 */
+    function acceptanceProgress(card) {
+      const raw = card && card.acceptance && typeof card.acceptance === 'object' ? card.acceptance : null;
+      if (raw) {
+        const total = Number.isInteger(raw.total) && raw.total > 0 ? raw.total : 0;
+        const checkedRaw = Number.isInteger(raw.checked) && raw.checked > 0 ? raw.checked : 0;
+        return { total, checked: Math.min(total, checkedRaw) };
+      }
+      const items = Array.isArray(card?.acceptanceItems) ? card.acceptanceItems : [];
+      return {
+        total: items.length,
+        checked: items.filter(item => item && item.humanChecked === true).length,
       };
     }
 
@@ -650,6 +668,22 @@ window.__ModuleLoader__.load({
         noticeApproved: '已通过人工终审，任务已完成。',
         noticeOverridden: '模型/Agent 未验收，已记录人工覆写完成（留痕）。',
         noticeUnapproved: '已取消完成确认，未启动返工。',
+        noticeAcceptanceChecked: '已确认验收点：{text}',
+        noticeAcceptanceUnchecked: '已取消验收点：{text}',
+        acceptanceHeading: '验收点（{checked}/{total}）',
+        acceptanceCheckboxAria: '验收点：{text}',
+        acceptanceSourceResearch: '功课',
+        acceptanceSourceRework: '返工单',
+        acceptanceVerdictMet: '已满足',
+        acceptanceVerdictUnmet: '未满足',
+        acceptanceVerdictUncertain: '未确认',
+        acceptanceVerdictNone: '未核对',
+        acceptanceGatePrompt: '还有 {count} 个验收点未勾选，请先逐条确认',
+        acceptanceDisabledCompleted: '已完成，取消完成确认后才能修改验收点',
+        acceptanceDisabledArchived: '已归档，恢复后才能修改验收点',
+        acceptanceDisabledDeleted: '卡片在回收站，恢复后才能修改验收点',
+        historyAcceptanceChecked: '确认验收点',
+        historyAcceptanceUnchecked: '取消确认验收点',
         historyMachineVerified: '模型/Agent 验收通过',
         historyHumanApproved: '人工终审通过',
         historyHumanOverridden: '人工覆写完成（模型未验收）',
@@ -1196,6 +1230,22 @@ window.__ModuleLoader__.load({
         noticeApproved: 'Human sign-off recorded; task completed.',
         noticeOverridden: 'No model/agent verification; human override completion recorded.',
         noticeUnapproved: 'Human sign-off revoked without starting rework.',
+        noticeAcceptanceChecked: 'Acceptance point checked: {text}',
+        noticeAcceptanceUnchecked: 'Acceptance point unchecked: {text}',
+        acceptanceHeading: 'Acceptance points ({checked}/{total})',
+        acceptanceCheckboxAria: 'Acceptance point: {text}',
+        acceptanceSourceResearch: 'Research',
+        acceptanceSourceRework: 'Rework brief',
+        acceptanceVerdictMet: 'Met',
+        acceptanceVerdictUnmet: 'Unmet',
+        acceptanceVerdictUncertain: 'Uncertain',
+        acceptanceVerdictNone: 'Not checked by model',
+        acceptanceGatePrompt: '{count} acceptance point(s) are still unchecked; confirm each one first',
+        acceptanceDisabledCompleted: 'Completed; revoke completion sign-off before changing acceptance points',
+        acceptanceDisabledArchived: 'Archived; restore before changing acceptance points',
+        acceptanceDisabledDeleted: 'In Trash; restore before changing acceptance points',
+        historyAcceptanceChecked: 'Acceptance point checked',
+        historyAcceptanceUnchecked: 'Acceptance point unchecked',
         historyMachineVerified: 'Model/agent verified',
         historyHumanApproved: 'Human approved',
         historyHumanOverridden: 'Human override approved (not machine-verified)',
@@ -1810,6 +1860,20 @@ window.__ModuleLoader__.load({
       ".tc-callout-success{border-left-color:var(--dsw-alias-state-success-primary);background:var(--dsw-alias-bg-base);}",
       ".tc-callout-info{border-left-color:var(--tc-brand);background:var(--dsw-alias-bg-base);}",
       ".tc-callout-error{border-left-color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-base);}",
+      ".tc-acceptance{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-acceptance-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;min-width:0;}",
+      ".tc-acceptance-list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none;min-width:0;}",
+      ".tc-acceptance-item{display:flex;align-items:flex-start;gap:8px;min-width:0;}",
+      ".tc-acceptance-copy{display:flex;flex:1 1 auto;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-acceptance-line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;color:var(--tc-text);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-acceptance-text{min-width:0;overflow-wrap:anywhere;}",
+      ".tc-acceptance-source{color:var(--tc-sub);font-size:12px;line-height:1.4;}",
+      ".tc-acceptance-verdict{min-height:20px;padding:0 4px;border-left:1px solid var(--tc-line);font-size:12px;}",
+      ".tc-acceptance-verdict-met{border-color:var(--dsw-alias-state-success-primary);color:var(--tc-text);}",
+      ".tc-acceptance-verdict-unmet{border-color:var(--dsw-alias-state-error-primary);color:var(--tc-text);}",
+      ".tc-acceptance-verdict-uncertain{border-color:var(--dsw-alias-state-warn-primary);color:var(--tc-text);}",
+      ".tc-acceptance-verdict-none{border-color:var(--tc-line);color:var(--tc-sub);}",
+      ".tc-acceptance-evidence{margin:0;color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
       ".tc-completion-rule{color:var(--tc-sub);font-size:12px;line-height:1.6;}",
       ".tc-live-note{padding:4px 0 4px 8px;border-left:2px solid var(--tc-brand);color:var(--tc-text);font-size:12px;line-height:1.5;}",
       ".tc-sessions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
@@ -4570,9 +4634,22 @@ window.__ModuleLoader__.load({
             if (id) focusLater(checkboxRefs.current[id]);
           };
 
+          /** 有验收点未勾选时：展开卡片并提示，不进入人工覆写确认、不调用 approve。 */
+          const blockAcceptanceApproval = (card, count) => {
+            setConfirmOverrideId(null);
+            setCardExpanded(previous => ({ ...previous, [card.id]: true }));
+            setNotice(fillTemplate(text.acceptanceGatePrompt, { count }));
+            setActionError('');
+          };
+
           /** 人工终审勾选：模型已验收时直接确认；未验收时需就地二次确认后按人工覆写留痕。 */
           const approveCard = async (card, { confirmedOverride = false } = {}) => {
             if (busyCardId) return;
+            const progress = acceptanceProgress(card);
+            if (progress.total > 0 && progress.checked < progress.total) {
+              blockAcceptanceApproval(card, progress.total - progress.checked);
+              return;
+            }
             if (card.machineVerified !== true && !confirmedOverride) {
               requestOverride(card);
               return;
@@ -4607,6 +4684,34 @@ window.__ModuleLoader__.load({
               if (data.card) applyCard(data.card);
               setConfirmOverrideId(null);
               setNotice(text.noticeUnapproved);
+              void loadCards();
+            } catch (error) {
+              if (aliveRef.current) setActionError(errorMessage(error));
+            } finally {
+              if (aliveRef.current) setBusyCardId(null);
+            }
+          };
+
+          /** 人工逐条勾选/取消勾选验收点：成功后更新摘要与列表，失败在卡片上方显示错误。 */
+          const toggleAcceptance = async (card, item) => {
+            if (busyCardId || !item) return;
+            const nextChecked = item.humanChecked !== true;
+            setBusyCardId(card.id);
+            setActionError('');
+            try {
+              const data = await apiRequest('POST', {
+                action: 'setAcceptance',
+                id: card.id,
+                itemId: item.id,
+                checked: nextChecked,
+              });
+              if (!aliveRef.current) return;
+              if (data.card) applyCard(data.card);
+              const label = String(item.text || '').slice(0, 40);
+              setNotice(data.message || fillTemplate(
+                nextChecked ? text.noticeAcceptanceChecked : text.noticeAcceptanceUnchecked,
+                { text: label },
+              ));
               void loadCards();
             } catch (error) {
               if (aliveRef.current) setActionError(errorMessage(error));
@@ -5364,8 +5469,16 @@ window.__ModuleLoader__.load({
                     toggleTrashSelection(card.id);
                     return;
                   }
-                  if (completed) void unapproveCard(card);
-                  else void approveCard(card);
+                  if (completed) {
+                    void unapproveCard(card);
+                    return;
+                  }
+                  const progress = acceptanceProgress(card);
+                  if (progress.total > 0 && progress.checked < progress.total) {
+                    blockAcceptanceApproval(card, progress.total - progress.checked);
+                    return;
+                  }
+                  void approveCard(card);
                 },
               }),
               h('div', { className: 'tc-card-main' },
@@ -5635,6 +5748,60 @@ window.__ModuleLoader__.load({
                         : null)
                   : null;
 
+              const acceptanceItems = Array.isArray(view.acceptanceItems) ? view.acceptanceItems : [];
+              const acceptanceChecked = acceptanceItems.filter(item => item && item.humanChecked === true).length;
+              const acceptanceDisabledReason = detailDeleted
+                ? text.acceptanceDisabledDeleted
+                : detailArchived
+                  ? text.acceptanceDisabledArchived
+                  : detailCompleted
+                    ? text.acceptanceDisabledCompleted
+                    : '';
+              const acceptanceEditable = !acceptanceDisabledReason && !busy;
+              const verdictLabelFor = verdict => verdict === 'met'
+                ? text.acceptanceVerdictMet
+                : verdict === 'unmet'
+                  ? text.acceptanceVerdictUnmet
+                  : verdict === 'uncertain'
+                    ? text.acceptanceVerdictUncertain
+                    : text.acceptanceVerdictNone;
+              const acceptanceBlock = heavyReady && acceptanceItems.length > 0
+                ? h('div', { className: 'tc-acceptance', 'data-acceptance': 'true' },
+                    h('div', { className: 'tc-acceptance-head' },
+                      h('span', { className: 'tc-label' }, fillTemplate(text.acceptanceHeading, {
+                        checked: acceptanceChecked,
+                        total: acceptanceItems.length,
+                      }))),
+                    h('ul', { className: 'tc-acceptance-list' }, acceptanceItems.map((item, index) => {
+                      const entry = item && typeof item === 'object' ? item : {};
+                      const verdict = entry.machineVerdict === 'met' || entry.machineVerdict === 'unmet' || entry.machineVerdict === 'uncertain'
+                        ? entry.machineVerdict
+                        : '';
+                      const sourceLabel = entry.source === 'rework' ? text.acceptanceSourceRework : text.acceptanceSourceResearch;
+                      const itemText = String(entry.text || '');
+                      const aria = `${fillTemplate(text.acceptanceCheckboxAria, { text: itemText })}${acceptanceDisabledReason ? `（${acceptanceDisabledReason}）` : ''}`;
+                      const title = acceptanceDisabledReason ? `${itemText}（${acceptanceDisabledReason}）` : itemText;
+                      return h('li', { key: entry.id || `${card.id}-acceptance-${index}`, className: 'tc-acceptance-item' },
+                        h('input', {
+                          type: 'checkbox',
+                          className: 'tc-checkbox',
+                          checked: entry.humanChecked === true,
+                          disabled: !acceptanceEditable,
+                          'aria-label': aria,
+                          title,
+                          onChange: () => { if (acceptanceEditable) void toggleAcceptance(card, entry); },
+                        }),
+                        h('div', { className: 'tc-acceptance-copy' },
+                          h('div', { className: 'tc-acceptance-line' },
+                            h('span', { className: 'tc-acceptance-text' }, itemText),
+                            h('span', { className: 'tc-acceptance-source' }, sourceLabel),
+                            h('span', { className: `tc-pill tc-acceptance-verdict tc-acceptance-verdict-${verdict || 'none'}` }, verdictLabelFor(verdict))),
+                          entry.machineEvidence
+                            ? h('p', { className: 'tc-acceptance-evidence' }, String(entry.machineEvidence))
+                            : null));
+                    })))
+                : null;
+
               const heavyBlock = heavyReady
                 ? [renderResearchBlock(view.research, false), briefBlock]
                 : [cachedDetail && cachedDetail.status === 'error'
@@ -5676,6 +5843,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'tc-callout-label' }, text.dissentLabel),
                     `${detailAuto.status === 'incomplete' ? text.perceiveIncomplete : text.perceiveUncertain}${detailAuto.reason || ''}\n${text.dissentFrozenNote}`) : null,
                   detailShowLiveNote ? h('div', { className: 'tc-live-note', role: 'status' }, text.perceiveRunning) : null,
+                  acceptanceBlock,
                   h('div', { className: 'tc-sessions' },
                     h('span', { className: 'tc-label' }, text.sessionsLabel),
                     detailSessions.length === 0

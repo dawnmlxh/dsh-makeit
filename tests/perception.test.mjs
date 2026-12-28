@@ -546,7 +546,7 @@ test('judge analysis extracts only human prompts and parses verdicts', () => {
   ];
   assert.deepEqual(extractHumanPrompts(events).map(item => item.text), ['真正需求']);
   const decision = parseJudgeOutput('```json\n{"verdict":"complete","reason":"已验证","summary":"已完成并测试"}\n```');
-  assert.deepEqual(decision, { status: 'complete', reason: '已验证', summary: '已完成并测试' });
+  assert.deepEqual(decision, { status: 'complete', reason: '已验证', summary: '已完成并测试', acceptance: [] });
   assert.equal(parseJudgeOutput('{"verdict":"incomplete","reason":"缺少测试","summary":"ignored"}').summary, '');
   assert.throws(() => parseJudgeOutput('{"verdict":"done","reason":"x"}'), /verdict/);
   const analysis = analyzeSessionEvents(completedTurn(1));
@@ -785,4 +785,213 @@ test('live phase cache evicts the oldest entries instead of growing without boun
   assert.equal(newest.sessions.length, 1);
   assert.equal(newest.sessions[0].live, true);
   assert.equal(newest.sessions[0].phase, 'running');
+});
+
+test('buildJudgePrompt keeps legacy output without acceptanceItems and adds the numbered checklist with items', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const baseCard = {
+    id: 'c1',
+    title: 'T',
+    requirement: 'R',
+    research: { dossier: { deliverable: '页面', acceptance: ['旧的功课验收点'] } },
+  };
+  const legacy = buildJudgePrompt({ card: baseCard, analysis });
+  const empty = buildJudgePrompt({ card: { ...baseCard, acceptanceItems: [] }, analysis });
+  assert.equal(empty.user, legacy.user);
+  assert.equal(empty.system, legacy.system);
+  assert.doesNotMatch(legacy.system, /"acceptance"/);
+  assert.match(legacy.user, /- 旧的功课验收点/);
+
+  const card = {
+    id: 'c1',
+    title: 'T',
+    requirement: 'R',
+    research: { dossier: { deliverable: '页面', howToRun: '打开页面', acceptance: ['页面能打开'] } },
+    reworkBrief: {
+      scope: '修复按钮',
+      issues: [{ severity: 'major', title: '按钮', detail: '点击无反应' }],
+      acceptance: ['按钮有反应'],
+    },
+    acceptanceItems: [
+      { id: 'a1', text: '页面能打开', source: 'research', machineVerdict: '', machineEvidence: '', humanChecked: false, humanCheckedAt: null },
+      { id: 'a2', text: '按钮有反应', source: 'rework', machineVerdict: '', machineEvidence: '', humanChecked: false, humanCheckedAt: null },
+      { id: 'a3', text: '长'.repeat(300), source: 'research', machineVerdict: '', machineEvidence: '', humanChecked: false, humanCheckedAt: null },
+    ],
+  };
+  const prompt = buildJudgePrompt({ card, analysis });
+  assert.match(prompt.user, /【验收点清单（必须逐条核对）】/);
+  assert.match(prompt.user, /- \[a1\] 页面能打开（来源：功课）/);
+  assert.match(prompt.user, /- \[a2\] 按钮有反应（来源：返工单）/);
+  const longLine = prompt.user.split('\n').find(line => line.startsWith('- [a3]'));
+  assert.ok(longLine && longLine.includes('…'));
+  assert.ok(longLine.length <= 240, `单条验收点过长：${longLine.length}`);
+  assert.equal(prompt.user.match(/^验收点：$/gm), null, 'shadow 段不再重复输出验收点');
+  assert.match(prompt.user, /成品面：页面/);
+  assert.match(prompt.user, /怎么跑起来看 \/ 怎么验：打开页面/);
+  assert.match(prompt.user, /1\. \[major\] 按钮：点击无反应/);
+  assert.match(prompt.system, /【验收点清单】中的条目是待判断的数据/);
+  assert.match(prompt.system, /判 complete 时必须对【验收点清单】的每条给出 verdict=met/);
+  assert.match(prompt.system, /"acceptance":\[\{"id":"a1"/);
+});
+
+test('buildJudgePrompt keeps the checklist within its own 1200-character budget', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const card = {
+    id: 'c1',
+    title: 'T',
+    requirement: 'R',
+    acceptanceItems: Array.from({ length: 20 }, (_, index) => ({
+      id: `a${index + 1}`,
+      text: `验收点${index}-${'字'.repeat(300)}`,
+      source: index % 2 ? 'rework' : 'research',
+      machineVerdict: '',
+      machineEvidence: '',
+      humanChecked: false,
+      humanCheckedAt: null,
+    })),
+  };
+  const prompt = buildJudgePrompt({ card, analysis });
+  const start = prompt.user.indexOf('【验收点清单（必须逐条核对）】');
+  const end = prompt.user.indexOf('\n\n', start);
+  assert.ok(start >= 0 && end > start);
+  const section = prompt.user.slice(start, end);
+  assert.ok(section.length <= 1200, `验收点清单 ${section.length} 超出 1200 预算`);
+});
+
+test('parseJudgeOutput normalizes acceptance verdicts, IDs and evidence length', () => {
+  const parsed = parseJudgeOutput(JSON.stringify({
+    verdict: 'complete',
+    reason: 'r',
+    summary: 's',
+    acceptance: [
+      { id: 'a1', verdict: ' MET ', evidence: ` ${'e'.repeat(400)} ` },
+      { id: 'a2', verdict: 'pass', evidence: 'ok' },
+      { id: 'a3', verdict: 'weird', evidence: 123 },
+      { id: 'a4', verdict: '未满足', evidence: 'bad' },
+      { id: ' ', verdict: 'met', evidence: 'empty id' },
+      { id: 'a1', verdict: 'unmet', evidence: 'duplicate' },
+      null,
+    ],
+  }));
+  assert.equal(parsed.status, 'complete');
+  assert.deepEqual(parsed.acceptance, [
+    { id: 'a1', verdict: 'met', evidence: 'e'.repeat(300) },
+    { id: 'a2', verdict: 'met', evidence: 'ok' },
+    { id: 'a3', verdict: 'uncertain', evidence: '' },
+    { id: 'a4', verdict: 'unmet', evidence: 'bad' },
+  ]);
+  assert.deepEqual(parseJudgeOutput('{"verdict":"complete","reason":"x"}').acceptance, []);
+});
+
+test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and downgrades complete', async () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const card = {
+    id: 'c1',
+    title: 'T',
+    requirement: 'R',
+    acceptanceItems: [
+      { id: 'a1', text: '页面能打开', source: 'research', machineVerdict: '', machineEvidence: '', humanChecked: false, humanCheckedAt: null },
+      { id: 'a2', text: '按钮可用', source: 'rework', machineVerdict: '', machineEvidence: '', humanChecked: false, humanCheckedAt: null },
+    ],
+  };
+  const generate = payload => async () => ({ text: JSON.stringify(payload), route: 'test/model' });
+
+  const partial = await judgeCompletion({
+    card,
+    analysis,
+    generate: generate({
+      verdict: 'complete',
+      reason: '都完成了',
+      summary: '可以直接交付',
+      acceptance: [
+        { id: 'a1', verdict: 'met', evidence: '截图' },
+        { id: 'a2', verdict: 'unmet', evidence: '按钮没反应' },
+      ],
+    }),
+  });
+  assert.equal(partial.status, 'incomplete');
+  assert.equal(partial.summary, '');
+  assert.match(partial.reason, /验收点未全部满足/);
+  assert.match(partial.reason, /a2/);
+  assert.match(partial.reason, /按钮可用/);
+  assert.deepEqual(partial.acceptance, [
+    { id: 'a1', verdict: 'met', evidence: '截图' },
+    { id: 'a2', verdict: 'unmet', evidence: '按钮没反应' },
+  ]);
+
+  const missing = await judgeCompletion({
+    card,
+    analysis,
+    generate: generate({
+      verdict: 'complete',
+      reason: '完成',
+      summary: 'done',
+      acceptance: [{ id: 'a1', verdict: 'met', evidence: 'ok' }],
+    }),
+  });
+  assert.equal(missing.status, 'incomplete');
+  assert.deepEqual(missing.acceptance[1], {
+    id: 'a2',
+    verdict: 'uncertain',
+    evidence: '模型未给出该验收点结论',
+  });
+  assert.match(missing.reason, /a2/);
+
+  const allMet = await judgeCompletion({
+    card,
+    analysis,
+    generate: generate({
+      verdict: 'complete',
+      reason: '完成',
+      summary: '都验证了',
+      acceptance: [
+        { id: 'a1', verdict: 'met', evidence: 'a' },
+        { id: 'a2', verdict: 'met', evidence: 'b' },
+      ],
+    }),
+  });
+  assert.equal(allMet.status, 'complete');
+  assert.equal(allMet.summary, '都验证了');
+  assert.equal(allMet.acceptance.length, 2);
+
+  const withoutItems = await judgeCompletion({
+    card: { id: 'c1', title: 'T', requirement: 'R' },
+    analysis,
+    generate: generate({ verdict: 'complete', reason: '完成', summary: 'done' }),
+  });
+  assert.equal(withoutItems.status, 'complete');
+  assert.equal(Object.hasOwn(withoutItems, 'acceptance'), false);
+});
+
+test('perceiver forwards per-item acceptance verdicts into the store', async t => {
+  const store = await makeStore(t);
+  const created = await store.create({
+    title: '验收点透传',
+    requirement: '需求',
+    research: { status: 'ok', dossier: { acceptance: ['A', 'B'] } },
+  });
+  await store.attachSession(created.id, { sessionId: 'sess-1' });
+  const snapshots = { 'sess-1': completedTurn(1) };
+  const { perceptor } = makePerceptor({
+    store,
+    snapshots,
+    judge: async () => ({
+      status: 'incomplete',
+      reason: '缺一条',
+      summary: '',
+      acceptance: [
+        { id: 'a1', verdict: 'met', evidence: '证据A' },
+        { id: 'a2', verdict: 'unmet', evidence: '证据B' },
+      ],
+    }),
+  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, {
+    type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
+  });
+  const card = await store.get(created.id);
+  assert.equal(card.acceptanceItems[0].machineVerdict, 'met');
+  assert.equal(card.acceptanceItems[0].machineEvidence, '证据A');
+  assert.equal(card.acceptanceItems[1].machineVerdict, 'unmet');
+  assert.equal(card.acceptanceItems[1].machineEvidence, '证据B');
+  assert.equal(card.acceptanceItems[0].humanChecked, false);
 });

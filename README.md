@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
 
-**当前版本**：1.4.6（详见 [CHANGELOG](CHANGELOG.md)）
+**当前版本**：1.4.7（详见 [CHANGELOG](CHANGELOG.md)）
 
 **做出来（dsh-makeit）** 把「探索一个东西」的过程变成一条能收尾的工作流：
 
@@ -35,7 +35,7 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 - **联网做功课**：建卡前按需检索（`researchEnabled/researchMaxQueries/researchMaxSources/researchSearchProvider`），由模型整理来源可核对的功课单，含通常做法、参考设计与来源外链、成品面、怎么跑起来看/怎么验、验收点；无支撑说法标注未核实或删除。搜索/模型不可用时以 `skipped`/`error` 降级并展示原因，不阻塞创建；`ctx.web` 缺失时全程不报错。`researchSearchProvider` 默认跟随 DSH 宿主当前 web 搜索设置，也可选择宿主已注册的搜索提供方（含其他搜索插件注册的引擎）。客户端回传的 research 不被信任：服务端按原始需求（create 使用 originalRequirement）、标题、搜索提供方、澄清模型路由与上限缓存自己生成的结果，创建卡片只取该缓存并应用当前上限；澄清 refine 后仍按原文命中。
 - **澄清升级**：问题支持选项、推荐项与「为什么问」；只问功课查不到的取舍；「按推荐继续」「跳过提问，直接按推荐生成」一键提交，自由文本框保留。
 - **独立模型选择**：设置里的「辅助模型」分组提供「需求澄清使用的模型」与「完成判定使用的模型」两个独立下拉，均列出 DSH 已注册提供方公开的全部模型以及「跟随 DSH 默认模型（当前…）」。澄清使用 `modelProvider / modelName`，判定使用 `judgeModelProvider / judgeModelName`，可以选不同模型；某一用途留空时只有该用途回退 DSH 默认模型。保存前分别校验两对提供方与模型 ID：成对填写、提供方已注册且模型在当前目录中；选择即时生效。
-- **回合感知与双签完成**：监听 `session/event` 的 `turn/start` 与 `turn/end`；仅在最近回合以 `completed` 结束、且卡片未归档/未完成时读取会话事件，用所选完成判定模型（或 DSH 默认模型）按「任务需求 + 用户消息 + 执行轨迹」判断完成度。只有 `complete` 才记录模型/Agent 验收通过（`machineVerified=true`，卡片显示「待确认」），**不会**直接最终完成；用户点击/勾选复选框后 `approve` 才写入 `humanApproved=true` 与 `completed=true`。待确认卡会显示完成说明、模型判定理由（`autoCheck.reason`）与判定模型。失败、超时、输出截断、`incomplete`、`uncertain` 都不会通过模型验收。**归档卡不读会话、不调用判定模型、不更新 `autoCheck`/验收**（归档前已在途的结果也会被丢弃）；恢复归档后的下一次回合或启动补偿再按正常流程判断。**返工窗口**：`reopen` 标记 `reworkPending`，新会话真正关联前旧会话的迟到自动判定会被 store 与感知器双双丢弃；`attachSession` 新增会话时清空上一轮的机器验收、完成说明、来源与 `autoCheck`，旧判定不能把卡片挂成「待确认」。重复 `complete` 更改完成说明会递增 `revision` 并追加历史；`setLastPrompt` 修改提示词也递增 `revision`。插件启动时会对历史卡片补偿评估一次。旧版已完成卡片按双签已通过读取以保持兼容。
+- **回合感知与双签完成**：监听 `session/event` 的 `turn/start` 与 `turn/end`；仅在最近回合以 `completed` 结束、且卡片未归档/未完成时读取会话事件，用所选完成判定模型（或 DSH 默认模型）按「任务需求 + 用户消息 + 执行轨迹」判断完成度。只有 `complete` 才记录模型/Agent 验收通过（`machineVerified=true`，卡片显示「待确认」），**不会**直接最终完成；用户点击/勾选复选框后 `approve` 才写入 `humanApproved=true` 与 `completed=true`。待确认卡会显示完成说明、模型判定理由（`autoCheck.reason`）与判定模型。失败、超时、输出截断、`incomplete`、`uncertain` 都不会通过模型验收。**归档卡不读会话、不调用判定模型、不更新 `autoCheck`/验收**（归档前已在途的结果也会被丢弃）；恢复归档后的下一次回合或启动补偿再按正常流程判断。**返工窗口**：`reopen` 标记 `reworkPending`，新会话真正关联前旧会话的迟到自动判定会被 store 与感知器双双丢弃；`attachSession` 新增会话时清空上一轮的机器验收、完成说明、来源与 `autoCheck`，旧判定不能把卡片挂成「待确认」。重复 `complete` 更改完成说明会递增 `revision` 并追加历史；`setLastPrompt` 修改提示词也递增 `revision`。插件启动时会对历史卡片补偿评估一次。旧版已完成卡片按双签已通过读取以保持兼容。**验收点逐条核对**：卡片验收点自动来自功课单与返工单（`acceptanceItems`，同文本去重、最多 20 条，旧卡为空）；判定模型对每条输出 `met`/`unmet`/`uncertain` 与证据，总评 `complete` 但存在非 `met` 或缺结论条目时会降级为 `incomplete` 并在理由列出；人工签收时在展开区逐条勾选验收点（`setAcceptance`，写入 `acceptance_checked`/`acceptance_unchecked` 历史），全部勾选前 `approve` 返回「还有 N 个验收点未勾选，请先逐条确认」，取消完成（`unapprove`）不清空逐条勾选。没有验收点的旧卡仍保持单复选框流程。
 - **人工确认冻结**：人工签署后卡片视为最终完成，后续回合不再触发自动判断；若签署时已有在途判断返回 `incomplete`/`uncertain`，只更新 `autoCheck` 并追加 `auto_dissent` 历史，同时在卡片上以「模型后续异议（仅供参考）」提示，不撤销 `humanApproved`/`completed`。需要返工时由用户先取消勾选并填写反馈。
 - **模型未验收时的人工覆写**：`approve` 不再要求 `machineVerified=true`。自动判断关闭、模型超时/失败或 Agent 未调用 `complete` 时，用户勾选复选框会先在卡片内展开「确认人工覆写完成？」提示，点击确认后才提交：写入 `completed=true`、`humanApproved=true`、`overridden=true`，历史记录 `human_overridden`。若确认框打开期间轮询带回机器验收/完成/归档状态，确认区立即消失，不会继续显示「尚未验收」。已完成卡不参与自动判定，因此自动判断不会回来清零 `overridden`；只有 Agent 随后显式调用 `makeit complete` 验收通过时，`overridden` 才清零并追加 `machine_verified` 历史。取消确认回到未完成。这样卡片不会因模型没判而永远无法完成，覆写也始终留痕。
 - **取消完成（不返工）**：已完成卡片再次点击复选框调用 `unapprove`，只撤销人工确认并回到「待确认」（保留机器验收记录），不启动返工；若本来即人工覆写（无机器验收），取消后回到进行中/待返工。归档卡受前端禁用与服务端双重守卫，`unapprove` 返回 400 且状态不变，须先恢复归档。修改需求会使旧机器验收失效，须重新等待模型/Agent 验收。编辑已完成卡片的需求被禁止时，先取消完成确认即可修改，无需提交返工反馈。
@@ -57,14 +57,14 @@ Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`；源码安装与更�
 ## 环境与兼容性
 
 - 在 **DSH NEXT 0.3.0-rc.3**（Windows、Node.js v24.20.0）上开发。
-- **兼容范围**：`package.json` 的 `engines.dsh` 与 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-llm` 的 `peerDependencies` 声明为 `>=0.3.0-rc.3 <0.4.0-0`；**仅 DSH NEXT 0.3.0-rc.3 实测**，其他 0.3.x 版本属于理论声明、尚未逐版本验证，请先在独立 DSH profile 中试用确认（0.1/0.2 缺少 `sidebarRightTabs`、`configEditor`、`conversation.session.header.utilities` 等能力，不在支持范围内）。
+- **兼容范围**：`package.json` 的 `engines.dsh` 与 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-llm` 的 `peerDependencies` 声明为 `>=0.3.0-rc.3 <0.4.0-0`；0.3.0-rc.3 / 0.3.0-rc.4 / 0.3.0-rc.5 已由 `dsh-compat` 兼容矩阵实测通过，0.4.0-rc.1 作为 npm latest 探测通过（尚未纳入声明范围）。其他未列出的版本请先在独立 DSH profile 中试用确认（0.1/0.2 缺少 `sidebarRightTabs`、`configEditor`、`conversation.session.header.utilities` 等能力，不在支持范围内）。
 - npm 运行时依赖只有 `@huggingface/tokenizers`（离线提示词 Token 计数，随插件安装，无需构建步骤）；宿主提供的 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` 由 `peerDependencies` 声明并由 DSH 运行时模块路由解析（linked 插件缺这层声明会报 `ERR_MODULE_NOT_FOUND`）；同时使用宿主服务（`tools`、`webServer`、`configEditor`、`sessionController`、`sessionQuery`、`sessionProjections`、`workspaceRegistry`、`agentDefaultModel`、`llm`，以及附件/视觉/语音相关的可选服务）。
 - 可选系统依赖（按功能启用，缺省时对应功能给出明确报错，不影响文本任务、澄清、联网功课与宿主图片链路）：Python 3 + `pip install python-docx pymupdf`（PDF/DOCX/ZIP 附件解析；ZIP 只用标准库，DOCX 另有纯 Node 兜底）；`ffmpeg`（非标准 WAV 音频转码，可用 `MAKEIT_FFMPEG` 指定路径）与 Python `faster-whisper`（本地语音转写）；OpenAI 兼容视觉接口或本机 Ollama（视觉理解，默认 `http://127.0.0.1:11434/v1`、`qwen3.5:4b`）。
 - 包名是 `dsh-makeit`（显示名「做出来」/ MakeIt），仓库为 `dawnmlxh/dsh-makeit`；已发布到 npm，也可从本仓库源码链接安装。DSH 的插件 API 仍在演进，其他版本请先在独立的 DSH profile 中试用确认。
 
 ## 安装
 
-**要求**：DSH NEXT `>=0.3.0-rc.3 <0.4.0-0`（0.3.x，仅 0.3.0-rc.3 实测），Node.js 24。支持 `web`（CLI）与 `desktop`（DSH Desktop）两种 profile，两者互相独立，装进哪个 profile 只在哪个生效。附件/语音/视觉的可选系统依赖见上文「环境与兼容性」。
+**要求**：DSH NEXT `>=0.3.0-rc.3 <0.4.0-0`（0.3.x；0.3.0-rc.3 / rc.4 / rc.5 已实测，0.4.0-rc.1 探测通过但不在声明范围内），Node.js 24。支持 `web`（CLI）与 `desktop`（DSH Desktop）两种 profile，两者互相独立，装进哪个 profile 只在哪个生效。附件/语音/视觉的可选系统依赖见上文「环境与兼容性」。
 
 ### 从 npm 安装（推荐）
 
@@ -212,7 +212,7 @@ docs/                 功能细节与设计文档
 ```sh
 npm install                                 # 或 npm ci；安装 @huggingface/tokenizers 与测试用 devDependencies
 python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs 生成 DOCX / PDF 测试样本
-node --test                                 # 运行全部测试（当前 269 条）
+node --test                                 # 运行全部测试（当前 286 条）
 ```
 
 - CI 使用 Node 24 + `npm ci`（依赖由 `package-lock.json` 锁定）与 Python 3.12 + `python-docx` / `pymupdf`；修改依赖后请同步提交 lockfile。

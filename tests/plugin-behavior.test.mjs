@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { apply } from '../index.js';
+import { TaskCardStore } from '../lib/store.js';
 
 /** 启动真实 apply() 并通过捕获的 /makeit/api handler 发请求，覆盖设置保存与启动预校验的端到端行为。 */
 async function bootPlugin(t, { config = {}, services = {} } = {}) {
@@ -164,4 +165,36 @@ test('start pre-validates the card session model and creates no session when it 
   assert.deepEqual(selectCalls, [{ sessionId: 'sess-1', provider: 'real', model: 'real-model' }]);
   assert.equal(promptCalls.length, 1);
   assert.deepEqual(valid.json.card.sessions, ['sess-1']);
+});
+
+test('acceptance checklist blocks approve until every item is checked through real apply() + handler', async t => {
+  const { dir, handler } = await bootPlugin(t, {});
+  let tick = 0;
+  const store = new TaskCardStore({
+    file: join(dir, 'cards.json'),
+    now: () => 1_700_000_000_000 + (++tick) * 1000,
+    idFactory: () => 'tc-acceptance',
+  });
+  const card = await store.create({
+    title: '验收点闭环',
+    requirement: '做一个可验收的页面',
+    research: { status: 'ok', dossier: { deliverable: '页面', acceptance: ['页面能打开', '按钮可用'] } },
+  });
+
+  const first = await request(handler, { action: 'setAcceptance', id: card.id, itemId: 'a1', checked: true });
+  assert.equal(first.status, 200, first.text);
+  assert.equal(first.json.card.acceptanceItems[0].humanChecked, true);
+  assert.equal(first.json.card.acceptanceItems[1].humanChecked, false);
+
+  const blocked = await request(handler, { action: 'approve', id: card.id });
+  assert.equal(blocked.status, 400, blocked.text);
+  assert.match(blocked.json.error, /还有 1 个验收点未勾选，请先逐条确认/);
+
+  const second = await request(handler, { action: 'setAcceptance', id: card.id, itemId: 'a2', checked: true });
+  assert.equal(second.status, 200, second.text);
+  const approved = await request(handler, { action: 'approve', id: card.id });
+  assert.equal(approved.status, 200, approved.text);
+  assert.equal(approved.json.card.completed, true);
+  assert.equal(approved.json.card.acceptanceItems.length, 2);
+  assert.ok(approved.json.card.acceptanceItems.every(item => item.humanChecked === true));
 });
