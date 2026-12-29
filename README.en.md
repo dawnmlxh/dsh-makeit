@@ -4,7 +4,7 @@
 
 English | [简体中文](README.md) · [Detailed Guide](docs/DETAIL.md) · [Changelog](CHANGELOG.md)
 
-**Current version**: 1.4.12 (see [CHANGELOG](CHANGELOG.md))
+**Current version**: 1.4.13 (see [CHANGELOG](CHANGELOG.md))
 
 **MakeIt (dsh-makeit)** turns the process of exploring something into a workflow that actually finishes:
 
@@ -217,7 +217,7 @@ Current behavior, configuration, and limits are governed by this README, [docs/D
 ```sh
 npm install                                 # or npm ci; installs @huggingface/tokenizers and test devDependencies
 python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs generates DOCX / PDF fixtures
-node --test                                 # run the whole test suite (338 tests currently)
+node --test                                 # run the whole test suite (339 tests currently)
 ```
 
 - CI uses Node 24 + `npm ci` (dependencies pinned by `package-lock.json`) and Python 3.12 + `python-docx` / `pymupdf`; commit the lockfile when dependencies change.

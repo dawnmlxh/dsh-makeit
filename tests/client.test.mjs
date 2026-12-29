@@ -902,6 +902,42 @@ test('client trash cards expand read-only and hide write actions', async () => {
   boot.unmount();
 });
 
+test('client delete works directly on a non-archived card without archiving first', async () => {
+  const card = summaryCard({ id: 'card-direct-delete', title: '直接删除卡', archived: false, machineVerified: true, revision: 1 });
+  const calls = [];
+  const boot = bootClient({
+    cards: [card],
+    onDetail: id => ({ ok: true, card: { ...card, requirement: '直接删除需求', history: [] } }),
+    onAction: body => {
+      calls.push(body);
+      if (body.action === 'delete') {
+        return { ok: true, deleted: true, id: card.id, card: { ...card, deletedAt: 1700000002000 }, message: '已移入回收站' };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => hasClass(node, 'tc-more-btn'))[0]);
+  await boot.settle(2);
+  const deleteItem = findAll(boot.tree(), node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node) === '删除')[0];
+  assert.ok(deleteItem, 'delete menu item present');
+  boot.click(deleteItem);
+  await boot.settle(4);
+  const treeAfterMenu = boot.tree();
+  const confirm = findAll(treeAfterMenu, node => node.type === 'button' && String(node.props?.['aria-label'] || '').startsWith('移入回收站：'))[0];
+  assert.ok(confirm, 'delete confirmation button appears directly for an active card');
+  const confirmBlock = findAll(treeAfterMenu, node => hasClass(node, 'tc-delete-confirm'))[0];
+  assert.ok(confirmBlock, 'delete confirmation block rendered at card top level');
+  const nestedDetailConfirm = findAll(treeAfterMenu, node => hasClass(node, 'tc-card-detail'))
+    .some(detail => findAll(detail, node => hasClass(node, 'tc-delete-confirm')).length > 0);
+  assert.equal(nestedDetailConfirm, false, 'confirmation must not be buried inside expandable detail content');
+  boot.click(confirm);
+  await waitForBoot(boot, () => calls.some(call => call.action === 'delete'));
+  assert.equal(calls.filter(call => call.action === 'delete').length, 1);
+  assert.equal(calls.some(call => call.action === 'archive'), false, 'direct delete must not require archive');
+  boot.unmount();
+});
+
 test('client permanent delete warns about linked sessions and reports how many were removed', async () => {
   const summary = summaryCard({
     id: 'card-purge-sessions',

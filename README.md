@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
 
-**当前版本**：1.4.12
+**当前版本**：1.4.13
 
 > 想法 → 需求澄清 → 联网做功课 → 跨会话执行 → 模型/Agent 验收 → 人工签收 → 一次性返工
 
@@ -91,7 +91,7 @@ dsh plugin --profile web add dsh-makeit
 ```sh
 npm install                                 # 或 npm ci
 python -m pip install python-docx pymupdf   # 生成附件测试样本
-node --test                                 # 运行全部测试（当前 338 条）
+node --test                                 # 运行全部测试（当前 339 条）
 ```
 
 - 测试不连接真实 DSH profile，也不需要模型 API Key。

@@ -5898,7 +5898,7 @@ window.__ModuleLoader__.load({
             const expanded = Object.prototype.hasOwnProperty.call(cardExpanded, card.id)
               ? cardExpanded[card.id] === true
               : pendingApproval;
-            const forceDetail = expanded || editing || confirmOverride || feedbackOpen || confirmDelete || confirmPurge;
+            const forceDetail = expanded || editing || confirmOverride || feedbackOpen;
             const menuOpen = cardMenuId === card.id;
             const created = formatTime(card.createdAt, lang);
             const priority = PRIORITY_VALUES.includes(card.priority) ? card.priority : 'normal';
@@ -6019,7 +6019,6 @@ window.__ModuleLoader__.load({
                 'aria-label': withTitle(text.deleteCard),
                 onClick: () => {
                   setCardMenuId(null);
-                  setCardExpanded(previous => ({ ...previous, [card.id]: true }));
                   requestDelete(card);
                 },
               }, text.deleteCard) : null,
@@ -6033,7 +6032,6 @@ window.__ModuleLoader__.load({
                 'aria-label': withTitle(text.purgeCard),
                 onClick: () => {
                   setCardMenuId(null);
-                  setCardExpanded(previous => ({ ...previous, [card.id]: true }));
                   requestPurge(card);
                 },
               }, text.purgeCard) : null
@@ -6403,37 +6401,6 @@ window.__ModuleLoader__.load({
                   actions,
                   feedbackBlock,
                   ...heavyBlock,
-                  confirmDelete ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
-                    h('span', { className: 'tc-delete-prompt', role: 'alert' }, text.deleteConfirmPrompt),
-                    h('span', { className: 'tc-spacer' }),
-                    h('button', {
-                      type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
-                      'aria-label': withTitle(text.cancel), onClick: cancelDelete,
-                    }, text.cancel),
-                    h('button', {
-                      type: 'button', className: 'tc-btn tc-btn-danger-solid', disabled: busy,
-                      'aria-busy': busy ? 'true' : undefined,
-                      ref: bindControlRef(confirmDeleteButtonRefs, card.id),
-                      'aria-label': withTitle(busy ? text.deleting : text.deleteConfirm),
-                      onClick: () => { void deleteCard(card); },
-                    }, busy ? text.deleting : text.deleteConfirm)) : null,
-                  confirmPurge ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
-                    h('span', { className: 'tc-delete-prompt', role: 'alert' },
-                      linkedSessionCount > 0
-                        ? fillTemplate(text.purgeConfirmPromptSessions, { count: linkedSessionCount })
-                        : text.purgeConfirmPrompt),
-                    h('span', { className: 'tc-spacer' }),
-                    h('button', {
-                      type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
-                      'aria-label': withTitle(text.cancel), onClick: cancelPurge,
-                    }, text.cancel),
-                    h('button', {
-                      type: 'button', className: 'tc-btn tc-btn-danger-solid', disabled: busy,
-                      'aria-busy': busy ? 'true' : undefined,
-                      ref: bindControlRef(confirmPurgeButtonRefs, card.id),
-                      'aria-label': withTitle(busy ? text.purging : text.purgeConfirm),
-                      onClick: () => { void purgeCard(card); },
-                    }, busy ? text.purging : text.purgeConfirm)) : null,
                   // 生成结果摘要：展开卡片即可看到本次提示词的 Token 数，完整元数据 JSON 仍只附在提示词正文末尾。
                   heavyReady && view.lastPromptTokenMetadata && typeof view.lastPromptTokenMetadata === 'object'
                     && typeof view.lastPromptTokenMetadata.prompt_token_count === 'number'
@@ -6479,6 +6446,37 @@ window.__ModuleLoader__.load({
             },
               header,
               menu,
+              confirmDelete ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
+                h('span', { className: 'tc-delete-prompt', role: 'alert' }, text.deleteConfirmPrompt),
+                h('span', { className: 'tc-spacer' }),
+                h('button', {
+                  type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                  'aria-label': withTitle(text.cancel), onClick: cancelDelete,
+                }, text.cancel),
+                h('button', {
+                  type: 'button', className: 'tc-btn tc-btn-danger-solid', disabled: busy,
+                  'aria-busy': busy ? 'true' : undefined,
+                  ref: bindControlRef(confirmDeleteButtonRefs, card.id),
+                  'aria-label': withTitle(busy ? text.deleting : text.deleteConfirm),
+                  onClick: () => { void deleteCard(card); },
+                }, busy ? text.deleting : text.deleteConfirm)) : null,
+              confirmPurge ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
+                h('span', { className: 'tc-delete-prompt', role: 'alert' },
+                  linkedSessionCount > 0
+                    ? fillTemplate(text.purgeConfirmPromptSessions, { count: linkedSessionCount })
+                    : text.purgeConfirmPrompt),
+                h('span', { className: 'tc-spacer' }),
+                h('button', {
+                  type: 'button', className: 'tc-btn tc-btn-ghost', disabled: busy,
+                  'aria-label': withTitle(text.cancel), onClick: cancelPurge,
+                }, text.cancel),
+                h('button', {
+                  type: 'button', className: 'tc-btn tc-btn-danger-solid', disabled: busy,
+                  'aria-busy': busy ? 'true' : undefined,
+                  ref: bindControlRef(confirmPurgeButtonRefs, card.id),
+                  'aria-label': withTitle(busy ? text.purging : text.purgeConfirm),
+                  onClick: () => { void purgeCard(card); },
+                }, busy ? text.purging : text.purgeConfirm)) : null,
               !forceDetail && !editing ? h('button', {
                 type: 'button', className: 'tc-btn tc-btn-ghost tc-detail-toggle',
                 'aria-expanded': 'false',
@@ -7607,7 +7605,7 @@ window.__ModuleLoader__.load({
                 ? cardExpanded[card.id] === true
                 : isPendingApproval(card);
               return expanded || editCardId === card.id || feedbackCardId === card.id
-                || confirmOverrideId === card.id || confirmDeleteId === card.id || confirmPurgeId === card.id;
+                || confirmOverrideId === card.id;
             };
 
             // ① 当前可见且展开/就地确认的卡片：复用/升级在途预取并显示局部 loading。
@@ -7645,7 +7643,7 @@ window.__ModuleLoader__.load({
                 || detailPrefetchFailuresRef.current.has(key)) continue;
               requestDetail(card.id, revision);
             }
-          }, [cards, detailCache, visibleCards, cardExpanded, editCardId, feedbackCardId, confirmOverrideId, confirmDeleteId, confirmPurgeId, prefetchTick, requestDetail]);
+          }, [cards, detailCache, visibleCards, cardExpanded, editCardId, feedbackCardId, confirmOverrideId, prefetchTick, requestDetail]);
 
           const progressValueText = fillTemplate(text.progressValue, {
             done: doneCount,
