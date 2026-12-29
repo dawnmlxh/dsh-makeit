@@ -50,6 +50,7 @@ window.__ModuleLoader__.load({
       attachmentMaxFileMB: 25,
       attachmentMaxTotalMB: 100,
       attachmentContextChars: 24000,
+      attachmentMaxSingleChars: 20000,
       researchMaxRounds: 2,
       researchTimeoutMs: 45000,
       skillRecommendationCount: 8,
@@ -60,7 +61,7 @@ window.__ModuleLoader__.load({
       defaultWorkspaceId: 'auto',
     };
     const SETTING_BOOLEAN_KEYS = ['clarifyEnabled', 'clarifyAutoRounds', 'autoJudgeEnabled', 'defaultStartNewSession', 'researchEnabled', 'inputPredictionEnabled'];
-    const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources', 'maxConcurrentJobs', 'sttTimeoutMs', 'attachmentMaxFileMB', 'attachmentMaxTotalMB', 'attachmentContextChars', 'researchMaxRounds', 'researchTimeoutMs', 'skillRecommendationCount'];
+    const SETTING_INTEGER_KEYS = ['clarifyMaxRounds', 'clarifyMaxQuestions', 'existingPageSize', 'pollIntervalMs', 'modelTimeoutMs', 'researchMaxQueries', 'researchMaxSources', 'maxConcurrentJobs', 'sttTimeoutMs', 'attachmentMaxFileMB', 'attachmentMaxTotalMB', 'attachmentContextChars', 'attachmentMaxSingleChars', 'researchMaxRounds', 'researchTimeoutMs', 'skillRecommendationCount'];
     const SETTING_STRING_KEYS = ['sttEngine', 'sttProviderId', 'sttLanguage', 'sttCommand', 'sttPythonPath', 'sttModelDir', 'attachmentPython', 'visionBaseUrl', 'visionModel', 'visionApiKey'];
     /** 宿主贴图（@deepseek-ai/dsh-attachment）支持的栅格图片 MIME；与宿主 ImageMediaType 白名单一致。 */
     const HOST_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
@@ -73,7 +74,7 @@ window.__ModuleLoader__.load({
       maxFileBytes: 25 * 1024 * 1024,
       maxTotalBytes: 100 * 1024 * 1024,
       maxTotalContextChars: 24000,
-      maxSingleContextChars: 6000,
+      maxSingleContextChars: 20000,
     };
 
     /** 判断浏览器 File 是否走宿主图片附件路径（按 MIME 或扩展名，与后端 classify 判定保持一致）。 */
@@ -90,12 +91,13 @@ window.__ModuleLoader__.load({
       const maxFileMB = Number(settings?.attachmentMaxFileMB) > 0 ? Number(settings.attachmentMaxFileMB) : 25;
       const maxTotalMB = Number(settings?.attachmentMaxTotalMB) > 0 ? Number(settings.attachmentMaxTotalMB) : 100;
       const maxContextChars = Number(settings?.attachmentContextChars) > 0 ? Number(settings.attachmentContextChars) : 24000;
+      const maxSingleChars = Number(settings?.attachmentMaxSingleChars) > 0 ? Number(settings.attachmentMaxSingleChars) : 20000;
       return {
         ...base,
         maxFileBytes: Math.round(maxFileMB * 1024 * 1024),
         maxTotalBytes: Math.round(maxTotalMB * 1024 * 1024),
         maxTotalContextChars: Math.round(maxContextChars),
-        maxSingleContextChars: 6000,
+        maxSingleContextChars: Math.round(maxSingleChars),
       };
     }
 
@@ -886,6 +888,7 @@ window.__ModuleLoader__.load({
         settingAttachmentMaxFileMB: '附件单文件上限（MB）',
         settingAttachmentMaxTotalMB: '附件总量上限（MB）',
         settingAttachmentContextChars: '附件上下文预算（字符）',
+        settingAttachmentMaxSingleChars: '附件单文件正文上限（字符）',
         settingVisionLabel: '图片识别（视觉理解）',
         settingVisionHint: '图片会先交给上方「需求澄清使用的模型」（若它支持图片输入且宿主附件服务可用）；否则调用这里的 OpenAI 兼容视觉接口。保存后立即生效。',
         settingVisionBaseUrl: '图片识别接口地址（OpenAI 兼容）',
@@ -1473,6 +1476,7 @@ window.__ModuleLoader__.load({
         settingAttachmentMaxFileMB: 'Max size per attachment (MB)',
         settingAttachmentMaxTotalMB: 'Max total attachment size (MB)',
         settingAttachmentContextChars: 'Attachment context budget (chars)',
+        settingAttachmentMaxSingleChars: 'Single attachment text limit (chars)',
         settingVisionLabel: 'Image recognition (vision)',
         settingVisionHint: 'Images go to the clarification model above first when it accepts image input and host attachments are available; otherwise the OpenAI-compatible vision endpoint below is used. Changes take effect after saving.',
         settingVisionBaseUrl: 'Vision endpoint (OpenAI-compatible)',
@@ -7423,7 +7427,9 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'tc-settings-grid' },
                     numberSettingField('attachmentMaxFileMB', text.settingAttachmentMaxFileMB, 1, 500),
                     numberSettingField('attachmentMaxTotalMB', text.settingAttachmentMaxTotalMB, 5, 2000)),
-                  numberSettingField('attachmentContextChars', text.settingAttachmentContextChars, 2000, 100000),
+                  h('div', { className: 'tc-settings-grid' },
+                    numberSettingField('attachmentMaxSingleChars', text.settingAttachmentMaxSingleChars, 6000, 100000),
+                    numberSettingField('attachmentContextChars', text.settingAttachmentContextChars, 2000, 100000)),
                   toggleSettingField('autoJudgeEnabled', text.settingAutoJudge, text.settingAutoJudgeHint),
                   h('div', { className: 'tc-settings-grid' },
                     numberSettingField('existingPageSize', text.settingPageSize, 1, 50),

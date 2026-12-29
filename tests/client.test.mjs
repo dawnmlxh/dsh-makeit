@@ -2609,7 +2609,7 @@ const DRAG_LIMITS = {
   maxFileBytes: 25 * 1024 * 1024,
   maxTotalBytes: 100 * 1024 * 1024,
   maxTotalContextChars: 24000,
-  maxSingleContextChars: 6000,
+  maxSingleContextChars: 20000,
 };
 
 /** 构造测试用 File：带原始字节，供注入的 FileReader mock 读取。 */
@@ -3027,6 +3027,43 @@ test('settings panel exposes vision endpoint/model/key fields and saves them', a
   assert.equal(saved[0].settings.visionBaseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
   assert.equal(saved[0].settings.visionModel, 'qwen-vl-plus');
   assert.equal(saved[0].settings.visionApiKey, 'sk-test-key');
+  boot.unmount();
+});
+
+test('settings panel exposes and saves attachmentMaxSingleChars', async () => {
+  const calls = [];
+  const boot = bootClient({
+    cards: [],
+    onSettings: async () => ({
+      ok: true,
+      settings: { attachmentMaxFileMB: 25, attachmentMaxTotalMB: 100, attachmentContextChars: 50000, attachmentMaxSingleChars: 30000 },
+      defaults: { attachmentMaxSingleChars: 20000, attachmentContextChars: 24000 },
+      writable: true,
+      modelCatalog: { providers: [], errors: [], defaultRoute: null },
+    }),
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'saveSettings') {
+        return { ok: true, settings: body.settings, defaults: {}, writable: true, modelCatalog: { providers: [], errors: [], defaultRoute: null } };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle(8);
+  boot.click(findAll(boot.tree(), n => n.type === 'button' && textOf(n) === '设置')[0]);
+  await boot.settle(8);
+  const field = () => findAll(boot.tree(), n => n.props?.id === 'tc-setting-attachmentMaxSingleChars')[0];
+  assert.ok(field(), 'single attachment limit field rendered');
+  assert.equal(field().props.value, '30000');
+  assert.equal(field().props.min, 6000);
+  assert.equal(field().props.max, 100000);
+  boot.change(field(), '25000');
+  boot.submit(findAll(boot.tree(), n => n.type === 'form' && hasClass(n, 'tc-settings-form'))[0]);
+  await boot.settle(10);
+  const saved = calls.filter(c => c.action === 'saveSettings');
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].settings.attachmentMaxSingleChars, 25000);
+  assert.equal(saved[0].settings.attachmentContextChars, 50000);
   boot.unmount();
 });
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { createAttachmentRegistry, DEFAULT_ATTACHMENT_LIMITS } from '../lib/attachments.js';
-import { TaskCardStore } from '../lib/store.js';
+import { TaskCardStore, normalizeCardAttachments } from '../lib/store.js';
 import { TaskCardOperations } from '../lib/operations.js';
 import { createTaskCardsHandler } from '../lib/http.js';
 import { WorkJobManager } from '../lib/jobs.js';
@@ -23,6 +23,58 @@ test('processBatch merges host image limits into limitsApplied', async () => {
   assert.equal(batch.limitsApplied.maxMessageImageBytes, 2 * 1024 * 1024);
   assert.equal(batch.limitsApplied.maxFileBytes, 5 * 1024 * 1024);
   assert.equal(batch.items.every(i => i.status === 'ok'), true);
+});
+
+test('long text attachments expose retained/original chars and default single limit is 20000', async () => {
+  assert.equal(DEFAULT_ATTACHMENT_LIMITS.maxSingleContextChars, 20000);
+  const reg = createAttachmentRegistry();
+  const text = '长'.repeat(10000);
+  const batch = await reg.processBatch([
+    { name: 'long.md', data: Buffer.from(text).toString('base64') },
+  ], { limits: { ...DEFAULT_ATTACHMENT_LIMITS, maxSingleContextChars: 6000, maxTotalContextChars: 24000 } });
+  const item = batch.items[0];
+  assert.equal(item.status, 'ok');
+  assert.equal(item.truncated, true);
+  assert.ok(item.text.startsWith('长'.repeat(6000)));
+  assert.match(item.text, /单附件正文超过 6000 字符预算，已截断/);
+  assert.equal(item.summary, '已提取正文 6000 / 10000 字符（已截断）');
+  assert.equal(item.meta.originalChars, 10000);
+  assert.equal(item.meta.retainedChars, 6000);
+  assert.ok(batch.contextText.includes('[已截断]'));
+
+  // 默认 20000 字符一档能完整保留这段 10000 字符 Markdown。
+  const full = await reg.processBatch([
+    { name: 'full.md', data: Buffer.from(text).toString('base64') },
+  ]);
+  assert.equal(full.items[0].truncated, false);
+  assert.equal(full.items[0].text, text);
+  assert.equal(full.items[0].summary, '已提取正文 10000 字符');
+});
+
+test('context budget truncation reports retained/original and store preserves long attachment text', async () => {
+  const reg = createAttachmentRegistry();
+  const first = '甲'.repeat(20000);
+  const second = '乙'.repeat(10000);
+  const batch = await reg.processBatch([
+    { name: 'first.txt', data: Buffer.from(first).toString('base64') },
+    { name: 'second.txt', data: Buffer.from(second).toString('base64') },
+  ], { limits: { ...DEFAULT_ATTACHMENT_LIMITS, maxSingleContextChars: 20000, maxTotalContextChars: 25000 } });
+  const secondItem = batch.items[1];
+  assert.equal(secondItem.truncated, true);
+  assert.match(secondItem.summary, /^已提取正文 \d+ \/ 10000 字符（上下文预算截断）$/);
+  assert.equal(secondItem.meta.originalChars, 10000);
+  assert.ok(secondItem.meta.retainedChars < 10000);
+  assert.ok(batch.contextText.includes('上下文预算截断'));
+  assert.ok(batch.contextText.includes('second.txt（类型：text') && batch.contextText.includes('[已截断]'));
+
+  const longText = '文'.repeat(30000);
+  const normalized = normalizeCardAttachments({
+    items: [{ name: 'long.md', kind: 'text', status: 'ok', text: longText, summary: '已提取正文 30000 字符' }],
+    contextText: 'c'.repeat(70000),
+    counts: { ok: 1 },
+  });
+  assert.equal(normalized.items[0].text.length, 30000);
+  assert.equal(normalized.contextText.length, 70000);
 });
 
 test('processBatch rejects images beyond host maxImagesPerMessage per item without blocking other files', async () => {

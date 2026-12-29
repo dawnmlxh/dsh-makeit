@@ -348,6 +348,17 @@ test('existing selections and note are kept during forced convergence', async ()
   assert.match(forced.refinedRequirement, /需要导出/);
 });
 
+test('clarify prompt includes attachment context beyond 12000 characters', () => {
+  const marker = '附件尾部标记-ATTACHMENT-TAIL';
+  const prompt = buildClarifyPrompt({
+    requirement: '分析附件',
+    round: 1,
+    mustFinalize: false,
+    attachmentContext: `${'甲'.repeat(13000)}${marker}`,
+  });
+  assert.ok(prompt.user.includes(marker));
+});
+
 test('light clarification prompt enforces research-first one round and at most three questions', () => {
   const zh = buildClarifyPrompt({
     requirement: '做个页面',

@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
 
-**当前版本**：1.4.11
+**当前版本**：1.4.12
 
 > 想法 → 需求澄清 → 联网做功课 → 跨会话执行 → 模型/Agent 验收 → 人工签收 → 一次性返工
 
@@ -68,13 +68,13 @@ dsh plugin --profile web add dsh-makeit
 
 ## 设置
 
-在面板右上角「设置」中调整以下分组（共 44 个配置字段，完整默认值、范围与校验规则见 [docs/DETAIL.md](docs/DETAIL.md)）：
+在面板右上角「设置」中调整以下分组（共 45 个配置字段，完整默认值、范围与校验规则见 [docs/DETAIL.md](docs/DETAIL.md)）：
 
 - **界面与入口**：入口位置（`both` / `sidebar` / `settings`）、界面语言、悬浮进度卡、输入框智能补全
 - **需求澄清与技能推荐**：澄清开关/模式/轮数/题数、技能推荐数量
 - **辅助模型与视觉理解**：独立的澄清模型与完成判定模型（可跟随 DSH 默认模型）、视觉接口
 - **新会话默认值**：Agent 预设、权限预设、工作区
-- **自动感知、联网做功课、后台队列、语音与附件**：回合判定、搜索提供方与预算、并发上限、STT/附件参数
+- **自动感知、联网做功课、后台队列、语音与附件**：回合判定、搜索提供方与预算、并发上限、STT/附件参数；附件单文件正文上限 `attachmentMaxSingleChars`（默认 20000，范围 6000–100000）与总预算 `attachmentContextChars` 可分别调整
 - **任务与数据**：数据文件路径、模型超时、轮询间隔、分页大小等
 
 设置保存后立即生效并持久化到当前 DSH profile；模型下拉依赖模型目录按需加载，未就绪时仅模型下拉禁用。
@@ -91,7 +91,7 @@ dsh plugin --profile web add dsh-makeit
 ```sh
 npm install                                 # 或 npm ci
 python -m pip install python-docx pymupdf   # 生成附件测试样本
-node --test                                 # 运行全部测试（当前 332 条）
+node --test                                 # 运行全部测试（当前 337 条）
 ```
 
 - 测试不连接真实 DSH profile，也不需要模型 API Key。

@@ -29,7 +29,7 @@
 
 - **图片**：仅 PNG/JPEG/WebP/GIF（按 MIME 或扩展名判定，与后端 `classify` 一致）。单张 > 宿主 `maxImageBytes`、累计图片数 > `maxImagesPerMessage`、累计图片字节 > `maxMessageImageBytes` 时逐项提示并跳过。
 - **非图片**：沿用插件既有解析范围（TXT/MD/Markdown 等文本、PDF、DOCX、ZIP）。其他类型（如 `.exe`、`.bmp`、`.svg`、`.heic`、`.mp4`）由后端返回 `unsupported`，前端明确提示原因并跳过，不进入消息。
-- **宿主未定义的限制（实际采用）**：非图片单文件默认 `25 MB`、单条消息附件总量默认 `100 MB`（沿用插件设置 `attachmentMaxFileMB` / `attachmentMaxTotalMB`，可在设置面板调整）；单批最多处理 100 个文件（前端按批切分，后端单批上限 100）；附件上下文预算 `attachmentContextChars` 默认 24000 字符（沿用既有设置）。
+- **宿主未定义的限制（实际采用）**：非图片单文件默认 `25 MB`、单条消息附件总量默认 `100 MB`（沿用插件设置 `attachmentMaxFileMB` / `attachmentMaxTotalMB`，可在设置面板调整）；单批最多处理 100 个文件（前端按批切分，后端单批上限 100）；单附件正文上限 `attachmentMaxSingleChars` 默认 20000 字符（6000–100000），附件上下文总预算 `attachmentContextChars` 默认 24000 字符（2000–100000），超出时摘要显示保留/原文字符数并标注已截断。
 - 前端按「已有队列 + 本批」累计校验，避免连续拖入绕过单条消息的图片数量/总量上限；后端 `processBatch` 再按批兜底，并把合并宿主规则后的真实限额通过 `limitsApplied` 返回前端。
 
 ## 在设置面板修改图片识别模型

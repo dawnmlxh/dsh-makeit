@@ -313,3 +313,47 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
   assert.equal(empty.json.ok, true);
   assert.ok(empty.json.prompt_token_count > 0);
 });
+
+test('processAttachments honors attachmentMaxSingleChars and context budget through real apply()', async t => {
+  const configEditor = {
+    async edit(_entry, change) {
+      const base = { ...liveConfig };
+      const next = await change(base);
+      for (const key of Object.keys(liveConfig)) delete liveConfig[key];
+      Object.assign(liveConfig, next);
+      return next;
+    },
+  };
+  const booted = await bootPlugin(t, {
+    config: { attachmentMaxSingleChars: 7000, attachmentContextChars: 24000 },
+    services: { configEditor, llm: { listProviders: () => [], listModels: () => [] } },
+  });
+  const { liveConfig, handler } = booted;
+  const text = '长'.repeat(9000);
+  const res = await request(handler, {
+    action: 'processAttachments',
+    attachments: [{ name: 'long.md', data: Buffer.from(text).toString('base64') }],
+  });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  const result = res.json.attachmentResult;
+  assert.equal(result.limitsApplied.maxSingleContextChars, 7000);
+  assert.equal(result.limitsApplied.maxTotalContextChars, 24000);
+  const item = result.items[0];
+  assert.equal(item.status, 'ok');
+  assert.equal(item.truncated, true);
+  assert.equal(item.summary, '已提取正文 7000 / 9000 字符（已截断）');
+  assert.ok(item.text.startsWith('长'.repeat(7000)));
+
+  const saved = await request(handler, { action: 'saveSettings', settings: { attachmentMaxSingleChars: 8000 } });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.json.settings.attachmentMaxSingleChars, 8000);
+  assert.equal(liveConfig.attachmentMaxSingleChars, 8000);
+  const res2 = await request(handler, {
+    action: 'processAttachments',
+    attachments: [{ name: 'long.md', data: Buffer.from(text).toString('base64') }],
+  });
+  assert.equal(res2.status, 200, res2.text);
+  assert.equal(res2.json.attachmentResult.limitsApplied.maxSingleContextChars, 8000);
+  assert.equal(res2.json.attachmentResult.items[0].summary, '已提取正文 8000 / 9000 字符（已截断）');
+});

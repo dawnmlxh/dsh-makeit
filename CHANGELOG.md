@@ -2,6 +2,18 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.12] - 2026-12-29
+
+### Added
+
+- **附件单文件正文上限可配置**：新增设置 `attachmentMaxSingleChars`（默认 `20000`，范围 6000–100000），与总预算 `attachmentContextChars` 联动；默认单文件正文上限从 6000 提升至 20000 字符，长 Markdown/文本可按需完整送入澄清与提示词。
+- **清晰的截断反馈**：附件摘要改为「已提取正文 保留 / 原文 字符（已截断）」或「（上下文预算截断）」；附件项 meta 记录 `originalChars` / `retainedChars`，上下文清单继续标注 `[已截断]`。
+- **持久化与提示词贯通**：卡片附件正文/上下文保存上限提升至 120000 字符；澄清提示词与提示词注入处原有的 12000/30000 字符二次截断放宽到统一 120000 字符硬上限；HTTP `processAttachments` 与后台做功课附件解析均应用当前设置的附件大小、单文件字符与上下文预算。
+
+### Changed
+
+- 文档同步：README / README.en / docs/DETAIL / docs/attachment-drag 更新 45 个配置字段与附件截断说明；测试总数 332 → 337。
+
 ## [1.4.11] - 2026-12-28
 
 ### Fixed

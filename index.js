@@ -163,6 +163,11 @@ export const Config = z.object({
     .max(SETTING_RULES.attachmentContextChars.max)
     .default(SETTING_DEFAULTS.attachmentContextChars)
     .volatile(),
+  attachmentMaxSingleChars: z.number().step(1)
+    .min(SETTING_RULES.attachmentMaxSingleChars.min)
+    .max(SETTING_RULES.attachmentMaxSingleChars.max)
+    .default(SETTING_DEFAULTS.attachmentMaxSingleChars)
+    .volatile(),
   researchMaxRounds: z.number().step(1)
     .min(SETTING_RULES.researchMaxRounds.min)
     .max(SETTING_RULES.researchMaxRounds.max)
@@ -1459,6 +1464,13 @@ export function apply(ctx, config = {}) {
       return String(data?.choices?.[0]?.message?.content || '').trim();
     },
   });
+  const attachmentLimits = active => ({
+    ...readHostAttachmentLimits(hostAttachments),
+    maxFileBytes: active.attachmentMaxFileMB * 1024 * 1024,
+    maxTotalBytes: active.attachmentMaxTotalMB * 1024 * 1024,
+    maxTotalContextChars: active.attachmentContextChars,
+    maxSingleContextChars: active.attachmentMaxSingleChars,
+  });
   const workJobs = new WorkJobManager({
     file: () => {
       const cardsPath = resolveDataFilePath(currentSettings().dataFile);
@@ -1470,13 +1482,7 @@ export function apply(ctx, config = {}) {
   workJobs.configureHooks({
     processAttachments: async (items, { signal, onItemUpdate }) => {
       const active = currentSettings();
-      const limits = {
-        ...readHostAttachmentLimits(hostAttachments),
-        maxFileBytes: active.attachmentMaxFileMB * 1024 * 1024,
-        maxTotalBytes: active.attachmentMaxTotalMB * 1024 * 1024,
-        maxTotalContextChars: active.attachmentContextChars,
-      };
-      return attachmentRegistry.processBatch(items, { signal, limits, onItemUpdate });
+      return attachmentRegistry.processBatch(items, { signal, limits: attachmentLimits(active), onItemUpdate });
     },
     runResearch: async ({ requirement, title, signal, language }) => {
       const active = currentSettings();
@@ -1550,7 +1556,12 @@ export function apply(ctx, config = {}) {
     skillRanker,
     skillDetail,
     stt: sttService,
-    attachments: attachmentRegistry,
+    attachments: {
+      processBatch: (items, opts = {}) => {
+        const active = currentSettings();
+        return attachmentRegistry.processBatch(items, { ...opts, limits: attachmentLimits(active) });
+      },
+    },
     workJobs,
   });
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/makeit/api', handler }), 'dsh-makeit: HTTP API');

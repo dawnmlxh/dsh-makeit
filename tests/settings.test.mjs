@@ -111,6 +111,8 @@ test('validateSettingsPatch merges partial patches and rejects bad values with f
   assert.throws(() => validateSettingsPatch({ existingPageSize: '10' }), /每页数量/);
   assert.throws(() => validateSettingsPatch({ pollIntervalMs: 999 }), /刷新间隔.*1000–60000/);
   assert.throws(() => validateSettingsPatch({ modelTimeoutMs: 300001 }), /模型调用超时.*5000–300000/);
+  assert.throws(() => validateSettingsPatch({ attachmentMaxSingleChars: 5999 }), /附件单文件正文上限.*6000–100000/);
+  assert.throws(() => validateSettingsPatch({ attachmentMaxSingleChars: 100001 }), /附件单文件正文上限.*6000–100000/);
   assert.throws(() => validateSettingsPatch({ clarifyEnabled: 'true' }), /自动澄清/);
   assert.throws(() => validateSettingsPatch({ clarifyMode: 'aggressive' }), /需求澄清方式必须是 light 或 thorough 之一/);
   assert.throws(() => validateSettingsPatch({ clarifyMode: 1 }), /需求澄清方式必须是 light 或 thorough 之一/);
@@ -157,10 +159,12 @@ test('validateSettingsPatch accepts empty dataFile and every documented bound', 
     existingPageSize: 1,
     pollIntervalMs: 1000,
     modelTimeoutMs: 5000,
+    attachmentMaxSingleChars: 6000,
     dataFile: '',
   });
   assert.equal(low.clarifyMaxRounds, 1);
   assert.equal(low.pollIntervalMs, 1000);
+  assert.equal(low.attachmentMaxSingleChars, 6000);
 
   const high = validateSettingsPatch({
     clarifyMaxRounds: 15,
@@ -168,11 +172,14 @@ test('validateSettingsPatch accepts empty dataFile and every documented bound', 
     existingPageSize: 50,
     pollIntervalMs: 60000,
     modelTimeoutMs: 300000,
+    attachmentMaxSingleChars: 100000,
   });
   assert.equal(high.clarifyMaxRounds, 15);
   assert.equal(high.existingPageSize, 50);
   assert.equal(high.pollIntervalMs, 60000);
   assert.equal(high.modelTimeoutMs, 300000);
+  assert.equal(high.attachmentMaxSingleChars, 100000);
+  assert.equal(SETTING_DEFAULTS.attachmentMaxSingleChars, 20000);
 
   for (const [key, rule] of Object.entries(SETTING_RULES)) {
     assert.ok(rule.min <= rule.max, `${key} bounds`);
