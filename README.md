@@ -32,7 +32,7 @@ DSH Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`，或使用 `--pr
 
 ## 安装
 
-**要求**：DSH NEXT `>=0.3.0-rc.3 <0.4.0-0`（0.3.0-rc.3 / rc.4 / rc.5 已实测，0.4.0-rc.1 仅探测），Node.js 24。
+**兼容的 DSH 版本**：DSH NEXT `>=0.3.0-rc.3 <0.4.0-0`（`dsh-compat` 矩阵已实测声明范围内全部已发布版本 `0.3.0-rc.3` / `0.3.0-rc.4` / `0.3.0-rc.5`；`0.4.0-rc.1` 作为 npm latest 探测通过，尚未纳入声明范围），Node.js 24。
 
 ### 从 npm 安装（推荐）
 
@@ -81,7 +81,7 @@ dsh plugin --profile web add dsh-makeit
 
 ## 环境与兼容性
 
-- 兼容 DSH NEXT `>=0.3.0-rc.3 <0.4.0-0`；开发环境 DSH NEXT 0.3.0-rc.3 + Node.js 24。
+- 兼容 DSH NEXT `>=0.3.0-rc.3 <0.4.0-0`；`dsh-compat` 矩阵（run `52462769645`，commit `b30f46b`）验证 `0.3.0-rc.3` / `0.3.0-rc.4` / `0.3.0-rc.5` 通过，`0.4.0-rc.1` 作为 npm latest 探测通过但不在声明范围；开发环境 DSH NEXT 0.3.0-rc.3 + Node.js 24。
 - npm 运行时依赖：`@huggingface/tokenizers`、`gpt-tokenizer`；宿主包 `@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` 由 `peerDependencies` 声明。
 - 可选系统依赖：Python 3 + `python-docx` / `pymupdf`（PDF、DOCX 附件解析；DOCX 另有纯 Node 兜底）、`ffmpeg`（非标准 WAV 转码）、`faster-whisper`（本地语音转写）、OpenAI 兼容视觉接口或本机 Ollama（默认 `http://127.0.0.1:11434/v1`、`qwen3.5:4b`）。缺少对应依赖时仅禁用相应功能并给出原因。
 - 更多行为边界、并发与安全约束见 [docs/DETAIL.md](docs/DETAIL.md)。
