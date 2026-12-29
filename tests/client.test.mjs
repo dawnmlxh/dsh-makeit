@@ -1673,6 +1673,43 @@ test('clarify questions and review stages render the research brief exactly once
   boot.unmount();
 });
 
+test('selecting goal mode auto-fills empty directive text with the confirmed final requirement', async () => {
+  const calls = [];
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'clarify') {
+        return { ok: true, status: 'clear', refinedRequirement: '不要为任何角色生成图像，只输出文字设定', summary: '清晰', recommendedSkills: [], skillRecommendations: [] };
+      }
+      if (body.action === 'previewPrompt') {
+        return { ok: true, prompt_token_count: 100, prompt_token_approx: false, prompt_preview: 'PREVIEW', prompt_preview_truncated: false };
+      }
+      if (body.action === 'create') {
+        return { ok: true, card: summaryCard({ id: 'card-goal-auto', title: '目标模式', requirement: body.requirement }), sessionId: null };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.props?.id === 'tc-requirement-input')[0], '原始需求');
+  boot.submit(composeForm(boot));
+  await waitForBoot(boot, () => Boolean(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '确认并创建任务卡片')[0]));
+  const goalBtn = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '目标')[0];
+  assert.ok(goalBtn);
+  boot.click(goalBtn);
+  await boot.settle(3);
+  const directiveInput = findAll(boot.tree(), node => node.props?.id === 'tc-directive-text')[0];
+  assert.ok(directiveInput, 'goal input should render after selecting goal');
+  assert.equal(directiveInput.props.value, '不要为任何角色生成图像，只输出文字设定');
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '确认并创建任务卡片')[0]);
+  await waitForBoot(boot, () => calls.some(call => call.action === 'create'));
+  const createCall = calls.filter(call => call.action === 'create')[0];
+  assert.equal(createCall.directiveMode, 'goal');
+  assert.equal(createCall.directiveText, '不要为任何角色生成图像，只输出文字设定');
+  boot.unmount();
+});
+
 test('client completed summary label uses list completionSource before detail arrives', async () => {
   const summary = summaryCard({
     id: 'card-auto-summary',

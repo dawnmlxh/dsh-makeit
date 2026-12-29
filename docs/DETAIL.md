@@ -63,7 +63,7 @@ DeepSeek Harness 插件 **做出来（MakeIt）**：把想法做成看得见的�
 - **技能来源**：`lib/skills-scan.js` 只读扫描工作区 `.dsh/skills`、`$DSH_HOME/skills`、`~/.dsh/skills`、`~/.agents/skills` 与 `~/dsh-next-home/skills` 下的 `SKILL.md`（解析扁平 frontmatter 与正文；同名时项目级先出现者胜；安装流程不自行实现）。`skillCatalog` 返回可勾选清单，`skillDetail` 按需读取正文。
 - **推荐与评分**：`lib/skill-rank.js` 先用本地 BM25（中文二元/三元组 + 英文词 + 中英同义扩展）打分，再由当前对话模型对候选重排并给出理由；总分为本地匹配分 75% + 模型分 25%，模型明确表示「不负责/不支持/不一致」的候选封顶 45。`skillRecommendationCount`（1–50，默认 8）控制默认展示数量；已安装技能照常标记，不兼容或高风险条目靠后并写明原因；模型重排失败时降级为本地排序并提示。确认页支持换一批、搜索、筛选（全部/推荐优先/需注意/已勾选）、查看详情与展开全部，并自动勾选 ≥80 分的候选。
 - **持久化与提示词**：选中的技能写入卡片 `skills` 与最终/返工提示词的「本次执行优先参考的技能」段落；`skillRecommendations` 记录推荐快照；`publicCard` 与列表投影保留相关字段。
-- **目标 / 计划模式**：卡片字段 `directiveMode`（`none` / `goal` / `plan`）、`directiveText`、`directiveStatus`。`goal` 在会话创建后通过宿主 `goals.create` 创建目标；`plan` 先试 `planMode.set`，插件作用域看不到该服务时退回 `/plan` 指令通道；应用失败只记 `directiveStatus: failed` 与原因并继续发送提示词，不影响任务本身执行。
+- **目标 / 计划模式**：卡片字段 `directiveMode`（`none` / `goal` / `plan`）、`directiveText`、`directiveStatus`。确认边界页选择 `goal` 且目标输入框为空时，自动用确认后的最终需求填充（≤2000 字符）且可手动修改；客户端提交、提示词预览/工作队列与 store 创建/旧卡启动都在 `directiveText` 为空时回退到卡片最终需求。`goal` 在会话创建后通过宿主 `goals.create` 创建目标；`plan` 先试 `planMode.set`，插件作用域看不到该服务时退回 `/plan` 指令通道；应用失败只记 `directiveStatus: failed` 与原因并继续发送提示词，不影响任务本身执行。
 
 ### 4.3 附件解析与视觉理解
 - **格式与入口**：输入区支持从系统文件管理器拖入、或通过附件入口添加 PNG/JPEG/WebP/GIF、TXT/MD/Markdown/JSON/CSV/日志/代码等常见文本、PDF、DOCX、ZIP；不支持的类型明确返回 `unsupported`，不静默忽略。前端按内容去重、逐项展示解析状态/错误并保留可移除队列；解析结果随卡片 `attachments` 保存。

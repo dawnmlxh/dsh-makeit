@@ -29,6 +29,11 @@ test('card stores skills and directive fields, dedupes and rejects invalid modes
   const fallback = await store.create({ title: 'T', requirement: 'R', directiveMode: 'hack', skills: 'nope' });
   assert.equal(fallback.directiveMode, 'none');
   assert.deepEqual(fallback.skills, []);
+
+  // 目标模式未填目标文本时，自动回退到最终需求（并受 2000 字上限约束）。
+  const goalDefault = await store.create({ title: 'T', requirement: '最终需求正文', directiveMode: 'goal', directiveText: '  ' });
+  assert.equal(goalDefault.directiveMode, 'goal');
+  assert.equal(goalDefault.directiveText, '最终需求正文');
 });
 
 test('initial prompt includes skills and directive intent only when needed', async t => {

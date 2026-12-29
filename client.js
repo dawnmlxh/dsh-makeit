@@ -2857,6 +2857,15 @@ window.__ModuleLoader__.load({
           const [skillDetail, setSkillDetail] = useState({});
           const [directiveDraft, setDirectiveDraft] = useState('none');
           const [directiveTextDraft, setDirectiveTextDraft] = useState('');
+          /** 目标模式的默认目标文本：输入框为空时使用确认后的最终需求（受 directiveText 2000 字上限约束）。 */
+          const defaultGoalText = () => String(
+            (clarify && clarify.stage === 'review' ? clarify.refinedRequirement : '') || form.requirement || '',
+          ).trim().slice(0, 2000);
+          const effectiveDirectiveText = (mode = directiveDraft) => {
+            const typed = String(directiveTextDraft || '').trim();
+            if (typed) return typed;
+            return mode === 'goal' ? defaultGoalText() : '';
+          };
           const [cardExpanded, setCardExpanded] = useState({});
           const [cardMenuId, setCardMenuId] = useState(null);
           const [editCardId, setEditCardId] = useState(null);
@@ -3477,7 +3486,7 @@ window.__ModuleLoader__.load({
                 launchOptions: {
                   ...launchConfig,
                   ...(Array.isArray(skillDraft) && skillDraft.length ? { skills: skillDraft } : {}),
-                  ...(directiveDraft && directiveDraft !== 'none' ? { directiveMode: directiveDraft, directiveText: directiveTextDraft || '' } : {}),
+                  ...(directiveDraft && directiveDraft !== 'none' ? { directiveMode: directiveDraft, directiveText: effectiveDirectiveText(directiveDraft) } : {}),
                 },
               });
               if (!aliveRef.current) return;
@@ -3762,7 +3771,7 @@ window.__ModuleLoader__.load({
               ...(previewResearch ? { research: previewResearch } : {}),
               skills: Array.isArray(skillDraft) ? skillDraft : [],
               directiveMode: directiveDraft,
-              directiveText: directiveTextDraft,
+              directiveText: effectiveDirectiveText(directiveDraft),
               sessionModelProvider: launchForm.sessionModelProvider,
               sessionModelName: launchForm.sessionModelName,
               launchTarget: launchForm.launchTarget,
@@ -4193,8 +4202,8 @@ window.__ModuleLoader__.load({
                 ...(directiveDraft !== 'none'
                   ? {
                       directiveMode: directiveDraft,
-                      ...(String(directiveTextDraft || '').trim()
-                        ? { directiveText: String(directiveTextDraft).trim() }
+                      ...(effectiveDirectiveText(directiveDraft)
+                        ? { directiveText: effectiveDirectiveText(directiveDraft) }
                         : {}),
                     }
                   : {}),
@@ -6767,7 +6776,13 @@ window.__ModuleLoader__.load({
                   className: `tc-option-btn${mode === item.value ? ' tc-option-selected' : ''}`,
                   'aria-pressed': mode === item.value ? 'true' : 'false',
                   disabled: creating || clarifyBusy,
-                  onClick: () => setDirectiveDraft(item.value),
+                  onClick: () => {
+                    if (item.value === 'goal' && !String(directiveTextDraft || '').trim()) {
+                      const fallback = defaultGoalText();
+                      if (fallback) setDirectiveTextDraft(fallback);
+                    }
+                    setDirectiveDraft(item.value);
+                  },
                 }, item.label))),
               h('span', { className: 'tc-setting-hint' }, current.hint),
               mode !== 'none'
