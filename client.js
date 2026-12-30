@@ -216,6 +216,30 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /** 归一化澄清 intent：字段缺失/非法回落为空字符串/空数组，与后端 limits 一致。 */
+    function normalizeClientIntent(value) {
+      const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+      const textField = key => (typeof source[key] === 'string' ? source[key].trim().slice(0, 300) : '');
+      const list = Array.isArray(source.notDoing)
+        ? source.notDoing
+            .filter(item => typeof item === 'string')
+            .map(item => item.trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+      return { goal: textField('goal'), problem: textField('problem'), deliverable: textField('deliverable'), notDoing: list };
+    }
+
+    /** 归一化澄清 assumptions：最多 5 条、每条 ≤120 字。 */
+    function normalizeClientAssumptions(value) {
+      if (!Array.isArray(value)) return [];
+      return value
+        .filter(item => typeof item === 'string')
+        .map(item => item.trim().slice(0, 120))
+        .filter(Boolean)
+        .slice(0, 5);
+    }
+
     const ENTRY_LOCATION_VALUES = ['both', 'sidebar', 'settings'];
     const CLARIFY_MODES = ['light', 'thorough'];
     const UI_LANGUAGE_VALUES = ['auto', 'zh', 'en'];
@@ -256,6 +280,7 @@ window.__ModuleLoader__.load({
       restored: 'historyRestored',
       acceptance_checked: 'historyAcceptanceChecked',
       acceptance_unchecked: 'historyAcceptanceUnchecked',
+      evidence_added: 'historyEvidenceAdded',
     };
     const HISTORY_ACTOR_KEYS = {
       system: 'historyBySystem',
@@ -263,6 +288,28 @@ window.__ModuleLoader__.load({
       agent: 'historyByAgent',
       auto_judge: 'historyByAuto',
     };
+    /** 8 个想法模板：标题与需求文案走词典，点击后同时填入 form.title 与 form.requirement。 */
+    const IDEA_TEMPLATES = [
+      { id: 'expense', titleKey: 'templateExpenseTitle', requirementKey: 'templateExpenseRequirement' },
+      { id: 'schedule', titleKey: 'templateScheduleTitle', requirementKey: 'templateScheduleRequirement' },
+      { id: 'resume', titleKey: 'templateResumeTitle', requirementKey: 'templateResumeRequirement' },
+      { id: 'recipe', titleKey: 'templateRecipeTitle', requirementKey: 'templateRecipeRequirement' },
+      { id: 'csv', titleKey: 'templateCsvTitle', requirementKey: 'templateCsvRequirement' },
+      { id: 'countdown', titleKey: 'templateCountdownTitle', requirementKey: 'templateCountdownRequirement' },
+      { id: 'todo', titleKey: 'templateTodoTitle', requirementKey: 'templateTodoRequirement' },
+      { id: 'rename', titleKey: 'templateRenameTitle', requirementKey: 'templateRenameRequirement' },
+    ];
+    /** 复盘 Top 类别：固定 8 个类别 key 与词典键，同计数按此顺序稳定排序。 */
+    const RETRO_CATEGORY_KEYS = [
+      ['requirement', 'retroCategoryRequirement'],
+      ['verification', 'retroCategoryVerification'],
+      ['incomplete_fix', 'retroCategoryIncompleteFix'],
+      ['ux', 'retroCategoryUx'],
+      ['scope', 'retroCategoryScope'],
+      ['data', 'retroCategoryData'],
+      ['performance', 'retroCategoryPerformance'],
+      ['other', 'retroCategoryOther'],
+    ];
     const EMPTY_MODEL_CATALOG = { providers: [], errors: [], defaultRoute: null };
     const EMPTY_LAUNCH_OPTIONS = {
       agentPresets: [],
@@ -345,6 +392,10 @@ window.__ModuleLoader__.load({
         reworkBrief: brief ? {
           issueCount: Array.isArray(brief.issues) ? brief.issues.length : 0,
         } : null,
+        reworkCategoryCounts: card.reworkCategoryCounts && typeof card.reworkCategoryCounts === 'object'
+          && !Array.isArray(card.reworkCategoryCounts)
+          ? card.reworkCategoryCounts
+          : {},
         acceptance: acceptanceProgress(card),
       };
     }
@@ -684,6 +735,7 @@ window.__ModuleLoader__.load({
         acceptanceSourceResearch: '功课',
         acceptanceSourceRequirement: '需求',
         acceptanceSourceRework: '返工单',
+        acceptanceAgentEvidence: '证据',
         acceptanceVerdictMet: '已满足',
         acceptanceVerdictUnmet: '未满足',
         acceptanceVerdictUncertain: '未确认',
@@ -699,6 +751,7 @@ window.__ModuleLoader__.load({
         acceptanceHowToCopyFailed: '复制失败，请手动选择文本复制',
         historyAcceptanceChecked: '确认验收点',
         historyAcceptanceUnchecked: '取消确认验收点',
+        historyEvidenceAdded: '挂上验收证据',
         historyMachineVerified: '模型/Agent 验收通过',
         historyHumanApproved: '人工终审通过',
         historyHumanOverridden: '人工覆写完成（模型未验收）',
@@ -738,11 +791,28 @@ window.__ModuleLoader__.load({
         promptPreviewToggle: '查看将发送的提示词',
         promptPreviewTruncated: '…（预览已截断，实际提示词更长）',
         emptyTitle: '还没有想做的事',
-        emptyBody: '把想做的事写下来：AI 会先查资料、问清边界，再开始做；做出来你看成品决定行不行。可以从下面的例子开始。',
-        emptyStep1: '1. 说清你想做出来的东西，最好能一句话讲明白。',
-        emptyStep2: '2. AI 会先查资料、问清边界，等你确认后再动手做。',
-        emptyStep3: '3. 做出来你看成品：行就完成，不满意就写反馈让它一次改完。',
-        exampleIdeas: ['做一个能拖入 Excel 自动汇总的报销表网页', '给我做一个个人作品主页，能直接打开看', '把这 50 个文件按日期重命名并整理好，告诉我怎么用'],
+        emptyBody: '把想做的事写下来：AI 会先查资料、问清边界，再开始做；做出来你看成品决定行不行。也可以直接点下面的模板开始。',
+        guideStep1: '① 说一个想法，或点下面的模板',
+        guideStep2: '② AI 先做功课、只问关键的边界',
+        guideStep3: '③ 看成品：满意就签收，不满意写反馈一次修完',
+        guideNote: '所有卡片与数据都保存在本机',
+        templatesHeading: '从模板开始',
+        templateExpenseTitle: '个人记账网页',
+        templateExpenseRequirement: '做一个个人记账网页：能记一笔支出（金额、分类、备注、日期），按月显示明细并自动合计；数据保存在浏览器本地，刷新不丢失；告诉我怎么打开和验证。',
+        templateScheduleTitle: '每周课程表网页',
+        templateScheduleRequirement: '做一个每周课程表网页：能录入课程（名称、星期、节次、地点），按周显示课表，并支持打印；告诉我怎么打开、录入和验证。',
+        templateResumeTitle: '一页个人简历网页',
+        templateResumeRequirement: '做一页可直接打印成 A4 的个人简历网页：能填写姓名、简介、技能和项目经历，排版清晰；告诉我怎么打开、填写和验证打印效果。',
+        templateRecipeTitle: '家庭菜谱网页',
+        templateRecipeRequirement: '做一个家庭菜谱网页：能记录菜名、食材、步骤和耗时，并支持按食材搜索；告诉我怎么打开、添加菜谱和验证搜索结果。',
+        templateCsvTitle: 'CSV 数据小看板',
+        templateCsvRequirement: '做一个 CSV 数据小看板：拖入 CSV 文件后自动识别表头，画出柱状图或折线图并显示汇总数字；告诉我怎么打开和验证。',
+        templateCountdownTitle: '纪念日倒计时网页',
+        templateCountdownRequirement: '做一个纪念日倒计时网页：能添加事件和日期，显示距今还剩多少天，并把最近的事件置顶；告诉我怎么打开、添加和验证。',
+        templateTodoTitle: '待办清单网页',
+        templateTodoRequirement: '做一个待办清单网页：支持新增、删除、修改和勾选待办事项，按日期分组显示，刷新页面后数据不丢失；告诉我怎么打开和验证。',
+        templateRenameTitle: '批量改文件名的小工具',
+        templateRenameRequirement: '做一个批量改文件名的小工具：选择一个文件夹，按规则预览改名结果，确认后再执行，并写清怎么运行和验证。',
         noticeCreatedStarted: '已创建任务卡片并开启新会话。',
         noticeCreatedNoStart: '已创建任务卡片。之后可以点击「开始任务（新会话）」。',
         noticeStarted: '已开启新会话并发送任务提示词。',
@@ -772,6 +842,12 @@ window.__ModuleLoader__.load({
         clarifyReviewHeading: '确认需求边界',
         clarifyReviewIntro: '请确认下面的完整需求；确认后才会创建任务卡片。你可以直接修改文字。',
         clarifyReviewLabel: '确认后的需求（可继续修改）',
+        clarifyIntentTitle: '我理解的是',
+        clarifyIntentGoal: '目标',
+        clarifyIntentProblem: '要解决的问题',
+        clarifyIntentDeliverable: '最终交付物（最终要做出什么）',
+        clarifyIntentNotDoing: '明确不做',
+        clarifyIntentAssumptions: '默认采用的假设',
         clarifyConfirm: '确认并创建任务卡片',
         skillPickerLabel: '本机技能推荐（按匹配度排序）',
         skillRecommendedTitle: '本机技能推荐',
@@ -838,7 +914,13 @@ window.__ModuleLoader__.load({
         researchHowToRun: '怎么跑起来看 / 怎么验',
         researchAcceptance: '验收点',
         researchOpenQuestions: '资料留下的问题',
+        researchExpertExtras: '专家会顺手做（非验收）',
         researchSources: '来源',
+        researchFramings: '可能是',
+        researchTerms: '行话',
+        researchBlindSpots: '你可能没想到',
+        researchAnalogies: '邻近领域类比',
+        researchBreaks: '到哪不成立',
         sttEntryLabel: '语音输入',
         sttRecordStart: '录音',
         sttRecordStop: '停止录音',
@@ -969,6 +1051,43 @@ window.__ModuleLoader__.load({
         settingsReset: '恢复默认值',
         settingsResetNote: '已填入默认值，点击「保存设置」后生效。',
         settingsSaved: '设置已保存并立即生效。',
+        settingShowAdvanced: '显示高级设置',
+        settingHideAdvanced: '收起高级设置',
+        settingAdvancedHint: '高级：澄清轮数/题数、做功课细节、并发队列、语音与附件、视觉、超时、数据文件',
+        envCheckButton: '检测本机能力',
+        envCheckRunning: '正在检测…',
+        envCheckPython: 'Python 文档解析',
+        envCheckFfmpeg: 'ffmpeg',
+        envCheckWhisper: '本地语音转写',
+        envCheckVision: '视觉理解',
+        envCheckFailed: '本机能力检测失败',
+        evolutionOpen: '复盘与改进',
+        evolutionTitle: '复盘与改进',
+        evolutionProblems: '反复被纠正的问题',
+        evolutionGenerate: '生成改进建议',
+        evolutionGenerating: '正在生成…',
+        evolutionProposals: '改进建议',
+        evolutionRules: '生效规则',
+        evolutionAccept: '采纳',
+        evolutionDismiss: '忽略',
+        evolutionEnable: '启用',
+        evolutionDisable: '停用',
+        evolutionDelete: '删除',
+        evolutionEnforceAcceptance: '验收点',
+        evolutionEnforcePrompt: '提示词',
+        evolutionHits: '已生效 {count} 次',
+        evolutionEvidenceCards: '历史 {count} 张卡',
+        evolutionEmptyProposals: '还没有改进建议',
+        evolutionEmptyRules: '还没有规则',
+        evolutionGenerateFailed: '生成改进建议失败',
+        evolutionNoPending: '没有待处理的建议',
+        evolutionNoProblems: '还没有反复出现的问题',
+        evolutionClose: '关闭',
+        evolutionCanGenerate: '可生成建议',
+        evolutionRuleHint: '验收点=以后每张新卡自动加这条验收点；提示词=注入对应环节',
+        evolutionStatusActive: '生效中',
+        evolutionStatusDisabled: '已停用',
+        evolutionActionFailed: '操作失败',
         settingsSectionClarify: '需求澄清',
         settingsSectionPerceive: '自动感知与刷新',
         settingsSectionGeneral: '任务与数据',
@@ -1072,6 +1191,18 @@ window.__ModuleLoader__.load({
         progressAria: '任务卡片完成进度',
         progressValue: '已完成 {done} / {total} · {percent}%',
         progressMeta: '进行中 {doing} · 待确认 {pending} · 待返工 {rework} · 已完成 {done}',
+        retroSummary: '复盘',
+        retroFirstPassRate: '一次通过率 {rate}%（{firstPass}/{done}）',
+        retroAvgRework: '平均返工 {avg} 次',
+        retroTopCategories: '常见返工：{categories}',
+        retroCategoryRequirement: '需求理解错',
+        retroCategoryVerification: '没验证或没说清怎么验',
+        retroCategoryIncompleteFix: '返工没修全',
+        retroCategoryUx: '界面或体验',
+        retroCategoryScope: '范围跑偏',
+        retroCategoryData: '数据没存住',
+        retroCategoryPerformance: '性能',
+        retroCategoryOther: '其他',
         filterAria: '按状态筛选任务卡片',
         filterAll: '全部',
         filterDoing: '进行中',
@@ -1272,6 +1403,7 @@ window.__ModuleLoader__.load({
         acceptanceSourceResearch: 'Research',
         acceptanceSourceRequirement: 'Requirement',
         acceptanceSourceRework: 'Rework brief',
+        acceptanceAgentEvidence: 'Evidence',
         acceptanceVerdictMet: 'Met',
         acceptanceVerdictUnmet: 'Unmet',
         acceptanceVerdictUncertain: 'Uncertain',
@@ -1287,6 +1419,7 @@ window.__ModuleLoader__.load({
         acceptanceHowToCopyFailed: 'Copy failed — select the text and copy manually',
         historyAcceptanceChecked: 'Acceptance point checked',
         historyAcceptanceUnchecked: 'Acceptance point unchecked',
+        historyEvidenceAdded: 'Acceptance evidence added',
         historyMachineVerified: 'Model/agent verified',
         historyHumanApproved: 'Human approved',
         historyHumanOverridden: 'Human override approved (not machine-verified)',
@@ -1326,11 +1459,28 @@ window.__ModuleLoader__.load({
         promptPreviewToggle: 'View the prompt to be sent',
         promptPreviewTruncated: '… (preview truncated; the actual prompt is longer)',
         emptyTitle: 'Nothing on your list yet',
-        emptyBody: 'Write down what you want built: the AI researches it first, asks about the boundaries, then builds it; you look at the result and decide whether it is good enough. Start from an example below.',
-        emptyStep1: '1. Say what you want to end up with, ideally in one sentence.',
-        emptyStep2: '2. The AI researches it and asks about the boundaries; it starts only after you confirm.',
-        emptyStep3: '3. Look at the result: accept it, or write feedback and it fixes everything in one pass.',
-        exampleIdeas: ['Build a web page that sums up an expense sheet when I drag an Excel file onto it', 'Make me a personal portfolio page I can just open and show', 'Rename and sort these 50 files by date, then tell me how to use them'],
+        emptyBody: 'Write down what you want built: the AI researches it first, asks about the boundaries, then builds it; you look at the result and decide whether it is good enough. Or start from a template below.',
+        guideStep1: '① Describe an idea, or pick a template below',
+        guideStep2: '② The AI researches first and asks only the critical boundaries',
+        guideStep3: '③ Review the result: accept it, or give feedback for a one-pass fix',
+        guideNote: 'All cards and data are stored on this machine',
+        templatesHeading: 'Start from a template',
+        templateExpenseTitle: 'Personal expense page',
+        templateExpenseRequirement: 'Build a personal expense web page: add an expense (amount, category, note, date), list details by month with an automatic total, keep data in the browser so it survives refresh, and tell me how to open and verify it.',
+        templateScheduleTitle: 'Weekly class timetable page',
+        templateScheduleRequirement: 'Build a weekly timetable web page: enter classes (name, weekday, period, room), display the week and support printing; tell me how to open, enter data and verify it.',
+        templateResumeTitle: 'One-page resume page',
+        templateResumeRequirement: 'Build a one-page resume web page printable as A4: fill in name, bio, skills and project experience with clean layout; tell me how to open, fill it and verify the print result.',
+        templateRecipeTitle: 'Family recipe page',
+        templateRecipeRequirement: 'Build a family recipe web page: record dish name, ingredients, steps and time, and search by ingredient; tell me how to open it, add recipes and verify search.',
+        templateCsvTitle: 'CSV mini dashboard',
+        templateCsvRequirement: 'Build a small CSV dashboard: drop in a CSV file, auto-detect headers, draw bar or line charts and show summary numbers; tell me how to open and verify it.',
+        templateCountdownTitle: 'Anniversary countdown page',
+        templateCountdownRequirement: 'Build an anniversary countdown web page: add events and dates, show how many days remain and pin the nearest event on top; tell me how to open, add events and verify it.',
+        templateTodoTitle: 'Todo list page',
+        templateTodoRequirement: 'Build a todo list web page: add, delete, edit and check off items, group by date, and keep data after refresh; tell me how to open and verify it.',
+        templateRenameTitle: 'Batch file renamer',
+        templateRenameRequirement: 'Build a small batch file renaming tool: pick a folder, preview renames by rule, execute after confirmation, and explain clearly how to run and verify it.',
         noticeCreatedStarted: 'Task card created and a new session started.',
         noticeCreatedNoStart: 'Task card created. Use “Start task (new session)” when you are ready.',
         noticeStarted: 'New session started with the task prompt.',
@@ -1360,6 +1510,12 @@ window.__ModuleLoader__.load({
         clarifyReviewHeading: 'Confirm the requirement boundary',
         clarifyReviewIntro: 'Review the complete requirement below. The task card is created only after you confirm; you can edit the text directly.',
         clarifyReviewLabel: 'Confirmed requirement (editable)',
+        clarifyIntentTitle: 'What I understand',
+        clarifyIntentGoal: 'Goal',
+        clarifyIntentProblem: 'Problem to solve',
+        clarifyIntentDeliverable: 'Deliverable',
+        clarifyIntentNotDoing: 'Explicitly not doing',
+        clarifyIntentAssumptions: 'Assumptions I defaulted to',
         clarifyConfirm: 'Confirm and create task card',
         skillPickerLabel: 'Local skill recommendations (sorted by match)',
         skillRecommendedTitle: 'Local skill recommendations',
@@ -1426,7 +1582,13 @@ window.__ModuleLoader__.load({
         researchHowToRun: 'How to run and verify',
         researchAcceptance: 'Acceptance points',
         researchOpenQuestions: 'Open questions from sources',
+        researchExpertExtras: 'Nice-to-have extras experts would add (not acceptance)',
         researchSources: 'Sources',
+        researchFramings: 'Possibly',
+        researchTerms: 'Jargon',
+        researchBlindSpots: 'You may not have thought of',
+        researchAnalogies: 'Neighbouring field analogies',
+        researchBreaks: 'Where it breaks',
         sttEntryLabel: 'Voice input',
         sttRecordStart: 'Record',
         sttRecordStop: 'Stop recording',
@@ -1557,6 +1719,43 @@ window.__ModuleLoader__.load({
         settingsReset: 'Restore defaults',
         settingsResetNote: 'Defaults filled in; click “Save settings” to apply them.',
         settingsSaved: 'Settings saved and applied.',
+        settingShowAdvanced: 'Show advanced settings',
+        settingHideAdvanced: 'Hide advanced settings',
+        settingAdvancedHint: 'Advanced: clarification rounds/questions, research details, concurrency queue, speech & attachments, vision, timeouts, data file',
+        envCheckButton: 'Check local capabilities',
+        envCheckRunning: 'Checking…',
+        envCheckPython: 'Python document parsing',
+        envCheckFfmpeg: 'ffmpeg',
+        envCheckWhisper: 'Local speech-to-text',
+        envCheckVision: 'Vision understanding',
+        envCheckFailed: 'Local capability check failed',
+        evolutionOpen: 'Retro & improvements',
+        evolutionTitle: 'Retro & improvements',
+        evolutionProblems: 'Repeatedly corrected issues',
+        evolutionGenerate: 'Generate suggestions',
+        evolutionGenerating: 'Generating…',
+        evolutionProposals: 'Suggestions',
+        evolutionRules: 'Active rules',
+        evolutionAccept: 'Accept',
+        evolutionDismiss: 'Dismiss',
+        evolutionEnable: 'Enable',
+        evolutionDisable: 'Disable',
+        evolutionDelete: 'Delete',
+        evolutionEnforceAcceptance: 'Acceptance',
+        evolutionEnforcePrompt: 'Prompt',
+        evolutionHits: 'Applied {count} times',
+        evolutionEvidenceCards: '{count} past cards',
+        evolutionEmptyProposals: 'No suggestions yet',
+        evolutionEmptyRules: 'No rules yet',
+        evolutionGenerateFailed: 'Failed to generate suggestions',
+        evolutionNoPending: 'No pending suggestions',
+        evolutionNoProblems: 'No repeated issues yet',
+        evolutionClose: 'Close',
+        evolutionCanGenerate: 'Suggestion available',
+        evolutionRuleHint: 'Acceptance = automatically add this acceptance point to every new card; Prompt = inject into the selected stages',
+        evolutionStatusActive: 'Active',
+        evolutionStatusDisabled: 'Disabled',
+        evolutionActionFailed: 'Action failed',
         settingsSectionClarify: 'Requirement clarification',
         settingsSectionPerceive: 'Automatic perception and refresh',
         settingsSectionGeneral: 'Tasks and data',
@@ -1660,6 +1859,18 @@ window.__ModuleLoader__.load({
         progressAria: 'Task card completion progress',
         progressValue: '{done} of {total} done · {percent}%',
         progressMeta: 'In progress {doing} · Pending {pending} · Rework {rework} · Done {done}',
+        retroSummary: 'Retro',
+        retroFirstPassRate: 'First-pass {rate}% ({firstPass}/{done})',
+        retroAvgRework: 'Avg rework {avg}',
+        retroTopCategories: 'Common rework: {categories}',
+        retroCategoryRequirement: 'Requirement misunderstanding',
+        retroCategoryVerification: 'No verification / unclear how to verify',
+        retroCategoryIncompleteFix: 'Rework incomplete',
+        retroCategoryUx: 'UI/UX',
+        retroCategoryScope: 'Scope drift',
+        retroCategoryData: 'Data not persisted',
+        retroCategoryPerformance: 'Performance',
+        retroCategoryOther: 'Other',
         filterAria: 'Filter task cards by status',
         filterAll: 'All',
         filterDoing: 'In progress',
@@ -1867,6 +2078,7 @@ window.__ModuleLoader__.load({
       ".tc-progress{height:6px;border:0;border-radius:8px;background:color-mix(in srgb,var(--tc-sub) 14%,transparent);overflow:hidden;}",
       ".tc-progress-fill{display:block;height:100%;border-radius:inherit;background:var(--tc-brand);transition:width 200ms ease-out;}",
       ".tc-overview-meta{font-size:12px;line-height:1.5;color:var(--tc-sub);font-variant-numeric:tabular-nums;}",
+      ".tc-retro-summary{margin:0;font-size:12px;line-height:1.5;color:var(--tc-sub);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}",
       ".tc-toolbar{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px;min-width:0;}",
       ".tc-filters{display:flex;flex:0 1 auto;flex-wrap:wrap;align-items:center;gap:4px;max-width:100%;min-width:0;padding:4px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);}",
       ".tc-filter-btn{display:inline-flex;align-items:center;justify-content:center;min-height:30px;padding:0 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--tc-sub);font:inherit;font-size:12px;font-weight:500;line-height:1.2;white-space:nowrap;cursor:pointer;transition:background-color 160ms ease,color 160ms ease,border-color 160ms ease;}",
@@ -2002,6 +2214,29 @@ window.__ModuleLoader__.load({
       ".tc-empty-actions{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:8px;margin-top:4px;}",
       ".tc-examples{display:flex;flex-direction:column;gap:8px;min-width:0;margin-top:4px;}",
       ".tc-examples-list{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;min-width:0;}",
+      ".tc-guide{display:flex;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-guide-steps{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0;padding:0;list-style:none;font-size:12px;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-guide-note{margin:0;font-size:12px;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-env-check{display:flex;flex-direction:column;gap:6px;min-width:0;}",
+      ".tc-env-list{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;font-size:12px;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-env-row{display:flex;gap:6px;min-width:0;overflow-wrap:anywhere;}",
+      ".tc-env-mark{flex:0 0 auto;}",
+      ".tc-env-copy{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;}",
+      ".tc-env-detail{font-size:12px;line-height:1.5;color:var(--tc-sub);}",
+      ".tc-settings-advanced-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
+      ".tc-evo-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:color-mix(in srgb,var(--tc-text) 28%,transparent);}",
+      ".tc-evo-dialog{display:flex;flex-direction:column;gap:12px;width:min(760px,100%);max-height:86vh;overflow:auto;padding:16px;border:1px solid var(--tc-line);border-radius:16px;background:var(--tc-surface);color:var(--tc-text);min-width:0;}",
+      ".tc-evo-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;}",
+      ".tc-evo-title{margin:0;font-size:15px;font-weight:600;line-height:1.4;}",
+      ".tc-evo-section{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-evo-section-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between;min-width:0;}",
+      ".tc-evo-list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none;min-width:0;}",
+      ".tc-evo-item{display:flex;flex-direction:column;gap:4px;min-width:0;padding:8px 10px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);}",
+      ".tc-evo-item-head{display:flex;align-items:flex-start;flex-wrap:wrap;gap:6px 8px;min-width:0;}",
+      ".tc-evo-item-text{flex:1 1 220px;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-evo-meta{font-size:12px;line-height:1.5;color:var(--tc-sub);overflow-wrap:anywhere;}",
+      ".tc-evo-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;}",
+      ".tc-evo-error{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere;}",
       ".tc-skill-picker{gap:8px;}",
       ".tc-skill-group{display:flex;flex-direction:column;gap:4px;min-width:0;max-height:220px;overflow:auto;}",
       ".tc-skill-group-title{font-size:12px;font-weight:600;line-height:1.4;color:var(--tc-sub);}",
@@ -2126,6 +2361,12 @@ window.__ModuleLoader__.load({
       "@media (prefers-reduced-motion:reduce){.tc-root .tc-media-bar *,.tc-root .tc-jobs-panel *,.tc-root .tc-stt-review *{transition:none !important;animation:none !important;}}",
       ".tc-other-input{min-height:44px;padding:6px 12px;font-size:13px;}",
       ".tc-clarify-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
+      ".tc-intent-card{display:flex;flex-direction:column;gap:6px;min-width:0;padding:10px 12px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:var(--dsw-alias-bg-base);}",
+      ".tc-intent-title{font-size:13px;font-weight:600;}",
+      ".tc-intent-row{display:flex;gap:8px;min-width:0;font-size:12px;line-height:1.5;}",
+      ".tc-intent-label{flex:0 0 auto;min-width:72px;color:var(--tc-sub);}",
+      ".tc-intent-value{min-width:0;overflow-wrap:anywhere;}",
+      ".tc-intent-list{margin:0;padding-left:16px;min-width:0;overflow-wrap:anywhere;}",
       ".tc-badge{display:inline-flex;align-self:flex-start;align-items:center;min-height:24px;padding:2px 8px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:transparent;color:var(--tc-text);font-size:12px;font-weight:600;line-height:1.4;}",
       ".tc-badge-research,.tc-badge-pending{border-left-color:var(--tc-brand);color:var(--tc-text);}",
       ".tc-research,.tc-brief{display:flex;flex-direction:column;min-width:0;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);font-size:12px;line-height:1.5;}",
@@ -2801,6 +3042,18 @@ window.__ModuleLoader__.load({
           const [settingsSaving, setSettingsSaving] = useState(false);
           const [settingsFormError, setSettingsFormError] = useState('');
           const [settingsResetNote, setSettingsResetNote] = useState(false);
+          /** 高级设置仅组件内展开状态，默认收起、不持久化。 */
+          const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
+          const [envCheckBusy, setEnvCheckBusy] = useState(false);
+          const [envCheckResult, setEnvCheckResult] = useState(null);
+          const [envCheckError, setEnvCheckError] = useState('');
+          const [evolutionOpen, setEvolutionOpen] = useState(false);
+          const [evolutionState, setEvolutionState] = useState({
+            loading: false, loaded: false, categories: [], proposals: [], rules: [], error: '',
+          });
+          const [evolutionGenerating, setEvolutionGenerating] = useState(false);
+          const [evolutionActionBusy, setEvolutionActionBusy] = useState('');
+          const [evolutionActionError, setEvolutionActionError] = useState('');
           const aliveRef = useRef(true);
           const startTouchedRef = useRef(false);
           const launchTouchedRef = useRef(false);
@@ -3768,6 +4021,7 @@ window.__ModuleLoader__.load({
             const draft = {
               title: form.title,
               requirement: clarify.refinedRequirement || form.requirement,
+              notDoing: clarify.intent?.notDoing || [],
               ...(previewResearch ? { research: previewResearch } : {}),
               skills: Array.isArray(skillDraft) ? skillDraft : [],
               directiveMode: directiveDraft,
@@ -3798,6 +4052,7 @@ window.__ModuleLoader__.load({
           }, [
             clarify?.stage,
             clarify?.refinedRequirement,
+            clarify?.intent,
             form.title,
             skillDraft,
             directiveDraft,
@@ -4016,10 +4271,141 @@ window.__ModuleLoader__.load({
             if (aliveRef.current) setRefreshing(false);
           }, [loadCards, reloadExistingSessions, loadLaunchOptions, settingsOpen, loadSettings, loadModelCatalog]);
 
+          /** 手动点击后才请求本机能力检测；失败显示一行小错，不阻塞设置面板。 */
+          const runEnvironmentCheck = async () => {
+            if (envCheckBusy) return;
+            setEnvCheckBusy(true);
+            setEnvCheckError('');
+            try {
+              const data = await apiRequest('POST', { action: 'environmentCheck' });
+              if (!aliveRef.current) return;
+              if (data && data.ok === true) {
+                setEnvCheckResult(data);
+                setEnvCheckError('');
+              } else {
+                setEnvCheckResult(null);
+                setEnvCheckError(typeof data?.error === 'string' && data.error ? data.error : '');
+              }
+            } catch (error) {
+              if (aliveRef.current) {
+                setEnvCheckResult(null);
+                setEnvCheckError(errorMessage(error));
+              }
+            } finally {
+              if (aliveRef.current) setEnvCheckBusy(false);
+            }
+          };
+
+          const loadEvolutionState = async () => {
+            setEvolutionState(previous => ({ ...previous, loading: true, error: '' }));
+            try {
+              const data = await apiRequest('POST', { action: 'evolutionState' });
+              if (!aliveRef.current) return;
+              if (data && data.ok === true) {
+                setEvolutionState({
+                  loading: false,
+                  loaded: true,
+                  categories: Array.isArray(data.categories) ? data.categories : [],
+                  proposals: Array.isArray(data.proposals) ? data.proposals : [],
+                  rules: Array.isArray(data.rules) ? data.rules : [],
+                  error: '',
+                });
+              } else {
+                setEvolutionState(previous => ({
+                  ...previous,
+                  loading: false,
+                  loaded: true,
+                  error: typeof data?.error === 'string' && data.error ? data.error : '',
+                }));
+              }
+            } catch (error) {
+              if (aliveRef.current) {
+                setEvolutionState(previous => ({
+                  ...previous, loading: false, loaded: true, error: errorMessage(error),
+                }));
+              }
+            }
+          };
+
+          /** 打开对话框只读取状态，不自动调用生成；生成仅在用户点击按钮后触发。 */
+          const openEvolution = () => {
+            setEvolutionOpen(true);
+            setEvolutionActionError('');
+            void loadEvolutionState();
+          };
+
+          const closeEvolution = () => {
+            setEvolutionOpen(false);
+            setEvolutionActionError('');
+          };
+
+          const generateEvolutionProposals = async () => {
+            if (evolutionGenerating) return;
+            setEvolutionGenerating(true);
+            setEvolutionActionError('');
+            try {
+              const data = await apiRequest('POST', { action: 'evolutionGenerateProposals' });
+              if (!aliveRef.current) return;
+              if (data && data.ok === true) {
+                setEvolutionState(previous => ({
+                  ...previous,
+                  loading: false,
+                  loaded: true,
+                  proposals: Array.isArray(data.proposals) ? data.proposals : previous.proposals,
+                  rules: Array.isArray(data.rules) ? data.rules : previous.rules,
+                  error: '',
+                }));
+                if (!Array.isArray(data.proposals)) await loadEvolutionState();
+              } else {
+                const detail = typeof data?.error === 'string' && data.error ? `：${data.error}` : '';
+                setEvolutionActionError(`${text.evolutionGenerateFailed}${detail}`);
+              }
+            } catch (error) {
+              if (aliveRef.current) {
+                setEvolutionActionError(`${text.evolutionGenerateFailed}：${errorMessage(error)}`);
+              }
+            } finally {
+              if (aliveRef.current) setEvolutionGenerating(false);
+            }
+          };
+
+          const runEvolutionAction = async (busyKey, action, payload = {}) => {
+            if (evolutionActionBusy) return;
+            setEvolutionActionBusy(busyKey);
+            setEvolutionActionError('');
+            try {
+              const data = await apiRequest('POST', { action, ...payload });
+              if (!aliveRef.current) return;
+              if (data && data.ok === true) {
+                const hasList = Array.isArray(data.proposals) || Array.isArray(data.rules);
+                if (hasList) {
+                  setEvolutionState(previous => ({
+                    ...previous,
+                    loading: false,
+                    loaded: true,
+                    ...(Array.isArray(data.proposals) ? { proposals: data.proposals } : {}),
+                    ...(Array.isArray(data.rules) ? { rules: data.rules } : {}),
+                    error: '',
+                  }));
+                } else {
+                  await loadEvolutionState();
+                }
+              } else {
+                const detail = typeof data?.error === 'string' && data.error ? `：${data.error}` : '';
+                setEvolutionActionError(`${text.evolutionActionFailed}${detail}`);
+              }
+            } catch (error) {
+              if (aliveRef.current) setEvolutionActionError(`${text.evolutionActionFailed}：${errorMessage(error)}`);
+            } finally {
+              if (aliveRef.current) setEvolutionActionBusy('');
+            }
+          };
+
           /** 打开设置前用当前缓存值立即渲染表单并重置 dirty；关闭或取消时丢弃未保存修改。 */
           const toggleSettings = () => {
             if (settingsOpen) {
               setSettingsOpen(false);
+              setShowAdvancedSettings(false);
               settingsDirtyRef.current = false;
               setSettingsFormError('');
               setSettingsResetNote(false);
@@ -4193,6 +4579,7 @@ window.__ModuleLoader__.load({
                   ? options.originalRequirement.trim()
                   : requirement,
                 clarified: options.clarified === true,
+                notDoing: Array.isArray(options.notDoing) ? options.notDoing : [],
                 start: form.start,
                 ...launchConfig,
                 ...(Array.isArray(skillDraft) && skillDraft.length > 0 ? { skills: skillDraft } : {}),
@@ -4344,6 +4731,8 @@ window.__ModuleLoader__.load({
               skipped: data.skipped === true,
               note: typeof data.reason === 'string' ? data.reason : '',
               history,
+              intent: normalizeClientIntent(data.intent),
+              assumptions: normalizeClientAssumptions(data.assumptions),
               skillRecommendations: mergedRecs,
               recommendedSkills: mergedNames,
             });
@@ -4561,7 +4950,8 @@ window.__ModuleLoader__.load({
             setClarifyError('');
             const original = form.requirement.trim();
             const clarified = clarify.history.length > 0 || refined !== original;
-            await performCreate(refined, { originalRequirement: original, clarified });
+            const notDoing = normalizeClientIntent(clarify.intent).notDoing;
+            await performCreate(refined, { originalRequirement: original, clarified, notDoing });
           };
 
           const startTask = async card => {
@@ -5404,9 +5794,13 @@ window.__ModuleLoader__.load({
               h('span', { className: 'tc-card-launch-value', title: parts.join(' · ') }, parts.join(' · ')));
           };
 
-          /** 点击示例后把文字填进原始需求框并聚焦；不自动提交，也不清空其它字段。 */
-          const applyExampleIdea = idea => {
-            setForm(previous => ({ ...previous, requirement: idea }));
+          /** 点击模板后同时填入标题与原始需求并聚焦需求框；不自动提交，也不清空其它字段。 */
+          const applyIdeaTemplate = template => {
+            const title = String(text[template.titleKey] || '').trim();
+            const requirement = String(text[template.requirementKey] || '').trim();
+            if (!requirement) return;
+            setForm(previous => ({ ...previous, ...(title ? { title } : {}), requirement }));
+            if (!composeExpanded) setComposeOpen(true);
             if (formError) setFormError('');
             if (formErrorField) setFormErrorField('');
             try {
@@ -5416,19 +5810,20 @@ window.__ModuleLoader__.load({
             }
           };
 
-          /** 示例起点：三个可点的小胶囊，空态与需求框下方共用同一份文案。 */
-          function renderExampleIdeas() {
-            const ideas = Array.isArray(text.exampleIdeas) ? text.exampleIdeas.filter(item => typeof item === 'string' && item) : [];
-            if (ideas.length === 0) return null;
-            return h('div', { className: 'tc-examples' },
-              h('div', { className: 'tc-examples-list' },
-                ideas.map((idea, index) => h('button', {
-                  key: index,
+          /** 模板起点：一排 8 个可点胶囊，空态与输入区共用，可换行。 */
+          function renderIdeaTemplates() {
+            return h('div', { className: 'tc-examples tc-templates', 'data-templates': 'true' },
+              h('span', { className: 'tc-label' }, text.templatesHeading),
+              h('div', { className: 'tc-examples-list tc-templates-list' },
+                IDEA_TEMPLATES.map(template => h('button', {
+                  key: template.id,
                   type: 'button',
-                  className: 'tc-btn tc-badge tc-example',
+                  className: 'tc-btn tc-badge tc-example tc-template',
+                  'data-template': template.id,
                   disabled: inputsLocked,
-                  onClick: () => applyExampleIdea(idea),
-                }, idea))));
+                  title: text[template.requirementKey],
+                  onClick: () => applyIdeaTemplate(template),
+                }, text[template.titleKey]))));
           }
 
           /** 语音转文字与附件统一入口 + 转写校对确认框 + 附件处理状态清单。 */
@@ -5773,6 +6168,7 @@ window.__ModuleLoader__.load({
                                   rec.reason ? h('span', { className: 'tc-skill-reason' }, rec.reason) : null));
                             }))
                         : null,
+                      renderIntentCard(job.intent, job.assumptions),
                       h('label', { className: 'tc-label', htmlFor: `tc-job-refined-${job.id}` }, text.clarifyReviewLabel),
                       h('textarea', {
                         id: `tc-job-refined-${job.id}`,
@@ -5812,15 +6208,48 @@ window.__ModuleLoader__.load({
                 : h('div', { className: 'tc-jobs-list' }, visible.map(renderJobItem)));
           }
 
+          /** 空首屏三步引导：仅在无卡片且不在澄清/确认/创建流程中显示。 */
+          function renderEmptyGuide() {
+            if (clarify || clarifyBusy || creating) return null;
+            return h('div', { className: 'tc-guide', 'data-empty-guide': 'true' },
+              h('ol', { className: 'tc-guide-steps' },
+                h('li', { key: 'step1' }, text.guideStep1),
+                h('li', { key: 'step2' }, text.guideStep2),
+                h('li', { key: 'step3' }, text.guideStep3)),
+              h('p', { className: 'tc-guide-note' }, text.guideNote));
+          }
+
           function renderEmptyState() {
             return h('div', { className: 'tc-empty' },
               h('p', { className: 'tc-empty-title' }, text.emptyTitle),
               h('p', { className: 'tc-empty-body' }, text.emptyBody),
-              h('ul', { className: 'tc-empty-steps' },
-                h('li', null, text.emptyStep1),
-                h('li', null, text.emptyStep2),
-                h('li', null, text.emptyStep3)),
-              renderExampleIdeas());
+              renderEmptyGuide(),
+              renderIdeaTemplates());
+          }
+
+          /** 确认边界页的「我理解的是」卡片：展示目标、问题、交付物、明确不做与默认假设。 */
+          function renderIntentCard(intentValue, assumptionsValue) {
+            const intent = normalizeClientIntent(intentValue);
+            const assumptions = normalizeClientAssumptions(assumptionsValue);
+            const hasAny = Boolean(intent.goal || intent.problem || intent.deliverable || intent.notDoing.length > 0 || assumptions.length > 0);
+            if (!hasAny) return null;
+            const row = (label, value) => (value
+              ? h('div', { className: 'tc-intent-row' },
+                  h('span', { className: 'tc-intent-label' }, label),
+                  h('span', { className: 'tc-intent-value' }, value))
+              : null);
+            const listRow = (label, items) => (items.length > 0
+              ? h('div', { className: 'tc-intent-row' },
+                  h('span', { className: 'tc-intent-label' }, label),
+                  h('ul', { className: 'tc-intent-list' }, ...items.map((item, index) => h('li', { key: `${label}-${index}` }, item))))
+              : null);
+            return h('div', { className: 'tc-intent-card', 'data-intent-card': 'true' },
+              h('div', { className: 'tc-intent-title' }, text.clarifyIntentTitle),
+              row(text.clarifyIntentGoal, intent.goal),
+              row(text.clarifyIntentProblem, intent.problem),
+              row(text.clarifyIntentDeliverable, intent.deliverable),
+              listRow(text.clarifyIntentNotDoing, intent.notDoing),
+              listRow(text.clarifyIntentAssumptions, assumptions));
           }
 
           /** 功课单可折叠块：来源与参考设计用真实外链，所有内容均来自服务端已校验字段。 */
@@ -5841,6 +6270,17 @@ window.__ModuleLoader__.load({
             const linkFor = (url, label) => (/^https?:\/\//i.test(String(url || ''))
               ? h('a', { href: url, target: '_blank', rel: 'noreferrer noopener', className: 'tc-source-link' }, label || url)
               : null);
+            // 「换个说法」四组字段：只在功课单真的有内容时渲染对应小节。
+            const framings = (Array.isArray(dossier.framings) ? dossier.framings : [])
+              .filter(item => item && String(item.term || '').trim());
+            const terms = (Array.isArray(dossier.terms) ? dossier.terms : [])
+              .filter(item => item && String(item.term || '').trim());
+            const analogies = (Array.isArray(dossier.analogies) ? dossier.analogies : [])
+              .filter(item => item && String(item.field || '').trim());
+            const blindSpots = (Array.isArray(dossier.blindSpots) ? dossier.blindSpots : [])
+              .filter(item => String(item || '').trim());
+            const expertExtras = (Array.isArray(dossier.expertExtras) ? dossier.expertExtras : [])
+              .filter(item => typeof item === 'string' && item.trim());
             return h('details', { className: 'tc-research', open: openByDefault ? true : undefined },
               h('summary', null, `${text.researchHeading} · ${statusLabel}`),
               research.reason ? h('p', { className: 'tc-inline-note' }, research.reason) : null,
@@ -5854,9 +6294,39 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'tc-label' }, text.researchHowToRun),
                     h('p', { className: 'tc-research-text' }, dossier.howToRun))
                 : null,
+              framings.length > 0
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchFramings),
+                    h('ul', { className: 'tc-research-list' }, framings.map((item, index) => h('li', { key: index },
+                      String(item.term).trim(),
+                      item.signal ? ` — ${String(item.signal).trim()}` : null))))
+                : null,
+              terms.length > 0
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchTerms),
+                    h('ul', { className: 'tc-research-list' }, terms.map((item, index) => h('li', { key: index },
+                      String(item.term).trim(),
+                      item.plain ? ` — ${String(item.plain).trim()}` : null,
+                      item.sourceUrl ? ' ' : null,
+                      linkFor(item.sourceUrl, item.sourceUrl)))))
+                : null,
+              analogies.length > 0
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchAnalogies),
+                    h('ul', { className: 'tc-research-list' }, analogies.map((item, index) => h('li', { key: index },
+                      String(item.field).trim(),
+                      item.carriesOver ? ` — ${String(item.carriesOver).trim()}` : null,
+                      item.breaks ? `（${text.researchBreaks}：${String(item.breaks).trim()}）` : null))))
+                : null,
+              blindSpots.length > 0
+                ? h('div', { className: 'tc-research-section' },
+                    h('span', { className: 'tc-label' }, text.researchBlindSpots),
+                    h('ul', { className: 'tc-research-list' }, blindSpots.map((item, index) => h('li', { key: index }, String(item).trim()))))
+                : null,
               list(dossier.howItIsDone, text.researchHow),
               list(dossier.acceptance, text.researchAcceptance),
               list(dossier.openQuestions, text.researchOpenQuestions),
+              list(expertExtras, text.researchExpertExtras),
               references.length > 0
                 ? h('div', { className: 'tc-research-section' },
                     h('span', { className: 'tc-label' }, text.researchRefs),
@@ -6339,6 +6809,10 @@ window.__ModuleLoader__.load({
                             h('span', { className: 'tc-acceptance-text' }, itemText),
                             h('span', { className: 'tc-acceptance-source' }, sourceLabel),
                             h('span', { className: `tc-pill tc-acceptance-verdict tc-acceptance-verdict-${verdict || 'none'}` }, verdictLabelFor(verdict))),
+                          entry.agentEvidence
+                            ? h('p', { className: 'tc-acceptance-evidence tc-acceptance-agent-evidence' },
+                                `${text.acceptanceAgentEvidence}${lang === 'en' ? ': ' : '：'}${String(entry.agentEvidence)}`)
+                            : null,
                           entry.machineEvidence
                             ? h('p', { className: 'tc-acceptance-evidence' }, String(entry.machineEvidence))
                             : null));
@@ -6964,6 +7438,7 @@ window.__ModuleLoader__.load({
                 (clarify.summary && !clarify.skipped)
                   ? h('p', { className: 'tc-clarify-intro' }, clarify.summary)
                   : null,
+                renderIntentCard(clarify.intent, clarify.assumptions),
                 renderSkillPicker(),
                 renderDirectivePicker(),
                 h('div', { className: 'tc-field' },
@@ -7358,6 +7833,15 @@ window.__ModuleLoader__.load({
                 settingsLoaded && !settingsWritable
                   ? h('p', { className: 'tc-inline-note', role: 'status' }, settingsUnavailable || text.settingsUnavailable)
                   : null,
+                h('div', { className: 'tc-settings-advanced-bar' },
+                  h('button', {
+                    type: 'button',
+                    id: 'tc-settings-advanced-toggle',
+                    className: 'tc-btn tc-btn-ghost',
+                    'aria-expanded': showAdvancedSettings ? 'true' : 'false',
+                    onClick: () => setShowAdvancedSettings(previous => !previous),
+                  }, showAdvancedSettings ? text.settingHideAdvanced : text.settingShowAdvanced),
+                  h('span', { className: 'tc-setting-hint' }, text.settingAdvancedHint)),
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionUi),
                   selectSettingField('uiLanguage', text.settingUiLanguage, [
@@ -7375,16 +7859,23 @@ window.__ModuleLoader__.load({
                     h('option', { key: 'light', value: 'light' }, text.clarifyModeLight),
                     h('option', { key: 'thorough', value: 'thorough' }, text.clarifyModeThorough),
                   ], text.settingClarifyModeHint),
-                  ...(settingsForm.clarifyMode === 'thorough'
+                  settingsForm.clarifyMode === 'light'
+                    ? h('span', { className: 'tc-setting-hint' }, text.settingClarifyLightHint)
+                    : null,
+                  ...(showAdvancedSettings
                     ? [
-                        toggleSettingField('clarifyAutoRounds', text.settingClarifyAutoRounds, text.settingClarifyAutoRoundsHint),
-                        h('div', { className: 'tc-settings-grid' },
-                          numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 15),
-                          numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 12)),
+                        ...(settingsForm.clarifyMode === 'thorough'
+                          ? [
+                              toggleSettingField('clarifyAutoRounds', text.settingClarifyAutoRounds, text.settingClarifyAutoRoundsHint),
+                              h('div', { className: 'tc-settings-grid' },
+                                numberSettingField('clarifyMaxRounds', text.settingClarifyRounds, 1, 15),
+                                numberSettingField('clarifyMaxQuestions', text.settingClarifyQuestions, 1, 12)),
+                            ]
+                          : []),
+                        numberSettingField('skillRecommendationCount', text.settingSkillRecommendationCount, 1, 50),
+                        h('span', { className: 'tc-setting-hint' }, text.settingSkillRecommendationCountHint),
                       ]
-                    : [h('span', { className: 'tc-setting-hint' }, text.settingClarifyLightHint)]),
-                  numberSettingField('skillRecommendationCount', text.settingSkillRecommendationCount, 1, 50),
-                  h('span', { className: 'tc-setting-hint' }, text.settingSkillRecommendationCountHint)),
+                    : [])),
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionModel),
                   !modelCatalogReady
@@ -7393,78 +7884,124 @@ window.__ModuleLoader__.load({
                   clarifyModelField,
                   judgeModelField,
                   modelCatalogNotes,
-                  h('div', { className: 'tc-setting' },
-                    h('span', { className: 'tc-settings-legend' }, text.settingVisionLabel),
-                    h('span', { className: 'tc-setting-hint' }, text.settingVisionHint)),
-                  textSettingField('visionBaseUrl', text.settingVisionBaseUrl, text.settingVisionBaseUrlHint, { placeholder: 'http://127.0.0.1:11434/v1' }),
-                  textSettingField('visionModel', text.settingVisionModel, text.settingVisionModelHint, { placeholder: 'qwen3.5:4b' }),
-                  textSettingField('visionApiKey', text.settingVisionApiKey, text.settingVisionApiKeyHint, { type: 'password', placeholder: 'ollama' })),
-                h('fieldset', { className: 'tc-settings-group' },
-                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionLaunch),
-                  h('span', { className: 'tc-setting-hint' }, text.settingLaunchHint),
-                  h('div', { className: 'tc-settings-grid tc-settings-grid-3' },
-                    selectSettingField('defaultWorkspaceId', text.settingDefaultWorkspaceId, settingWorkspaceOptions),
-                    selectSettingField('defaultAgentPreset', text.settingDefaultAgentPreset, settingAgentOptions),
-                    selectSettingField('defaultPermissionPreset', text.settingDefaultPermissionPreset, settingPermissionOptions)),
-                  launchError ? h('span', { className: 'tc-inline-note' }, launchError) : null),
+                  ...(showAdvancedSettings
+                    ? [
+                        h('div', { className: 'tc-setting' },
+                          h('span', { className: 'tc-settings-legend' }, text.settingVisionLabel),
+                          h('span', { className: 'tc-setting-hint' }, text.settingVisionHint)),
+                        textSettingField('visionBaseUrl', text.settingVisionBaseUrl, text.settingVisionBaseUrlHint, { placeholder: 'http://127.0.0.1:11434/v1' }),
+                        textSettingField('visionModel', text.settingVisionModel, text.settingVisionModelHint, { placeholder: 'qwen3.5:4b' }),
+                        textSettingField('visionApiKey', text.settingVisionApiKey, text.settingVisionApiKeyHint, { type: 'password', placeholder: 'ollama' }),
+                      ]
+                    : [])),
+                ...(showAdvancedSettings
+                  ? [h('fieldset', { className: 'tc-settings-group' },
+                      h('legend', { className: 'tc-settings-legend' }, text.settingsSectionLaunch),
+                      h('span', { className: 'tc-setting-hint' }, text.settingLaunchHint),
+                      h('div', { className: 'tc-settings-grid tc-settings-grid-3' },
+                        selectSettingField('defaultWorkspaceId', text.settingDefaultWorkspaceId, settingWorkspaceOptions),
+                        selectSettingField('defaultAgentPreset', text.settingDefaultAgentPreset, settingAgentOptions),
+                        selectSettingField('defaultPermissionPreset', text.settingDefaultPermissionPreset, settingPermissionOptions)),
+                      launchError ? h('span', { className: 'tc-inline-note' }, launchError) : null)]
+                  : []),
                 h('fieldset', { className: 'tc-settings-group' },
                   h('legend', { className: 'tc-settings-legend' }, text.settingsSectionPerceive),
-                  toggleSettingField('researchEnabled', text.settingResearchEnabled, text.settingResearchEnabledHint),
-                  h('div', { className: 'tc-settings-grid' },
-                    numberSettingField('researchMaxQueries', text.settingResearchMaxQueries, 1, 5),
-                    numberSettingField('researchMaxSources', text.settingResearchMaxSources, 1, 10)),
-                  h('div', { className: 'tc-settings-grid' },
-                    numberSettingField('researchMaxRounds', text.settingResearchMaxRounds, 1, 4),
-                    numberSettingField('maxConcurrentJobs', text.settingMaxConcurrentJobs, 1, 12)),
-                  h('span', { className: 'tc-setting-hint' }, `${text.settingResearchMaxRoundsHint}。${text.settingMaxConcurrentJobsHint}`),
-                  selectSettingField('researchSearchProvider', text.settingResearchProvider, settingResearchProviderOptions, text.settingResearchProviderHint),
-                  h('span', { className: 'tc-settings-legend' }, text.sttEngineLabel),
-                  selectSettingField('sttEngine', text.sttEngineLabel, [
-                    h('option', { key: 'auto', value: 'auto' }, text.sttEngineAuto),
-                    h('option', { key: 'host', value: 'host' }, text.sttEngineHost),
-                    h('option', { key: 'local-whisper', value: 'local-whisper' }, text.sttEngineLocal),
-                    h('option', { key: 'external-command', value: 'external-command' }, text.sttEngineExternal),
-                  ], settings.sttEngine === 'host' ? text.sttEngineHost : text.sttHostMissingNote),
-                  h('div', { className: 'tc-settings-grid' },
-                    h('div', { className: 'tc-setting' },
-                      h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttCommand' }, text.settingSttCommand),
-                      h('input', { id: 'tc-setting-sttCommand', className: 'tc-input', type: 'text', value: settingsForm.sttCommand || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttCommand', e.target.value) })),
-                    numberSettingField('sttTimeoutMs', text.settingSttTimeoutMs, 5000, 600000)),
-                  h('div', { className: 'tc-settings-grid' },
-                    h('div', { className: 'tc-setting' },
-                      h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttPythonPath' }, text.settingSttPythonPath),
-                      h('input', { id: 'tc-setting-sttPythonPath', className: 'tc-input', type: 'text', value: settingsForm.sttPythonPath || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttPythonPath', e.target.value) })),
-                    h('div', { className: 'tc-setting' },
-                      h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttModelDir' }, text.settingSttModelDir),
-                      h('input', { id: 'tc-setting-sttModelDir', className: 'tc-input', type: 'text', value: settingsForm.sttModelDir || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttModelDir', e.target.value) }))),
-                  h('div', { className: 'tc-settings-grid' },
-                    numberSettingField('attachmentMaxFileMB', text.settingAttachmentMaxFileMB, 1, 500),
-                    numberSettingField('attachmentMaxTotalMB', text.settingAttachmentMaxTotalMB, 5, 2000)),
-                  h('div', { className: 'tc-settings-grid' },
-                    numberSettingField('attachmentMaxSingleChars', text.settingAttachmentMaxSingleChars, 6000, 100000),
-                    numberSettingField('attachmentContextChars', text.settingAttachmentContextChars, 2000, 100000)),
                   toggleSettingField('autoJudgeEnabled', text.settingAutoJudge, text.settingAutoJudgeHint),
-                  h('div', { className: 'tc-settings-grid' },
-                    numberSettingField('existingPageSize', text.settingPageSize, 1, 50),
-                    numberSettingField('pollIntervalMs', text.settingPollMs, 1000, 60000),
-                    numberSettingField('modelTimeoutMs', text.settingTimeoutMs, 5000, 300000))),
-                h('fieldset', { className: 'tc-settings-group' },
-                  h('legend', { className: 'tc-settings-legend' }, text.settingsSectionGeneral),
-                  toggleSettingField('defaultStartNewSession', text.settingDefaultStart, text.settingDefaultStartHint),
-                  h('div', { className: 'tc-setting' },
-                    h('label', { className: 'tc-label', htmlFor: 'tc-setting-dataFile' }, text.settingDataFile),
-                    h('input', {
-                      id: 'tc-setting-dataFile',
-                      className: 'tc-input',
-                      type: 'text',
-                      value: settingsForm.dataFile,
-                      placeholder: text.settingDataFilePlaceholder,
-                      disabled: settingsFieldDisabled,
-                      autoComplete: 'off',
-                      spellCheck: false,
-                      onChange: event => setSettingsField('dataFile', event.target.value),
-                    }),
-                    h('span', { className: 'tc-setting-hint' }, text.settingDataFileHint))),
+                  h('div', { className: 'tc-env-check' },
+                    h('button', {
+                      type: 'button',
+                      id: 'tc-env-check-btn',
+                      className: 'tc-btn tc-btn-ghost',
+                      disabled: envCheckBusy,
+                      'aria-busy': envCheckBusy ? 'true' : undefined,
+                      onClick: () => { void runEnvironmentCheck(); },
+                    }, envCheckBusy ? text.envCheckRunning : text.envCheckButton),
+                    envCheckError
+                      ? h('p', { className: 'tc-inline-error tc-env-error', role: 'alert' },
+                          `${text.envCheckFailed}${envCheckError ? `：${envCheckError}` : ''}`)
+                      : null,
+                    envCheckResult
+                      ? h('ul', { className: 'tc-env-list' },
+                          [
+                            ['python', text.envCheckPython],
+                            ['ffmpeg', text.envCheckFfmpeg],
+                            ['whisper', text.envCheckWhisper],
+                            ['vision', text.envCheckVision],
+                          ].map(([key, label]) => {
+                            const entry = envCheckResult[key] && typeof envCheckResult[key] === 'object'
+                              ? envCheckResult[key]
+                              : {};
+                            const ok = entry.ok === true;
+                            return h('li', { key, className: 'tc-env-row', 'data-env-item': key },
+                              h('span', { className: 'tc-env-mark', 'aria-hidden': 'true' }, ok ? '✓' : '✗'),
+                              h('span', { className: 'tc-env-copy' },
+                                h('span', { className: 'tc-env-label' }, label),
+                                entry.detail
+                                  ? h('span', { className: 'tc-env-detail' }, `：${String(entry.detail)}`)
+                                  : null));
+                          }))
+                      : null),
+                  ...(showAdvancedSettings
+                    ? [
+                        toggleSettingField('researchEnabled', text.settingResearchEnabled, text.settingResearchEnabledHint),
+                        h('div', { className: 'tc-settings-grid' },
+                          numberSettingField('researchMaxQueries', text.settingResearchMaxQueries, 1, 5),
+                          numberSettingField('researchMaxSources', text.settingResearchMaxSources, 1, 10)),
+                        h('div', { className: 'tc-settings-grid' },
+                          numberSettingField('researchMaxRounds', text.settingResearchMaxRounds, 1, 4),
+                          numberSettingField('maxConcurrentJobs', text.settingMaxConcurrentJobs, 1, 12)),
+                        h('span', { className: 'tc-setting-hint' }, `${text.settingResearchMaxRoundsHint}。${text.settingMaxConcurrentJobsHint}`),
+                        selectSettingField('researchSearchProvider', text.settingResearchProvider, settingResearchProviderOptions, text.settingResearchProviderHint),
+                        h('span', { className: 'tc-settings-legend' }, text.sttEngineLabel),
+                        selectSettingField('sttEngine', text.sttEngineLabel, [
+                          h('option', { key: 'auto', value: 'auto' }, text.sttEngineAuto),
+                          h('option', { key: 'host', value: 'host' }, text.sttEngineHost),
+                          h('option', { key: 'local-whisper', value: 'local-whisper' }, text.sttEngineLocal),
+                          h('option', { key: 'external-command', value: 'external-command' }, text.sttEngineExternal),
+                        ], settings.sttEngine === 'host' ? text.sttEngineHost : text.sttHostMissingNote),
+                        h('div', { className: 'tc-settings-grid' },
+                          h('div', { className: 'tc-setting' },
+                            h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttCommand' }, text.settingSttCommand),
+                            h('input', { id: 'tc-setting-sttCommand', className: 'tc-input', type: 'text', value: settingsForm.sttCommand || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttCommand', e.target.value) })),
+                          numberSettingField('sttTimeoutMs', text.settingSttTimeoutMs, 5000, 600000)),
+                        h('div', { className: 'tc-settings-grid' },
+                          h('div', { className: 'tc-setting' },
+                            h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttPythonPath' }, text.settingSttPythonPath),
+                            h('input', { id: 'tc-setting-sttPythonPath', className: 'tc-input', type: 'text', value: settingsForm.sttPythonPath || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttPythonPath', e.target.value) })),
+                          h('div', { className: 'tc-setting' },
+                            h('label', { className: 'tc-label', htmlFor: 'tc-setting-sttModelDir' }, text.settingSttModelDir),
+                            h('input', { id: 'tc-setting-sttModelDir', className: 'tc-input', type: 'text', value: settingsForm.sttModelDir || '', disabled: settingsFieldDisabled, onChange: e => setSettingsField('sttModelDir', e.target.value) }))),
+                        h('div', { className: 'tc-settings-grid' },
+                          numberSettingField('attachmentMaxFileMB', text.settingAttachmentMaxFileMB, 1, 500),
+                          numberSettingField('attachmentMaxTotalMB', text.settingAttachmentMaxTotalMB, 5, 2000)),
+                        h('div', { className: 'tc-settings-grid' },
+                          numberSettingField('attachmentMaxSingleChars', text.settingAttachmentMaxSingleChars, 6000, 100000),
+                          numberSettingField('attachmentContextChars', text.settingAttachmentContextChars, 2000, 100000)),
+                        h('div', { className: 'tc-settings-grid' },
+                          numberSettingField('existingPageSize', text.settingPageSize, 1, 50),
+                          numberSettingField('pollIntervalMs', text.settingPollMs, 1000, 60000),
+                          numberSettingField('modelTimeoutMs', text.settingTimeoutMs, 5000, 300000)),
+                      ]
+                    : [])),
+                ...(showAdvancedSettings
+                  ? [h('fieldset', { className: 'tc-settings-group' },
+                      h('legend', { className: 'tc-settings-legend' }, text.settingsSectionGeneral),
+                      toggleSettingField('defaultStartNewSession', text.settingDefaultStart, text.settingDefaultStartHint),
+                      h('div', { className: 'tc-setting' },
+                        h('label', { className: 'tc-label', htmlFor: 'tc-setting-dataFile' }, text.settingDataFile),
+                        h('input', {
+                          id: 'tc-setting-dataFile',
+                          className: 'tc-input',
+                          type: 'text',
+                          value: settingsForm.dataFile,
+                          placeholder: text.settingDataFilePlaceholder,
+                          disabled: settingsFieldDisabled,
+                          autoComplete: 'off',
+                          spellCheck: false,
+                          onChange: event => setSettingsField('dataFile', event.target.value),
+                        }),
+                        h('span', { className: 'tc-setting-hint' }, text.settingDataFileHint)))]
+                  : []),
                 settingsResetNote
                   ? h('p', { className: 'tc-inline-note', role: 'status' }, text.settingsResetNote)
                   : null,
@@ -7505,6 +8042,47 @@ window.__ModuleLoader__.load({
           const reworkCount = activeCards.filter(card => card.completed !== true && card.machineVerified !== true && Number(card.rejectedCount) > 0).length;
           const doingCount = activeCards.length - doneCount - pendingCount - reworkCount;
           const progressPercent = activeCards.length > 0 ? Math.round((doneCount / activeCards.length) * 100) : 0;
+          // 复盘：基于未归档、未删除卡片；仅界面展示，不参与筛选/进度条逻辑。
+          const doneCards = activeCards.filter(card => card.completed === true);
+          const retroDone = doneCards.length;
+          const retroFirstPass = doneCards.filter(card => (Number(card.rejectedCount) || 0) === 0).length;
+          const retroRate = retroDone > 0 ? Math.round((retroFirstPass / retroDone) * 100) : null;
+          const retroReworkSum = doneCards.reduce((sum, card) => sum + (Number(card.rejectedCount) || 0), 0);
+          const retroAvg = retroDone > 0 ? (retroReworkSum / retroDone).toFixed(1) : null;
+          const retroCategoryTotals = {};
+          for (const card of activeCards) {
+            const counts = card && card.reworkCategoryCounts && typeof card.reworkCategoryCounts === 'object'
+              && !Array.isArray(card.reworkCategoryCounts)
+              ? card.reworkCategoryCounts
+              : null;
+            if (!counts) continue;
+            for (const [key] of RETRO_CATEGORY_KEYS) {
+              const count = Number(counts[key]);
+              if (Number.isFinite(count) && count > 0) {
+                retroCategoryTotals[key] = (retroCategoryTotals[key] || 0) + count;
+              }
+            }
+          }
+          const retroTopCategories = RETRO_CATEGORY_KEYS
+            .map(([key, labelKey], index) => ({ key, labelKey, index, count: retroCategoryTotals[key] || 0 }))
+            .filter(item => item.count >= 2)
+            .sort((left, right) => right.count - left.count || left.index - right.index)
+            .slice(0, 3);
+          const retroText = retroDone > 0
+            ? `${text.retroSummary}${lang === 'en' ? ': ' : '：'}${fillTemplate(text.retroFirstPassRate, {
+                rate: retroRate,
+                firstPass: retroFirstPass,
+                done: retroDone,
+              })}· ${fillTemplate(text.retroAvgRework, { avg: retroAvg })}${
+                retroTopCategories.length > 0
+                  ? `· ${fillTemplate(text.retroTopCategories, {
+                      categories: retroTopCategories
+                        .map(item => `${text[item.labelKey]} ×${item.count}`)
+                        .join(lang === 'en' ? ', ' : '、'),
+                    })}`
+                  : ''
+              }`
+            : '';
           const filterCounts = {
             all: activeCards.length,
             doing: doingCount,
@@ -7665,7 +8243,10 @@ window.__ModuleLoader__.load({
                   'aria-valuetext': progressValueText,
                 }, h('span', { className: 'tc-progress-fill', style: { width: `${progressPercent}%` } })),
                 h('p', { className: 'tc-overview-meta' },
-                  fillTemplate(text.progressMeta, { doing: doingCount, pending: pendingCount, rework: reworkCount, done: doneCount })))
+                  fillTemplate(text.progressMeta, { doing: doingCount, pending: pendingCount, rework: reworkCount, done: doneCount })),
+                retroText
+                  ? h('p', { className: 'tc-overview-meta tc-retro-summary', 'data-retro-summary': 'true' }, retroText)
+                  : null)
             : null;
 
           const toolbar = cards.length > 0
@@ -7764,6 +8345,144 @@ window.__ModuleLoader__.load({
                       }, text.trashBulkPurge)))
             : null;
 
+          const evolutionCategoryLabel = category => {
+            const entry = RETRO_CATEGORY_KEYS.find(([key]) => key === category);
+            return entry ? (text[entry[1]] || category) : category;
+          };
+          const evolutionDialog = evolutionOpen
+            ? h('div', {
+                className: 'tc-evo-overlay',
+                onClick: event => { if (event.target === event.currentTarget) closeEvolution(); },
+              },
+                h('div', {
+                  className: 'tc-evo-dialog',
+                  role: 'dialog',
+                  'aria-modal': 'true',
+                  'aria-label': text.evolutionTitle,
+                  'data-evolution-dialog': 'true',
+                },
+                  h('div', { className: 'tc-evo-head' },
+                    h('h2', { className: 'tc-evo-title' }, text.evolutionTitle),
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost',
+                      onClick: closeEvolution,
+                    }, text.evolutionClose)),
+                  retroText ? h('p', { className: 'tc-overview-meta' }, retroText) : null,
+                  evolutionState.loading
+                    ? h('p', { className: 'tc-setting-hint', role: 'status' }, text.loading)
+                    : null,
+                  evolutionState.error
+                    ? h('p', { className: 'tc-evo-error', role: 'alert' }, evolutionState.error)
+                    : null,
+                  evolutionActionError
+                    ? h('p', { className: 'tc-evo-error', role: 'alert' }, evolutionActionError)
+                    : null,
+                  h('div', { className: 'tc-evo-section' },
+                    h('div', { className: 'tc-evo-section-head' },
+                      h('span', { className: 'tc-label' }, text.evolutionProblems),
+                      h('button', {
+                        type: 'button',
+                        id: 'tc-evolution-generate',
+                        className: 'tc-btn tc-btn-ghost',
+                        disabled: evolutionGenerating,
+                        'aria-busy': evolutionGenerating ? 'true' : undefined,
+                        onClick: () => { void generateEvolutionProposals(); },
+                      }, evolutionGenerating ? text.evolutionGenerating : text.evolutionGenerate)),
+                    evolutionState.categories.length > 0
+                      ? h('ul', { className: 'tc-evo-list' }, evolutionState.categories.map(item => h('li', {
+                          key: item.category,
+                          className: 'tc-evo-item',
+                        },
+                          h('div', { className: 'tc-evo-item-head' },
+                            h('span', { className: 'tc-evo-item-text' },
+                              `${evolutionCategoryLabel(item.category)} ×${Number(item.count) || 0}`),
+                            Number(item.count) >= 2
+                              ? h('span', { className: 'tc-pill tc-badge' }, text.evolutionCanGenerate)
+                              : null))))
+                      : h('p', { className: 'tc-setting-hint' }, text.evolutionNoProblems)),
+                  h('div', { className: 'tc-evo-section' },
+                    h('span', { className: 'tc-label' }, text.evolutionProposals),
+                    (() => {
+                      const pending = evolutionState.proposals.filter(proposal => proposal && proposal.status === 'pending');
+                      if (pending.length === 0) {
+                        return h('p', { className: 'tc-setting-hint' },
+                          evolutionState.proposals.length > 0 ? text.evolutionNoPending : text.evolutionEmptyProposals);
+                      }
+                      return h('ul', { className: 'tc-evo-list' }, pending.map(proposal => {
+                        const enforceText = proposal.enforce === 'acceptance'
+                          ? text.evolutionEnforceAcceptance
+                          : `${text.evolutionEnforcePrompt}：${(Array.isArray(proposal.promptTargets) && proposal.promptTargets.length > 0
+                              ? proposal.promptTargets
+                              : ['judge']).join('·')}`;
+                        return h('li', { key: proposal.id, className: 'tc-evo-item', 'data-proposal-id': proposal.id },
+                          h('div', { className: 'tc-evo-item-head' },
+                            h('span', { className: 'tc-evo-item-text' }, String(proposal.ruleText || '')),
+                            h('span', { className: 'tc-pill tc-badge' }, enforceText)),
+                          h('p', { className: 'tc-evo-meta' },
+                            `${evolutionCategoryLabel(proposal.category)} · ${fillTemplate(text.evolutionEvidenceCards, { count: Number(proposal.count) || 0 })}`),
+                          proposal.rationale ? h('p', { className: 'tc-evo-meta' }, String(proposal.rationale)) : null,
+                          h('div', { className: 'tc-evo-actions' },
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-primary',
+                              disabled: Boolean(evolutionActionBusy),
+                              onClick: () => {
+                                void runEvolutionAction(`accept:${proposal.id}`, 'evolutionAcceptProposal', { id: proposal.id });
+                              },
+                            }, text.evolutionAccept),
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-ghost',
+                              disabled: Boolean(evolutionActionBusy),
+                              onClick: () => {
+                                void runEvolutionAction(`dismiss:${proposal.id}`, 'evolutionDismissProposal', { id: proposal.id });
+                              },
+                            }, text.evolutionDismiss)));
+                      }));
+                    })()),
+                  h('div', { className: 'tc-evo-section' },
+                    h('span', { className: 'tc-label' }, text.evolutionRules),
+                    evolutionState.rules.length === 0
+                      ? h('p', { className: 'tc-setting-hint' }, text.evolutionEmptyRules)
+                      : h('ul', { className: 'tc-evo-list' }, evolutionState.rules.map(rule => {
+                          const enforceText = rule.enforce === 'acceptance'
+                            ? text.evolutionEnforceAcceptance
+                            : `${text.evolutionEnforcePrompt}：${(Array.isArray(rule.promptTargets) && rule.promptTargets.length > 0
+                                ? rule.promptTargets
+                                : ['judge']).join('·')}`;
+                          const active = rule.status === 'active';
+                          return h('li', { key: rule.id, className: 'tc-evo-item', 'data-rule-id': rule.id },
+                            h('div', { className: 'tc-evo-item-head' },
+                              h('span', { className: 'tc-evo-item-text' }, String(rule.text || '')),
+                              h('span', { className: 'tc-pill tc-badge' }, enforceText),
+                              h('span', { className: 'tc-pill tc-badge' }, active ? text.evolutionStatusActive : text.evolutionStatusDisabled)),
+                            h('p', { className: 'tc-evo-meta' },
+                              `${fillTemplate(text.evolutionHits, { count: Number.isInteger(rule.hits) ? rule.hits : 0 })} · ${evolutionCategoryLabel(rule.category)}`),
+                            h('p', { className: 'tc-evo-meta' }, text.evolutionRuleHint),
+                            h('div', { className: 'tc-evo-actions' },
+                              h('button', {
+                                type: 'button',
+                                className: 'tc-btn tc-btn-ghost',
+                                disabled: Boolean(evolutionActionBusy),
+                                onClick: () => {
+                                  void runEvolutionAction(`toggle:${rule.id}`, 'evolutionUpdateRule', {
+                                    id: rule.id,
+                                    patch: { status: active ? 'disabled' : 'active' },
+                                  });
+                                },
+                              }, active ? text.evolutionDisable : text.evolutionEnable),
+                              h('button', {
+                                type: 'button',
+                                className: 'tc-btn tc-btn-ghost',
+                                disabled: Boolean(evolutionActionBusy),
+                                onClick: () => {
+                                  void runEvolutionAction(`delete:${rule.id}`, 'evolutionDeleteRule', { id: rule.id });
+                                },
+                              }, text.evolutionDelete)));
+                        })))))
+            : null;
+
           return h('div', { className: compact ? 'tc-root tc-root-rightbar' : 'tc-root', ref: rootRef },
             h('style', null, CSS),
             h('div', { className: 'tc-shell' },
@@ -7787,6 +8506,12 @@ window.__ModuleLoader__.load({
                     'aria-controls': 'tc-existing-body',
                     onClick: () => setExistingOpen(!existingOpen),
                   }, text.observeAction),
+                  h('button', {
+                    type: 'button',
+                    id: 'tc-evolution-open',
+                    className: 'tc-btn tc-btn-ghost',
+                    onClick: openEvolution,
+                  }, text.evolutionOpen),
                   h('button', {
                     type: 'button',
                     className: 'tc-btn tc-btn-ghost',
@@ -7917,7 +8642,7 @@ window.__ModuleLoader__.load({
                             onClick: event => { void submitToBackgroundQueue(event); },
                           }, `🚀 ${lang === 'en' ? 'Background research & keep writing' : '后台做功课并继续新建'}`),
                           h('span', { className: 'tc-media-note' }, text.settingMaxConcurrentJobsHint)),
-                        renderExampleIdeas()),
+                        renderIdeaTemplates()),
                       (clarifyBusy && !research && !clarify)
                         ? h('div', { className: 'tc-badge tc-badge-research', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, text.researchingBadge)
                         : null,
@@ -8003,7 +8728,8 @@ window.__ModuleLoader__.load({
                                   },
                                 }, `${text.filterArchived} (${archivedCards.length})`)
                               : null))
-                      : visibleCards.map(renderCard))));
+                      : visibleCards.map(renderCard))),
+            evolutionDialog);
         }
 
         const FLOAT_POLL_MS = 5000;

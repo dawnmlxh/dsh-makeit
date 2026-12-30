@@ -36,6 +36,15 @@ test('buildAcceptanceDerivePrompt asks for user-visible items and treats require
   assert.match(en.user, /Search/);
 });
 
+test('acceptance derive prompts require only user-visible external behavior', () => {
+  const zh = buildAcceptanceDerivePrompt({ requirement: '做一个搜索页' });
+  assert.match(zh.system, /只写用户可见的外部行为/);
+  assert.match(zh.system, /不写实现细节\/后台字段\/测试名称\/文件路径\/代码结构/);
+  const en = buildAcceptanceDerivePrompt({ requirement: 'Build a search page', language: 'en' });
+  assert.match(en.system, /Only describe user-visible external behavior/);
+  assert.match(en.system, /Do not include implementation details, backend fields, tests, file paths, or code structure/);
+});
+
 test('deriveAcceptanceItems passes bounded options and parses model output', async () => {
   let seen = null;
   const items = await deriveAcceptanceItems({

@@ -861,6 +861,123 @@ test('buildJudgePrompt keeps the checklist within its own 1200-character budget'
   }
 });
 
+test('buildJudgePrompt includes per-item agentEvidence and requires cited evidence for met', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const longEvidence = `命令行输出 ${'证'.repeat(400)}`;
+  const card = {
+    id: 'c1',
+    title: 'T',
+    requirement: 'R',
+    acceptanceItems: [
+      {
+        id: 'a1', text: '页面能打开', source: 'research', machineVerdict: '', machineEvidence: '',
+        agentEvidence: ' 打开页面见截图 shot.png ', humanChecked: false, humanCheckedAt: null,
+      },
+      {
+        id: 'a2', text: '按钮可用', source: 'rework', machineVerdict: '', machineEvidence: '',
+        agentEvidence: longEvidence, humanChecked: false, humanCheckedAt: null,
+      },
+      {
+        id: 'a3', text: '无证据项', source: 'research', machineVerdict: '', machineEvidence: '',
+        agentEvidence: '', humanChecked: false, humanCheckedAt: null,
+      },
+    ],
+  };
+  const prompt = buildJudgePrompt({ card, analysis });
+  assert.match(prompt.user, /- \[a1\] 页面能打开（来源：功课）（证据：打开页面见截图 shot\.png）/);
+  const a3Line = prompt.user.split('\n').find(line => line.startsWith('- [a3]'));
+  assert.ok(a3Line);
+  assert.equal(a3Line.includes('证据：'), false);
+  const a2Line = prompt.user.split('\n').find(line => line.startsWith('- [a2]'));
+  assert.ok(a2Line);
+  const evidence = a2Line.slice(a2Line.indexOf('（证据：') + 4, a2Line.lastIndexOf('）'));
+  assert.ok(evidence.length <= 300, `evidence is clipped to 300 chars (${evidence.length})`);
+  assert.match(evidence, /…$/);
+
+  assert.match(prompt.system, /agentEvidence/);
+  assert.match(prompt.system, /verdict 只有在能指出可核对证据时才能是 met/);
+  assert.match(prompt.system, /命令\/输出\/截图路径\/页面现象/);
+  assert.match(prompt.system, /evidence 字段必须写出这个依据（≤200 字，引用具体命令或现象，不写空话）/);
+  assert.match(prompt.system, /没有证据、只有「已完成\/已修复」之类口头声明、或证据与验收点不匹配 → verdict 必须是 uncertain（不能是 met）；确定不满足才 unmet/);
+  assert.match(prompt.system, /Per-item rule \(English\)/);
+  assert.match(prompt.system, /Without evidence, with only verbal claims/);
+  assert.match(prompt.system, /MUST be "uncertain"/);
+});
+
+test('buildJudgePrompt keeps an evidence-carrying checklist within the 1200-character budget', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const card = {
+    id: 'c1',
+    title: 'T',
+    requirement: 'R',
+    acceptanceItems: Array.from({ length: 20 }, (_, index) => ({
+      id: `a${index + 1}`,
+      text: `验收点${index}-${'字'.repeat(300)}`,
+      source: index % 2 ? 'rework' : 'research',
+      machineVerdict: '',
+      machineEvidence: '',
+      agentEvidence: `证据${index}-${'证'.repeat(400)}`,
+      humanChecked: false,
+      humanCheckedAt: null,
+    })),
+  };
+  const prompt = buildJudgePrompt({ card, analysis });
+  const start = prompt.user.indexOf('【验收点清单（必须逐条核对）】');
+  const end = prompt.user.indexOf('\n\n', start);
+  assert.ok(start >= 0 && end > start);
+  const section = prompt.user.slice(start, end);
+  assert.ok(section.length <= 1200, `验收点清单 ${section.length} 超出 1200 预算`);
+  for (let index = 1; index <= 20; index += 1) {
+    assert.ok(section.includes(`- [a${index}] `), `验收点清单缺少 a${index}`);
+  }
+});
+
+test('judge rejects met verdicts without concrete evidence', async () => {
+  const parsed = parseJudgeOutput(JSON.stringify({
+    verdict: 'complete',
+    reason: 'r',
+    summary: 's',
+    acceptance: [
+      { id: 'a1', verdict: 'met', evidence: '   ' },
+      { id: 'a2', verdict: 'met', evidence: '截图 shot.png' },
+    ],
+  }));
+  assert.deepEqual(parsed.acceptance, [
+    { id: 'a1', verdict: 'uncertain', evidence: '' },
+    { id: 'a2', verdict: 'met', evidence: '截图 shot.png' },
+  ]);
+
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const card = {
+    id: 'c1',
+    title: 'T',
+    requirement: 'R',
+    acceptanceItems: [
+      { id: 'a1', text: 'A', source: 'research', machineVerdict: '', machineEvidence: '', agentEvidence: '', humanChecked: false, humanCheckedAt: null },
+      { id: 'a2', text: 'B', source: 'research', machineVerdict: '', machineEvidence: '', agentEvidence: '', humanChecked: false, humanCheckedAt: null },
+    ],
+  };
+  const result = await judgeCompletion({
+    card,
+    analysis,
+    generate: async () => ({
+      text: JSON.stringify({
+        verdict: 'complete',
+        reason: '完成',
+        summary: '完成',
+        acceptance: [
+          { id: 'a1', verdict: 'met', evidence: '' },
+          { id: 'a2', verdict: 'met', evidence: '截图 shot.png' },
+        ],
+      }),
+    }),
+  });
+  assert.equal(result.status, 'incomplete');
+  assert.equal(result.summary, '');
+  assert.ok(result.acceptance.some(entry => entry.id === 'a1' && entry.verdict === 'uncertain'));
+  assert.ok(result.acceptance.some(entry => entry.id === 'a2' && entry.verdict === 'met'));
+});
+
 test('judgeCompletion still returns complete when all 20 acceptance items are met', async () => {
   const analysis = analyzeSessionEvents(completedTurn(1));
   const items = Array.from({ length: 20 }, (_, index) => ({

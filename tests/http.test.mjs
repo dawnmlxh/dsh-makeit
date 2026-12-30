@@ -331,6 +331,24 @@ test('POST create resolves research with originalRequirement after clarify refin
   assert.equal(created.json.card.research.status, 'ok');
 });
 
+test('POST create persists notDoing on the card and exposes it in card output', async t => {
+  const { ops } = await setup(t);
+  const handler = createTaskCardsHandler(ops, {});
+  const created = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'create',
+      title: '明确不做',
+      requirement: '做一个页面',
+      notDoing: [' 不做登录 ', '', ' 不接支付 ', 5],
+    },
+  });
+  assert.equal(created.status, 200, created.text);
+  assert.deepEqual(created.json.card.notDoing, ['不做登录', '不接支付']);
+  const stored = await ops.requireCard(created.json.card.id);
+  assert.deepEqual(stored.notDoing, ['不做登录', '不接支付']);
+});
+
 test('POST create derives requirement acceptance when research has no acceptance items', async t => {
   const { ops } = await setup(t, async () => ({ sessionId: 'unused' }));
   const derivedInputs = [];
@@ -951,6 +969,64 @@ test('setAcceptance updates detail items, list counts and gates approve through 
   assert.ok(approved.json.card.acceptanceItems.every(item => item.humanChecked === true));
 });
 
+test('setAcceptanceEvidence HTTP action records evidence and returns 400 for invalid input or state', async t => {
+  const { store, handler } = await setup(t, async () => ({ sessionId: 'unused' }));
+  const card = await store.create({
+    title: '验收证据 HTTP',
+    requirement: '需求',
+    research: { status: 'ok', dossier: { deliverable: '页面', acceptance: ['页面能打开', '按钮可用'] } },
+  });
+
+  const first = await request(handler, {
+    method: 'POST',
+    body: { action: 'setAcceptanceEvidence', id: card.id, itemId: 'a1', evidence: '  运行 node --test 通过，见截图 shot.png  ' },
+  });
+  assert.equal(first.status, 200, first.text);
+  assert.equal(first.json.card.acceptanceItems[0].agentEvidence, '运行 node --test 通过，见截图 shot.png');
+  assert.equal(first.json.card.acceptanceItems[1].agentEvidence, '');
+  assert.equal(first.json.card.revision, card.revision + 1);
+  assert.equal(first.json.card.history.at(-1).kind, 'evidence_added');
+  assert.match(first.json.card.history.at(-1).note, /^a1：/);
+  assert.match(first.json.message, /已记录验收点证据/);
+
+  const detail = await request(handler, { method: 'POST', body: { action: 'detail', id: card.id } });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.card.acceptanceItems[0].agentEvidence, '运行 node --test 通过，见截图 shot.png');
+
+  const empty = await request(handler, {
+    method: 'POST',
+    body: { action: 'setAcceptanceEvidence', id: card.id, itemId: 'a1', evidence: '   ' },
+  });
+  assert.equal(empty.status, 400);
+  assert.match(empty.json.error, /证据不能为空/);
+
+  const missingItem = await request(handler, {
+    method: 'POST',
+    body: { action: 'setAcceptanceEvidence', id: card.id, itemId: 'a9', evidence: '输出' },
+  });
+  assert.equal(missingItem.status, 400);
+  assert.match(missingItem.json.error, /验收点不存在：a9/);
+
+  await store.archive(card.id, true);
+  const archived = await request(handler, {
+    method: 'POST',
+    body: { action: 'setAcceptanceEvidence', id: card.id, itemId: 'a1', evidence: '归档后的证据' },
+  });
+  assert.equal(archived.status, 400);
+  assert.match(archived.json.error, /已归档的任务卡片不能修改验收点；请先恢复归档/);
+  await store.archive(card.id, false);
+
+  await store.setAcceptanceCheck(card.id, 'a1', true);
+  await store.setAcceptanceCheck(card.id, 'a2', true);
+  await store.approve(card.id);
+  const completed = await request(handler, {
+    method: 'POST',
+    body: { action: 'setAcceptanceEvidence', id: card.id, itemId: 'a1', evidence: '完成后的证据' },
+  });
+  assert.equal(completed.status, 400);
+  assert.match(completed.json.error, /已完成的任务卡片不能修改验收点；请先取消完成确认/);
+});
+
 test('predictInput returns predictor suggestion, falls back to requirement and never returns 400', async t => {
   const { ops } = await setup(t);
   const calls = [];
@@ -1012,6 +1088,35 @@ test('predictInput returns predictor suggestion, falls back to requirement and n
   assert.deepEqual(failed.json, { ok: true, suggestion: '' });
 });
 
+test('environmentCheck action returns stub shape, and ok:false without stub or on error', async t => {
+  const { ops } = await setup(t);
+  const shape = {
+    ok: true,
+    python: { ok: true, detail: 'python-docx ✓ · pymupdf ✗（pip install pymupdf）' },
+    ffmpeg: { ok: true, detail: 'ffmpeg version 7.0' },
+    whisper: { ok: false, detail: '未找到本地 faster-whisper' },
+    vision: { ok: true, detail: '已配置：qwen3.5:4b（接口可用）' },
+  };
+  const stubHandler = createTaskCardsHandler(ops, { environmentCheck: async () => shape });
+  const stub = await request(stubHandler, { method: 'POST', body: { action: 'environmentCheck' } });
+  assert.equal(stub.status, 200, stub.text);
+  assert.deepEqual(stub.json, shape);
+
+  const noStubHandler = createTaskCardsHandler(ops, {});
+  const noStub = await request(noStubHandler, { method: 'POST', body: { action: 'environmentCheck' } });
+  assert.equal(noStub.status, 200, noStub.text);
+  assert.equal(noStub.json.ok, false);
+  assert.match(noStub.json.error, /本机能力检测不可用/);
+
+  const throwingHandler = createTaskCardsHandler(ops, {
+    environmentCheck: async () => { throw new Error('检查脚本异常'); },
+  });
+  const failed = await request(throwingHandler, { method: 'POST', body: { action: 'environmentCheck' } });
+  assert.equal(failed.status, 200, failed.text);
+  assert.equal(failed.json.ok, false);
+  assert.match(failed.json.error, /检查脚本异常/);
+});
+
 test('previewPrompt forwards draft and keeps failures as HTTP 200 ok:false', async t => {
   const { ops } = await setup(t);
   const drafts = [];
@@ -1071,4 +1176,92 @@ test('previewPrompt forwards draft and keeps failures as HTTP 200 ok:false', asy
   assert.equal(missing.status, 200, missing.text);
   assert.equal(missing.json.ok, false);
   assert.equal(typeof missing.json.error, 'string');
+});
+
+test('evolution HTTP actions forward arguments, preserve ok flags and handle missing or failing handlers', async t => {
+  const { ops } = await setup(t, async () => ({ sessionId: 'sess-evo' }));
+  const calls = [];
+  const evolution = {
+    state: async () => ({ categories: [{ category: 'verification', count: 2 }], proposals: [], rules: [] }),
+    generateProposals: async () => ({ ok: true, created: ['p-1'], proposals: [{ id: 'p-1' }] }),
+    acceptProposal: async (payload) => {
+      calls.push(['accept', payload.id]);
+      return { rule: { id: 'r-1' }, proposals: [], rules: [{ id: 'r-1' }] };
+    },
+    dismissProposal: async (payload) => {
+      calls.push(['dismiss', payload.id]);
+      return { proposals: [], rules: [] };
+    },
+    updateRule: async (payload) => {
+      calls.push(['update', payload.id, payload.patch]);
+      return { rules: [{ id: payload.id, ...payload.patch }] };
+    },
+    deleteRule: async (payload) => {
+      calls.push(['delete', payload.id]);
+      return { rules: [] };
+    },
+  };
+  const handler = createTaskCardsHandler(ops, { evolution });
+
+  const state = await request(handler, { method: 'POST', body: { action: 'evolutionState' } });
+  assert.equal(state.status, 200, state.text);
+  assert.equal(state.json.ok, true);
+  assert.deepEqual(state.json.categories, [{ category: 'verification', count: 2 }]);
+
+  const generated = await request(handler, { method: 'POST', body: { action: 'evolutionGenerateProposals' } });
+  assert.equal(generated.status, 200, generated.text);
+  assert.equal(generated.json.ok, true);
+  assert.deepEqual(generated.json.created, ['p-1']);
+
+  const accepted = await request(handler, { method: 'POST', body: { action: 'evolutionAcceptProposal', id: 'p-1' } });
+  assert.equal(accepted.json.ok, true);
+  assert.equal(accepted.json.rule.id, 'r-1');
+  assert.deepEqual(calls.at(-1), ['accept', 'p-1']);
+
+  const dismissed = await request(handler, { method: 'POST', body: { action: 'evolutionDismissProposal', id: 'p-2' } });
+  assert.equal(dismissed.json.ok, true);
+  assert.deepEqual(calls.at(-1), ['dismiss', 'p-2']);
+
+  const updated = await request(handler, {
+    method: 'POST',
+    body: { action: 'evolutionUpdateRule', id: 'r-1', patch: { status: 'disabled' } },
+  });
+  assert.equal(updated.json.ok, true);
+  assert.equal(updated.json.rules[0].status, 'disabled');
+  assert.deepEqual(calls.at(-1), ['update', 'r-1', { status: 'disabled' }]);
+
+  const updatedBadPatch = await request(handler, {
+    method: 'POST',
+    body: { action: 'evolutionUpdateRule', id: 'r-1', patch: 'bad' },
+  });
+  assert.equal(updatedBadPatch.json.ok, true);
+  assert.deepEqual(calls.at(-1), ['update', 'r-1', {}]);
+
+  const deleted = await request(handler, { method: 'POST', body: { action: 'evolutionDeleteRule', id: 'r-1' } });
+  assert.equal(deleted.json.ok, true);
+  assert.deepEqual(calls.at(-1), ['delete', 'r-1']);
+
+  const failing = createTaskCardsHandler(ops, {
+    evolution: {
+      acceptProposal: async () => { throw new Error('提案不存在'); },
+      generateProposals: async () => ({ ok: false, error: '未配置澄清模型' }),
+    },
+  });
+  const failed = await request(failing, { method: 'POST', body: { action: 'evolutionAcceptProposal', id: 'nope' } });
+  assert.equal(failed.status, 200, failed.text);
+  assert.deepEqual(failed.json, { ok: false, error: '提案不存在' });
+  const failedGenerate = await request(failing, { method: 'POST', body: { action: 'evolutionGenerateProposals' } });
+  assert.equal(failedGenerate.status, 200, failedGenerate.text);
+  assert.deepEqual(failedGenerate.json, { ok: false, error: '未配置澄清模型' });
+
+  const missing = await request(createTaskCardsHandler(ops), { method: 'POST', body: { action: 'evolutionState' } });
+  assert.equal(missing.status, 200, missing.text);
+  assert.deepEqual(missing.json, { ok: false, error: '本地自进化不可用' });
+
+  const individual = createTaskCardsHandler(ops, {
+    evolutionState: async () => ({ categories: [], proposals: [], rules: [] }),
+  });
+  const individualState = await request(individual, { method: 'POST', body: { action: 'evolutionState' } });
+  assert.equal(individualState.json.ok, true);
+  assert.deepEqual(individualState.json.categories, []);
 });

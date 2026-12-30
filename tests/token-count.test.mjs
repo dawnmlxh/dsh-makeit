@@ -421,6 +421,38 @@ test('makeit tool returns parseable metadata as the last line of the generated r
   assert.deepEqual(again.promptTokenMetadata, created.promptTokenMetadata);
 });
 
+test('makeit tool evidence action attaches per-item evidence and returns card summary', async t => {
+  const { ops } = await makeOps(t);
+  const tool = createTaskCardsTool(ops, async () => ['页面能打开', '按钮可用']);
+  const created = await tool.execute({
+    action: 'create',
+    title: '工具证据',
+    requirement: '做一个页面',
+  }, {});
+  assert.equal(created.card.acceptanceItems.length, 2);
+  assert.equal(created.card.acceptanceItems[0].agentEvidence, '');
+
+  const res = await tool.execute({
+    action: 'evidence',
+    id: created.card.id,
+    itemId: 'a1',
+    evidence: '运行 node --test 通过；截图 /tmp/home.png',
+  }, {});
+  assert.equal(res.ok, true);
+  assert.equal(res.card.acceptanceItems[0].agentEvidence, '运行 node --test 通过；截图 /tmp/home.png');
+  assert.equal(res.card.acceptanceItems[1].agentEvidence, '');
+  assert.match(res.message, /任务卡片/);
+  assert.match(res.message, /验收点/);
+  assert.match(res.message, /证据：运行 node --test 通过；截图 \/tmp\/home\.png/);
+
+  const got = await tool.execute({ action: 'get', id: created.card.id }, {});
+  assert.equal(got.card.acceptanceItems[0].agentEvidence, '运行 node --test 通过；截图 /tmp/home.png');
+  await assert.rejects(
+    () => tool.execute({ action: 'evidence', id: created.card.id, itemId: 'a1', evidence: '  ' }, {}),
+    /证据不能为空/,
+  );
+});
+
 test('buildInitialPromptText matches buildInitialPrompt and makeit tool marks approximate metadata in text', async t => {
   const card = {
     id: 'c-preview-match',

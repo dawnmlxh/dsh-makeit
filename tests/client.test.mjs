@@ -664,6 +664,65 @@ test('client uses MakeIt branding, module id, namespace and API path', () => {
   boot.unmount();
 });
 
+test('client top overview renders the retro summary for active cards', async () => {
+  const doneFirstPass = summaryCard({
+    id: 'retro-1', title: '一次过', requirement: '需求',
+    completed: true, humanApproved: true, machineVerified: true, rejectedCount: 0,
+    reworkCategoryCounts: { requirement: 2, verification: 1 },
+  });
+  const doneReworked = summaryCard({
+    id: 'retro-2', title: '返工过', requirement: '需求',
+    completed: true, humanApproved: true, machineVerified: true, rejectedCount: 1,
+    reworkCategoryCounts: { requirement: 1, verification: 2, ux: 1 },
+  });
+  const doingCard = summaryCard({
+    id: 'retro-3', title: '进行中', requirement: '需求',
+    completed: false, rejectedCount: 2, reworkCategoryCounts: { performance: 2 },
+  });
+  const archivedDone = summaryCard({
+    id: 'retro-4', title: '归档完成', requirement: '需求',
+    completed: true, archived: true, rejectedCount: 7, reworkCategoryCounts: { scope: 9 },
+  });
+  const trashedDone = summaryCard({
+    id: 'retro-5', title: '回收站完成', requirement: '需求',
+    completed: true, deletedAt: 123, rejectedCount: 7, reworkCategoryCounts: { data: 9 },
+  });
+  const boot = bootClient({ cards: [doneFirstPass, doneReworked, doingCard, archivedDone, trashedDone] });
+  await boot.settle();
+  const line = findAll(boot.tree(), node => hasClass(node, 'tc-retro-summary'))[0];
+  assert.ok(line, 'retro summary renders when at least one card is done');
+  assert.equal(
+    textOf(line),
+    '复盘：一次通过率 50%（1/2）· 平均返工 0.5 次· 常见返工：需求理解错 ×3、没验证或没说清怎么验 ×3、性能 ×2',
+  );
+  const dicts = boot.dicts();
+  assert.equal(dicts.en.retroSummary, 'Retro');
+  assert.equal(dicts.en.retroFirstPassRate, 'First-pass {rate}% ({firstPass}/{done})');
+  assert.equal(dicts.en.retroAvgRework, 'Avg rework {avg}');
+  assert.equal(dicts.en.retroTopCategories, 'Common rework: {categories}');
+  for (const key of [
+    'retroCategoryRequirement', 'retroCategoryVerification', 'retroCategoryIncompleteFix', 'retroCategoryUx',
+    'retroCategoryScope', 'retroCategoryData', 'retroCategoryPerformance', 'retroCategoryOther',
+  ]) {
+    assert.ok(dicts.zh[key], `zh has ${key}`);
+    assert.ok(dicts.en[key], `en has ${key}`);
+  }
+  boot.unmount();
+});
+
+test('client hides the retro summary when no active card is completed', async () => {
+  const boot = bootClient({
+    cards: [summaryCard({
+      id: 'retro-empty', title: '未完成', requirement: '需求',
+      completed: false, rejectedCount: 2, reworkCategoryCounts: { requirement: 3 },
+    })],
+  });
+  await boot.settle();
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-overview')).length, 1);
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-retro-summary')).length, 0);
+  boot.unmount();
+});
+
 test('client zh/en dictionaries keep identical keys and placeholders', () => {
   const boot = bootClient({ cards: [] });
   const dicts = boot.dicts();
@@ -1364,6 +1423,8 @@ test('client settings opens from cache without refetch and refreshes on demand',
   const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
   assert.ok(open);
   boot.click(open);
+  // 1.4.19：澄清轮数等属于高级设置，先展开再断言。
+  showAdvancedSettings(boot);
   let tree = boot.tree();
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
   const modelSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-model')[0];
@@ -1412,6 +1473,8 @@ test('client settings keeps dirty edits while manual refresh updates catalog', a
   await boot.settle();
   const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
   boot.click(open);
+  // 1.4.19：澄清轮数等属于高级设置，先展开再操作。
+  showAdvancedSettings(boot);
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
   boot.change(rounds(), '5');
   assert.equal(String(rounds().props.value), '5');
@@ -1448,6 +1511,8 @@ test('client settings renders before model catalog and allows saving other field
   const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
   assert.ok(open);
   boot.click(open);
+  // 1.4.19：澄清轮数等属于高级设置，先展开再断言。
+  showAdvancedSettings(boot);
   let tree = boot.tree();
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
   const modelSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-model')[0];
@@ -1493,6 +1558,8 @@ test('client settings shows non-writable reason while keeping the cached form vi
   const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
   boot.click(open);
   await boot.settle();
+  // 1.4.19：澄清轮数等属于高级设置，先展开再断言（只读时仍可查看高级字段）。
+  showAdvancedSettings(boot);
   const tree = boot.tree();
   const rounds = findAll(tree, node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
   assert.equal(settingsCalls, 2);
@@ -1802,6 +1869,8 @@ test('client settings lists host search providers and saves selected provider', 
   });
   await boot.settle();
   boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0]);
+  // 1.4.19：搜索提供方属于高级设置，先展开再操作。
+  showAdvancedSettings(boot);
   let tree = boot.tree();
   const providerSelect = findAll(tree, node => node.type === 'select' && node.props.id === 'tc-setting-researchSearchProvider')[0];
   assert.ok(providerSelect);
@@ -2029,6 +2098,13 @@ test('client accessibility: titles in labels, menu roles/Escape focus, confirm a
   createBoot.unmount();
 });
 
+/** 1.4.19：高级设置默认收起，涉及高级字段的现有测试先点击「显示高级设置」再操作。 */
+function showAdvancedSettings(boot) {
+  const toggle = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '显示高级设置')[0];
+  assert.ok(toggle, 'advanced settings toggle should be present');
+  boot.click(toggle);
+}
+
 /** 空卡时表单默认展开；只有收起状态下才点开，避免把已展开的表单点回去。 */
 function openCompose(boot) {
   const form = () => findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0];
@@ -2040,41 +2116,107 @@ function openCompose(boot) {
   return form();
 }
 
-test('empty state shows three example starters and clicking one fills the requirement input', async () => {
+test('empty state and compose form render eight idea templates that fill title and requirement', async () => {
   const boot = bootClient({ cards: [] });
   await boot.settle();
   let tree = boot.tree();
   const empty = findAll(tree, node => hasClass(node, 'tc-empty'))[0];
   assert.ok(empty, 'empty state renders');
   assert.equal(textOf(empty).includes('还没有想做的事'), true);
+  assert.ok(textOf(empty).includes('从模板开始'));
 
-  const emptyExamples = findAll(empty, node => node.type === 'button' && hasClass(node, 'tc-example'));
-  assert.equal(emptyExamples.length, 3, 'empty state has three example starters');
-  for (const button of emptyExamples) {
-    assert.equal(textOf(button).length > 0, true);
+  const emptyTemplates = findAll(empty, node => node.type === 'button' && hasClass(node, 'tc-template'));
+  assert.equal(emptyTemplates.length, 8, 'empty state renders 8 template pills');
+  for (const button of emptyTemplates) {
     assert.equal(button.props.type, 'button');
+    assert.equal(textOf(button).length > 0, true);
   }
+  const dicts = boot.dicts();
+  const zhTemplateTitles = [
+    '个人记账网页', '每周课程表网页', '一页个人简历网页', '家庭菜谱网页',
+    'CSV 数据小看板', '纪念日倒计时网页', '待办清单网页', '批量改文件名的小工具',
+  ];
+  assert.deepEqual(emptyTemplates.map(button => textOf(button)), zhTemplateTitles);
 
-  // 新建表单的需求框下方同样有三个示例。
-  assert.ok(openCompose(boot));
-  tree = boot.tree();
+  // 输入区同样渲染 8 个模板胶囊。
   const form = findAll(tree, node => node.type === 'form' && hasClass(node, 'tc-compose'))[0];
-  const formExamples = findAll(form, node => node.type === 'button' && hasClass(node, 'tc-example'));
-  assert.equal(formExamples.length, 3, 'compose form has three example starters');
+  const formTemplates = findAll(form, node => node.type === 'button' && hasClass(node, 'tc-template'));
+  assert.equal(formTemplates.length, 8, 'compose form renders 8 template pills');
 
   const requirement = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  const title = findAll(tree, node => node.type === 'input' && node.props.id === 'tc-title-input')[0];
   assert.equal(requirement.props.value, '');
-  const target = formExamples[0];
-  const expected = textOf(target);
+  assert.equal(title.props.value, '');
+  const target = formTemplates[0];
   boot.click(target);
   tree = boot.tree();
-  const filled = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
-  assert.equal(filled.props.value, expected, 'clicking an example fills the requirement input');
-  // 只填需求，不自动提交、不清其它字段。
-  assert.equal(filled.props.value.length > 0, true);
-  const title = findAll(tree, node => node.type === 'input' && node.props.id === 'tc-title-input')[0];
-  assert.equal(title.props.value, '');
+  const filledRequirement = findAll(tree, node => node.type === 'textarea' && node.props.id === 'tc-requirement-input')[0];
+  const filledTitle = findAll(tree, node => node.type === 'input' && node.props.id === 'tc-title-input')[0];
+  assert.equal(filledTitle.props.value, dicts.zh.templateExpenseTitle);
+  assert.equal(filledRequirement.props.value, dicts.zh.templateExpenseRequirement);
+  assert.equal(filledRequirement.props.value.length >= 40 && filledRequirement.props.value.length <= 80, true);
+  assert.equal(boot.runtime.getFocused()?.props?.id, 'tc-requirement-input');
+  // 不自动提交/创建卡片。
+  assert.equal(boot.fetchCalls.some(call => call.body?.action === 'create'), false);
   boot.unmount();
+});
+
+test('empty state shows the three-step guide above templates and hides it with cards or during clarification', async () => {
+  const boot = bootClient({ cards: [] });
+  await boot.settle();
+  let tree = boot.tree();
+  const guide = findAll(tree, node => hasClass(node, 'tc-guide'))[0];
+  assert.ok(guide, 'guide renders on empty list');
+  const guideText = textOf(guide);
+  assert.ok(guideText.includes('① 说一个想法，或点下面的模板'));
+  assert.ok(guideText.includes('② AI 先做功课、只问关键的边界'));
+  assert.ok(guideText.includes('③ 看成品：满意就签收，不满意写反馈一次修完'));
+  assert.ok(guideText.includes('所有卡片与数据都保存在本机'));
+  const dicts = boot.dicts();
+  assert.equal(dicts.zh.guideStep1, '① 说一个想法，或点下面的模板');
+  assert.equal(dicts.zh.guideStep2, '② AI 先做功课、只问关键的边界');
+  assert.equal(dicts.zh.guideStep3, '③ 看成品：满意就签收，不满意写反馈一次修完');
+  assert.equal(dicts.zh.guideNote, '所有卡片与数据都保存在本机');
+  assert.equal(dicts.en.guideNote, 'All cards and data are stored on this machine');
+  // 引导条在模板上方。
+  const empty = findAll(tree, node => hasClass(node, 'tc-empty'))[0];
+  const flat = [];
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    flat.push(node);
+    (node.children || []).forEach(walk);
+  };
+  walk(empty);
+  const guideAt = flat.findIndex(node => hasClass(node, 'tc-guide'));
+  const templatesAt = flat.findIndex(node => hasClass(node, 'tc-examples'));
+  assert.ok(guideAt >= 0 && templatesAt > guideAt, 'guide sits above templates');
+  boot.unmount();
+
+  const card = summaryCard({ id: 'guide-card', title: '已有卡片', requirement: '需求' });
+  const withCard = bootClient({ cards: [card], onDetail: () => ({ ok: true, card: { ...card, history: [] } }) });
+  await withCard.settle();
+  assert.equal(findAll(withCard.tree(), node => hasClass(node, 'tc-guide')).length, 0, 'guide hidden when cards exist');
+  withCard.unmount();
+
+  const clarifying = bootClient({
+    cards: [],
+    onAction: body => body.action === 'clarify'
+      ? {
+          ok: true,
+          status: 'needs_clarification',
+          round: 1,
+          questions: ['问题一'],
+          questionItems: [{ id: 'q1', question: '问题一？' }],
+        }
+      : undefined,
+  });
+  await clarifying.settle();
+  clarifying.change(findAll(clarifying.tree(), node => node.props?.id === 'tc-requirement-input')[0], '模糊需求');
+  clarifying.submit(composeForm(clarifying));
+  await clarifying.settle();
+  assert.equal(findAll(clarifying.tree(), node => hasClass(node, 'tc-guide')).length, 0, 'guide hidden during clarification');
+  clarifying.unmount();
 });
 
 test('compose session options collapse by default with an expandable summary', async () => {
@@ -2157,18 +2299,128 @@ test('compose form orders requirement, clarify and collapsed options before the 
   boot.unmount();
 });
 
-test('zh and en dictionaries both provide three example starters', () => {
+test('zh and en dictionaries both provide eight templates and guidance keys', () => {
   const boot = bootClient({ cards: [] });
   const dicts = boot.dicts();
+  const templatePrefixes = ['Expense', 'Schedule', 'Resume', 'Recipe', 'Csv', 'Countdown', 'Todo', 'Rename'];
   for (const lang of ['zh', 'en']) {
-    const ideas = dicts[lang].exampleIdeas;
-    assert.equal(Array.isArray(ideas), true, `${lang}.exampleIdeas is an array`);
-    assert.equal(ideas.length, 3, `${lang} has three example starters`);
-    for (const idea of ideas) assert.equal(typeof idea, 'string');
+    assert.equal(dicts[lang].templatesHeading, lang === 'zh' ? '从模板开始' : 'Start from a template');
     assert.equal(typeof dicts[lang].launchComposeSummary, 'string');
+    assert.equal(Object.hasOwn(dicts[lang], 'exampleIdeas'), false, 'legacy exampleIdeas key removed');
+    assert.equal(Object.hasOwn(dicts[lang], 'emptyStep1'), false, 'legacy emptyStep keys removed');
+    for (const prefix of templatePrefixes) {
+      const title = dicts[lang][`template${prefix}Title`];
+      const requirement = dicts[lang][`template${prefix}Requirement`];
+      assert.equal(typeof title, 'string');
+      assert.ok(title.length > 0);
+      assert.equal(typeof requirement, 'string');
+      assert.ok(requirement.length > 0);
+      if (lang === 'zh') {
+        assert.ok(requirement.length >= 40 && requirement.length <= 80, `zh template ${prefix} requirement length ${requirement.length}`);
+      }
+    }
   }
-  assert.deepEqual(dicts.en.exampleIdeas, dicts.en.exampleIdeas);
-  assert.notDeepEqual(dicts.zh.exampleIdeas, dicts.en.exampleIdeas);
+  assert.notDeepEqual(dicts.zh.templateExpenseRequirement, dicts.en.templateExpenseRequirement);
+  boot.unmount();
+});
+
+test('settings environment check only requests on click and renders four capability rows', async () => {
+  const calls = [];
+  let resolveCheck;
+  let mode = 'pending';
+  const boot = bootClient({
+    cards: [],
+    onAction: body => {
+      calls.push(body);
+      if (body.action !== 'environmentCheck') return undefined;
+      if (mode === 'pending') {
+        return new Promise(resolve => { resolveCheck = resolve; });
+      }
+      if (mode === 'fail') return { ok: false, error: '检测服务异常' };
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0]);
+  await boot.settle(3);
+  assert.equal(calls.filter(call => call.action === 'environmentCheck').length, 0, 'opening settings must not auto-run the check');
+  const button = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '检测本机能力')[0];
+  assert.ok(button);
+  boot.click(button);
+  let tree = boot.tree();
+  const running = findAll(tree, node => node.type === 'button' && textOf(node) === '正在检测…')[0];
+  assert.ok(running, 'button shows loading text');
+  assert.equal(running.props.disabled, true);
+  assert.equal(calls.filter(call => call.action === 'environmentCheck').length, 1);
+  resolveCheck({
+    ok: true,
+    python: { ok: true, detail: 'python-docx ✓ · pymupdf ✗（pip install pymupdf）' },
+    ffmpeg: { ok: false, detail: '未找到 ffmpeg' },
+    whisper: { ok: true, detail: '本地 faster-whisper 可用（Python: python，模型: small）' },
+    vision: { ok: false, detail: '已配置：qwen3.5:4b（接口不可达）' },
+  });
+  await boot.settle(5);
+  tree = boot.tree();
+  const rows = findAll(tree, node => hasClass(node, 'tc-env-row'));
+  assert.equal(rows.length, 4);
+  const checkText = textOf(findAll(tree, node => hasClass(node, 'tc-env-check'))[0]);
+  for (const label of ['Python 文档解析', 'ffmpeg', '本地语音转写', '视觉理解']) {
+    assert.ok(checkText.includes(label), label);
+  }
+  assert.ok(checkText.includes('✓'));
+  assert.ok(checkText.includes('✗'));
+  assert.ok(checkText.includes('python-docx ✓ · pymupdf ✗（pip install pymupdf）'));
+  assert.ok(checkText.includes('已配置：qwen3.5:4b（接口不可达）'));
+  // 失败时只显示一行小错，不崩。
+  mode = 'fail';
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '检测本机能力')[0]);
+  await boot.settle(5);
+  tree = boot.tree();
+  assert.ok(textOf(tree).includes('本机能力检测失败'));
+  assert.ok(textOf(tree).includes('检测服务异常'));
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-env-row')).length, 0);
+  boot.unmount();
+});
+
+test('settings hides advanced fields by default and toggles them from the top button', async () => {
+  const boot = bootClient({ cards: [] });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0]);
+  await boot.settle(3);
+  const field = id => findAll(boot.tree(), node => node.props?.id === id)[0];
+  let tree = boot.tree();
+  for (const commonId of [
+    'tc-setting-uiLanguage', 'tc-setting-entryLocation', 'tc-setting-floatCardEnabled',
+    'tc-setting-inputPredictionEnabled', 'tc-setting-clarifyEnabled', 'tc-setting-clarifyMode',
+    'tc-setting-autoJudgeEnabled', 'tc-setting-model', 'tc-setting-judge-model',
+  ]) {
+    assert.ok(field(commonId), `common field ${commonId} visible by default`);
+  }
+  for (const advancedId of [
+    'tc-setting-clarifyMaxRounds', 'tc-setting-clarifyMaxQuestions', 'tc-setting-skillRecommendationCount',
+    'tc-setting-researchEnabled', 'tc-setting-visionBaseUrl', 'tc-setting-dataFile',
+    'tc-setting-modelTimeoutMs', 'tc-setting-pollIntervalMs',
+  ]) {
+    assert.equal(field(advancedId), undefined, `advanced field ${advancedId} hidden by default`);
+  }
+  const toggle = findAll(tree, node => node.type === 'button' && textOf(node) === '显示高级设置')[0];
+  assert.ok(toggle);
+  assert.equal(toggle.props['aria-expanded'], 'false');
+  assert.ok(textOf(tree).includes('高级：澄清轮数/题数、做功课细节、并发队列、语音与附件、视觉、超时、数据文件'));
+  assert.ok(findAll(tree, node => node.type === 'button' && node.props?.type === 'submit' && textOf(node) === '保存设置').length === 1, 'save button remains visible');
+  boot.click(toggle);
+  tree = boot.tree();
+  for (const advancedId of ['tc-setting-clarifyMaxRounds', 'tc-setting-dataFile', 'tc-setting-visionBaseUrl', 'tc-setting-researchEnabled']) {
+    assert.ok(field(advancedId), `advanced field ${advancedId} appears after expanding`);
+  }
+  const hide = findAll(tree, node => node.type === 'button' && textOf(node) === '收起高级设置')[0];
+  assert.ok(hide);
+  assert.equal(hide.props['aria-expanded'], 'true');
+  boot.click(hide);
+  tree = boot.tree();
+  assert.equal(field('tc-setting-clarifyMaxRounds'), undefined);
+  assert.equal(field('tc-setting-dataFile'), undefined);
+  assert.ok(findAll(tree, node => node.type === 'button' && textOf(node) === '显示高级设置').length === 1);
   boot.unmount();
 });
 
@@ -3083,6 +3335,8 @@ test('settings panel exposes vision endpoint/model/key fields and saves them', a
   assert.ok(settingsBtn, 'settings entry present');
   boot.click(settingsBtn);
   await boot.settle(8);
+  // 1.4.19：视觉字段属于高级设置，先展开再断言。
+  showAdvancedSettings(boot);
   const field = id => findAll(boot.tree(), n => n.props?.id === id)[0];
   assert.ok(field('tc-setting-visionBaseUrl'), 'vision endpoint field rendered');
   assert.equal(field('tc-setting-visionBaseUrl').props.value, 'http://127.0.0.1:11434/v1');
@@ -3125,6 +3379,8 @@ test('settings panel exposes and saves attachmentMaxSingleChars', async () => {
   await boot.settle(8);
   boot.click(findAll(boot.tree(), n => n.type === 'button' && textOf(n) === '设置')[0]);
   await boot.settle(8);
+  // 1.4.19：附件上限属于高级设置，先展开再断言。
+  showAdvancedSettings(boot);
   const field = () => findAll(boot.tree(), n => n.props?.id === 'tc-setting-attachmentMaxSingleChars')[0];
   assert.ok(field(), 'single attachment limit field rendered');
   assert.equal(field().props.value, '30000');
@@ -3151,6 +3407,7 @@ test('client renders acceptance items after detail arrives and toggles one throu
   const items = [
     {
       id: 'a1', text: '页面能打开', source: 'research', machineVerdict: 'met', machineEvidence: '截图已核对',
+      agentEvidence: '运行 node --test 通过，截图 /tmp/home.png',
       humanChecked: true, humanCheckedAt: 100,
     },
     {
@@ -3197,6 +3454,12 @@ test('client renders acceptance items after detail arrives and toggles one throu
   for (const fragment of ['页面能打开', '按钮可用', '功课', '返工单', '已满足', '未满足', '截图已核对', '按钮无反应']) {
     assert.ok(blockText.includes(fragment), fragment);
   }
+  assert.ok(blockText.includes('证据：运行 node --test 通过，截图 /tmp/home.png'));
+  const agentEvidenceLines = findAll(block, node => hasClass(node, 'tc-acceptance-agent-evidence'));
+  assert.equal(agentEvidenceLines.length, 1);
+  assert.equal(textOf(agentEvidenceLines[0]), '证据：运行 node --test 通过，截图 /tmp/home.png');
+  assert.equal(boot.dicts().zh.acceptanceAgentEvidence, '证据');
+  assert.equal(boot.dicts().en.acceptanceAgentEvidence, 'Evidence');
   const boxes = findAll(block, node => node.type === 'input' && node.props.type === 'checkbox');
   assert.equal(boxes.length, 2);
   assert.equal(boxes[0].props.checked, true);
@@ -3388,6 +3651,8 @@ test('client settings defaults clarify mode to thorough and keeps light optional
   });
   await boot.settle();
   boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0]);
+  // 1.4.19：澄清轮数/题数属于高级设置，先展开再断言。
+  showAdvancedSettings(boot);
   let tree = boot.tree();
   const modeSelect = () => findAll(boot.tree(), node => node.type === 'select' && node.props.id === 'tc-setting-clarifyMode')[0];
   const rounds = () => findAll(boot.tree(), node => node.type === 'input' && node.props.id === 'tc-setting-clarifyMaxRounds')[0];
@@ -3920,6 +4185,92 @@ test('client confirm review previews prompt tokens with debounce and approx/fail
   boot.unmount();
 });
 
+test('client review renders what-I-understand card and sends notDoing on create', async () => {
+  const calls = [];
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'clarify') {
+        return {
+          ok: true,
+          status: 'clear',
+          refinedRequirement: '做一个静态记账网页',
+          summary: '已对齐',
+          intent: {
+            goal: '记录日常开销',
+            problem: '记账太麻烦',
+            deliverable: '可打开的记账网页',
+            notDoing: ['不做登录', '不接支付'],
+          },
+          assumptions: ['默认纯静态页面'],
+          recommendedSkills: [],
+          skillRecommendations: [],
+        };
+      }
+      if (body.action === 'skillCatalog') return { skills: [] };
+      if (body.action === 'rankSkills') return { items: [], total: 0, count: 8, offset: 0, reranked: false, rerankError: '', skillRecommendations: [], recommendedSkills: [] };
+      if (body.action === 'previewPrompt') {
+        return { ok: true, prompt_token_count: 88, prompt_token_approx: false, prompt_preview: 'PREVIEW', prompt_preview_truncated: false };
+      }
+      if (body.action === 'create') {
+        return { ok: true, card: summaryCard({ id: 'card-intent', title: '记账', requirement: body.requirement }), sessionId: null };
+      }
+      return undefined;
+    },
+  });
+  const dicts = boot.dicts();
+  assert.equal(dicts.zh.clarifyIntentTitle, '我理解的是');
+  assert.equal(dicts.en.clarifyIntentTitle, 'What I understand');
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.props?.id === 'tc-requirement-input')[0], '做个记账页');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle();
+  let tree = boot.tree();
+  const intentCard = findAll(tree, node => hasClass(node, 'tc-intent-card'))[0];
+  assert.ok(intentCard, 'review should render the intent card');
+  const intentText = textOf(intentCard);
+  assert.match(intentText, /我理解的是/);
+  assert.match(intentText, /记录日常开销/);
+  assert.match(intentText, /记账太麻烦/);
+  assert.match(intentText, /可打开的记账网页/);
+  assert.match(intentText, /不做登录/);
+  assert.match(intentText, /不接支付/);
+  assert.match(intentText, /默认纯静态页面/);
+
+  await boot.advanceTimers(400);
+  const previewCall = calls.find(call => call.action === 'previewPrompt');
+  assert.ok(previewCall);
+  assert.deepEqual(previewCall.draft.notDoing, ['不做登录', '不接支付']);
+
+  boot.click(findAll(tree, node => node.type === 'button' && textOf(node) === '确认并创建任务卡片')[0]);
+  await waitForBoot(boot, () => calls.some(call => call.action === 'create'));
+  const createCall = calls.find(call => call.action === 'create');
+  assert.deepEqual(createCall.notDoing, ['不做登录', '不接支付']);
+  boot.unmount();
+});
+
+test('client review hides the intent card when clarification returned no intent or assumptions', async () => {
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => {
+      if (body.action === 'clarify') return { ok: true, status: 'clear', refinedRequirement: '清晰需求', summary: 'ok' };
+      if (body.action === 'skillCatalog') return { skills: [] };
+      if (body.action === 'rankSkills') return { items: [], total: 0, count: 8, offset: 0, reranked: false, rerankError: '', skillRecommendations: [], recommendedSkills: [] };
+      if (body.action === 'previewPrompt') return { ok: true, prompt_token_count: 1, prompt_token_approx: false, prompt_preview: 'P', prompt_preview_truncated: false };
+      return undefined;
+    },
+  });
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.props?.id === 'tc-requirement-input')[0], '原始需求');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle();
+  const tree = boot.tree();
+  assert.equal(textOf(tree).includes('确认需求边界'), true);
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-intent-card')).length, 0);
+  boot.unmount();
+});
+
 test('client card meta and detail summary annotate exact and approximate token counts', async () => {
   const meta = { prompt_token_count: 42, prompt_token_approx: true, prompt_with_metadata_token_count: 50 };
   const summary = summaryCard({
@@ -3954,4 +4305,338 @@ test('client card meta and detail summary annotate exact and approximate token c
   await exactBoot.settle();
   assert.ok(textOf(exactBoot.tree()).includes('提示词 43 tokens'));
   exactBoot.unmount();
+});
+
+test('card research brief shows framings, jargon, analogies and blind spots', async () => {
+  const summary = summaryCard({ id: 'reframe-card', title: '换个说法卡', research: { status: 'ok', at: 1, sourceCount: 1 } });
+  const full = {
+    ...summary,
+    research: {
+      status: 'ok',
+      at: 1,
+      sources: [{ url: 'https://example.com/a', title: '参考 A' }],
+      dossier: {
+        deliverable: '一个能搜索的页面',
+        framings: [{ term: '可能想要报表', problem: '看不清数据', signal: '用户提到「统计」时' }],
+        terms: [{ term: '幂等', plain: '同一次操作做两次结果一样', mapsTo: '对应「保存」', askFor: '重复提交不产生第二条记录', sourceUrl: 'https://example.com/a' }],
+        analogies: [{ field: '收银台', carriesOver: '先确认再落库', breaks: '记账没有并发冲突' }],
+        blindSpots: ['数据存在哪台设备'],
+        expertExtras: ['导出 CSV', '离线可用'],
+      },
+    },
+    history: [],
+  };
+  const boot = bootClient({
+    cards: [summary],
+    onDetail: () => ({ ok: true, card: full }),
+  });
+  await boot.settle();
+  const show = findAll(boot.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(show);
+  boot.click(show);
+  await boot.settle(5);
+  const brief = findAll(boot.tree(), node => hasClass(node, 'tc-research'))[0];
+  assert.ok(brief);
+  const briefText = textOf(brief);
+  assert.match(briefText, /可能是/);
+  assert.match(briefText, /可能想要报表 — 用户提到「统计」时/);
+  assert.match(briefText, /行话/);
+  assert.match(briefText, /幂等 — 同一次操作做两次结果一样/);
+  assert.match(briefText, /邻近领域类比/);
+  assert.match(briefText, /收银台 — 先确认再落库/);
+  assert.match(briefText, /你可能没想到/);
+  assert.match(briefText, /数据存在哪台设备/);
+  assert.match(briefText, /专家会顺手做（非验收）/);
+  assert.match(briefText, /导出 CSV/);
+  assert.match(briefText, /离线可用/);
+  const termSection = findAll(brief, node => hasClass(node, 'tc-research-section'))
+    .find(node => textOf(node).includes('行话'));
+  assert.ok(termSection);
+  const termLinks = findAll(termSection, node => node.type === 'a');
+  assert.equal(termLinks.length, 1);
+  assert.equal(termLinks[0].props.href, 'https://example.com/a');
+  assert.equal(termLinks[0].props.target, '_blank');
+  assert.equal(termLinks[0].props.rel, 'noreferrer noopener');
+  boot.unmount();
+});
+
+test('card research brief omits the reframing sections when the dossier has none', async () => {
+  const summary = summaryCard({ id: 'plain-card', title: '普通功课卡', research: { status: 'ok', at: 1, sourceCount: 1 } });
+  const full = {
+    ...summary,
+    research: {
+      status: 'ok',
+      at: 1,
+      sources: [],
+      dossier: { deliverable: '一个能搜索的页面', howItIsDone: ['通常做成单页'] },
+    },
+    history: [],
+  };
+  const boot = bootClient({
+    cards: [summary],
+    onDetail: () => ({ ok: true, card: full }),
+  });
+  await boot.settle();
+  const show = findAll(boot.tree(), node => hasClass(node, 'tc-detail-toggle') && node.props['aria-expanded'] === 'false')[0];
+  assert.ok(show);
+  boot.click(show);
+  await boot.settle(5);
+  const brief = findAll(boot.tree(), node => hasClass(node, 'tc-research'))[0];
+  assert.ok(brief);
+  const briefText = textOf(brief);
+  assert.match(briefText, /成品面/);
+  assert.doesNotMatch(briefText, /可能是/);
+  assert.doesNotMatch(briefText, /行话/);
+  assert.doesNotMatch(briefText, /你可能没想到/);
+  assert.doesNotMatch(briefText, /邻近领域类比/);
+  assert.doesNotMatch(briefText, /专家会顺手做/);
+  boot.unmount();
+});
+
+test('evolution dialog opens with state only, renders problems/proposals, generates, accepts, dismisses, toggles and deletes rules', async () => {
+  let proposals = [{
+    id: 'p-1',
+    category: 'verification',
+    count: 2,
+    cardIds: ['card-1'],
+    ruleText: '每次交付前运行测试',
+    enforce: 'acceptance',
+    promptTargets: [],
+    rationale: '历史多次没验证',
+    status: 'pending',
+    createdAt: 1,
+    updatedAt: 1,
+  }];
+  let rules = [];
+  const calls = [];
+  const boot = bootClient({
+    cards: [summaryCard({
+      id: 'card-1',
+      title: '已完成卡',
+      completed: true,
+      machineVerified: true,
+      humanApproved: true,
+      reworkCategoryCounts: { verification: 2 },
+      completionSummary: '完成',
+    })],
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'evolutionState') {
+        return {
+          ok: true,
+          categories: [{ category: 'verification', count: 2 }, { category: 'ux', count: 1 }],
+          proposals,
+          rules,
+        };
+      }
+      if (body.action === 'evolutionGenerateProposals') {
+        proposals = [...proposals, {
+          id: 'p-2',
+          category: 'requirement',
+          count: 2,
+          cardIds: ['card-1'],
+          ruleText: '需求先确认范围',
+          enforce: 'prompt',
+          promptTargets: ['clarify', 'judge'],
+          rationale: '反复改需求',
+          status: 'pending',
+          createdAt: 1,
+          updatedAt: 1,
+        }];
+        return { ok: true, created: ['p-2'], proposals, rules };
+      }
+      if (body.action === 'evolutionAcceptProposal') {
+        const proposal = proposals.find(item => item.id === body.id);
+        proposals = proposals.map(item => (item.id === body.id
+          ? { ...item, status: 'accepted', acceptedRuleId: 'r-1' }
+          : item));
+        rules = [...rules, {
+          id: 'r-1',
+          text: proposal.ruleText,
+          category: proposal.category,
+          enforce: proposal.enforce,
+          promptTargets: proposal.promptTargets,
+          hits: 0,
+          status: 'active',
+          evidence: proposal.cardIds,
+          sourceProposalId: proposal.id,
+        }];
+        return { ok: true, rule: rules.at(-1), proposals, rules };
+      }
+      if (body.action === 'evolutionDismissProposal') {
+        proposals = proposals.map(item => (item.id === body.id ? { ...item, status: 'dismissed' } : item));
+        return { ok: true, proposals, rules };
+      }
+      if (body.action === 'evolutionUpdateRule') {
+        rules = rules.map(item => (item.id === body.id ? { ...item, ...body.patch } : item));
+        return { ok: true, proposals, rules };
+      }
+      if (body.action === 'evolutionDeleteRule') {
+        rules = rules.filter(item => item.id !== body.id);
+        return { ok: true, proposals, rules };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '复盘与改进')[0];
+  assert.ok(open, 'evolution entry button present');
+  assert.equal(open.props.id, 'tc-evolution-open');
+  boot.click(open);
+  await boot.settle(5);
+  assert.equal(calls.filter(call => call.action === 'evolutionState').length, 1);
+  assert.equal(calls.filter(call => call.action === 'evolutionGenerateProposals').length, 0, 'opening must not auto-generate');
+  let dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.ok(dialog, 'evolution dialog opens');
+  let dialogText = textOf(dialog);
+  assert.match(dialogText, /复盘与改进/);
+  assert.match(dialogText, /复盘：一次通过率/);
+  assert.match(dialogText, /反复被纠正的问题/);
+  assert.match(dialogText, /没验证或没说清怎么验 ×2/);
+  assert.match(dialogText, /界面或体验 ×1/);
+  assert.match(dialogText, /可生成建议/);
+  assert.match(dialogText, /每次交付前运行测试/);
+  assert.match(dialogText, /历史多次没验证/);
+  assert.match(dialogText, /验收点/);
+
+  const generate = findAll(boot.tree(), node => node.props?.id === 'tc-evolution-generate')[0];
+  assert.ok(generate);
+  boot.click(generate);
+  await boot.settle(5);
+  assert.equal(calls.filter(call => call.action === 'evolutionGenerateProposals').length, 1);
+  dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  dialogText = textOf(dialog);
+  assert.match(dialogText, /需求先确认范围/);
+  assert.match(dialogText, /提示词：clarify·judge/);
+
+  const proposalNode = id => findAll(boot.tree(), node => node.props?.['data-proposal-id'] === id)[0];
+  const ruleNode = () => findAll(boot.tree(), node => node.props?.['data-rule-id'] === 'r-1')[0];
+  const buttonByText = (root, label) => findAll(root, node => node.type === 'button' && textOf(node) === label)[0];
+
+  boot.click(buttonByText(proposalNode('p-1'), '采纳'));
+  await boot.settle(5);
+  assert.deepEqual(calls.find(call => call.action === 'evolutionAcceptProposal'), { action: 'evolutionAcceptProposal', id: 'p-1' });
+  dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.equal(proposalNode('p-1'), undefined, 'accepted proposal leaves pending list');
+  assert.ok(ruleNode(), 'accepted rule appears');
+  assert.match(textOf(ruleNode()), /每次交付前运行测试/);
+  assert.match(textOf(ruleNode()), /已生效 0 次/);
+  assert.match(textOf(ruleNode()), /生效中/);
+  assert.match(textOf(ruleNode()), /验收点=以后每张新卡自动加这条验收点；提示词=注入对应环节/);
+
+  boot.click(buttonByText(ruleNode(), '停用'));
+  await boot.settle(5);
+  assert.deepEqual(calls.filter(call => call.action === 'evolutionUpdateRule').at(-1), {
+    action: 'evolutionUpdateRule', id: 'r-1', patch: { status: 'disabled' },
+  });
+  assert.match(textOf(ruleNode()), /已停用/);
+
+  boot.click(buttonByText(ruleNode(), '启用'));
+  await boot.settle(5);
+  assert.deepEqual(calls.filter(call => call.action === 'evolutionUpdateRule').at(-1), {
+    action: 'evolutionUpdateRule', id: 'r-1', patch: { status: 'active' },
+  });
+  assert.match(textOf(ruleNode()), /生效中/);
+
+  boot.click(buttonByText(ruleNode(), '删除'));
+  await boot.settle(5);
+  assert.deepEqual(calls.filter(call => call.action === 'evolutionDeleteRule').at(-1), {
+    action: 'evolutionDeleteRule', id: 'r-1',
+  });
+  dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.equal(findAll(dialog, node => node.props?.['data-rule-id']).length, 0);
+  assert.match(textOf(dialog), /还没有规则/);
+
+  boot.click(buttonByText(proposalNode('p-2'), '忽略'));
+  await boot.settle(5);
+  assert.deepEqual(calls.filter(call => call.action === 'evolutionDismissProposal').at(-1), {
+    action: 'evolutionDismissProposal', id: 'p-2',
+  });
+  dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.equal(findAll(dialog, node => node.props?.['data-proposal-id']).length, 0);
+  assert.match(textOf(dialog), /没有待处理的建议/);
+
+  boot.click(buttonByText(dialog, '关闭'));
+  await boot.settle(2);
+  assert.equal(findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true').length, 0);
+  boot.unmount();
+});
+
+test('evolution dialog shows empty states and surfaces generate/action failures', async () => {
+  let mode = 'empty';
+  const calls = [];
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'evolutionState') {
+        if (mode === 'empty') return { ok: true, categories: [], proposals: [], rules: [] };
+        return {
+          ok: true,
+          categories: [],
+          proposals: [{
+            id: 'p-err', category: 'ux', count: 2, cardIds: [], ruleText: '界面检查规则', enforce: 'prompt', promptTargets: ['judge'], rationale: '', status: 'pending',
+          }],
+          rules: [],
+        };
+      }
+      if (body.action === 'evolutionGenerateProposals') return { ok: false, error: '未配置澄清模型' };
+      if (body.action === 'evolutionAcceptProposal') return { ok: false, error: '提案不存在' };
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '复盘与改进')[0]);
+  await boot.settle(5);
+  let dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.ok(dialog);
+  let text = textOf(dialog);
+  assert.match(text, /还没有反复出现的问题/);
+  assert.match(text, /还没有改进建议/);
+  assert.match(text, /还没有规则/);
+  assert.equal(text.includes('复盘：'), false, 'retro summary hidden when there are no completed cards');
+
+  boot.click(findAll(boot.tree(), node => node.props?.id === 'tc-evolution-generate')[0]);
+  await boot.settle(5);
+  dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.match(textOf(dialog), /生成改进建议失败：未配置澄清模型/);
+
+  mode = 'proposal';
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '关闭')[0]);
+  await boot.settle(2);
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '复盘与改进')[0]);
+  await boot.settle(5);
+  dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  const accept = findAll(dialog, node => node.type === 'button' && textOf(node) === '采纳')[0];
+  assert.ok(accept);
+  boot.click(accept);
+  await boot.settle(5);
+  dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.match(textOf(dialog), /操作失败：提案不存在/);
+  boot.unmount();
+});
+
+test('zh and en dictionaries expose the same research reframing keys with matching placeholders', () => {
+  const zhStart = CLIENT_SOURCE.indexOf('      zh: {');
+  const enStart = CLIENT_SOURCE.indexOf('      en: {');
+  const enEnd = CLIENT_SOURCE.indexOf('\n      },', enStart);
+  assert.ok(zhStart > 0 && enStart > zhStart && enEnd > enStart);
+  const zhBlock = CLIENT_SOURCE.slice(zhStart, enStart);
+  const enBlock = CLIENT_SOURCE.slice(enStart, enEnd);
+  const keysOf = block => new Set([...block.matchAll(/^ {8}(\w+):/gm)].map(match => match[1]));
+  const zhKeys = keysOf(zhBlock);
+  const enKeys = keysOf(enBlock);
+  for (const key of ['researchFramings', 'researchTerms', 'researchBlindSpots', 'researchAnalogies', 'researchBreaks']) {
+    assert.ok(zhKeys.has(key), `zh dictionary has ${key}`);
+    assert.ok(enKeys.has(key), `en dictionary has ${key}`);
+  }
+  assert.deepEqual([...zhKeys].filter(key => !enKeys.has(key)), []);
+  assert.deepEqual([...enKeys].filter(key => !zhKeys.has(key)), []);
+  const placeholdersOf = (block, key) => {
+    const match = block.match(new RegExp(`^ {8}${key}: '([^']*)'`, 'm'));
+    return match ? [...match[1].matchAll(/\{(\w+)\}/g)].map(item => item[1]).sort() : [];
+  };
+  for (const key of zhKeys) {
+    assert.deepEqual(placeholdersOf(enBlock, key), placeholdersOf(zhBlock, key), `placeholders match for ${key}`);
+  }
 });

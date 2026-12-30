@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildReworkBriefPrompt, generateReworkBrief, parseReworkBrief } from '../lib/rework.js';
+import { buildReworkBriefPrompt, generateReworkBrief, normalizeReworkBrief, parseReworkBrief } from '../lib/rework.js';
 import { TaskCardStore, buildRevisionPrompt } from '../lib/store.js';
 import { TaskCardOperations } from '../lib/operations.js';
 
@@ -149,6 +149,41 @@ test('operations degrades to old rework prompt when brief generation returns nul
   assert.equal(revised.sessionId, 's-new');
   assert.match(revised.prompt, /打不开页面/);
   assert.doesNotMatch(revised.prompt, /一次性返工单（本轮必须逐条解决）/);
+});
+
+test('normalizeReworkBrief keeps valid categories and falls back invalid or missing to other', () => {
+  const brief = normalizeReworkBrief({
+    issues: [
+      { title: '需求理解错', detail: '做成了别的', severity: 'blocker', category: 'requirement' },
+      { title: '没验证', detail: '只说完成', severity: 'major', category: 'verification' },
+      { title: '非法类别', detail: '未知', severity: 'minor', category: 'something_else' },
+      { title: '缺失类别', detail: '未给', severity: 'minor' },
+      { title: '其他类别', detail: '兜底', severity: 'minor', category: 'other' },
+      { title: '界面类别', detail: '排版乱', severity: 'minor', category: 'ux' },
+    ],
+  });
+  assert.deepEqual(brief.issues.map(issue => issue.category), [
+    'requirement', 'verification', 'other', 'other', 'other', 'ux',
+  ]);
+  assert.deepEqual(brief.issues.map(issue => issue.title), [
+    '需求理解错', '没验证', '非法类别', '缺失类别', '其他类别', '界面类别',
+  ]);
+});
+
+test('buildReworkBriefPrompt includes the category enum, rule and JSON template', () => {
+  const prompt = buildReworkBriefPrompt({
+    card: { id: 'c1', title: 'T', requirement: 'R' },
+    feedback: '按钮点不动',
+    analysis: { prompts: [], trace: '' },
+  });
+  for (const category of ['requirement', 'verification', 'incomplete_fix', 'ux', 'scope', 'data', 'performance', 'other']) {
+    assert.ok(prompt.system.includes(category), `prompt includes category ${category}`);
+  }
+  assert.match(prompt.system, /每条 issue 必须从 8 个类别里选一个最贴近的/);
+  assert.match(prompt.system, /判断不了用 other/);
+  assert.match(prompt.system, /类别只是归类，不要改标题\/描述内容/);
+  assert.match(prompt.system, /Each issue MUST pick the closest category from these 8/);
+  assert.match(prompt.system, /"category":"requirement\|verification\|incomplete_fix\|ux\|scope\|data\|performance\|other"/);
 });
 
 test('buildReworkBriefPrompt labels session data as untrusted and asks for sorted actionable issues', () => {

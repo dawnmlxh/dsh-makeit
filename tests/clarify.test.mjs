@@ -596,3 +596,182 @@ test('light clarification finalizes deterministically once two rounds are answer
   assert.match(result.refinedRequirement, /用户回答：网页/);
   assert.match(result.refinedRequirement, /用户回答：只读/);
 });
+
+test('clarification prompts ask for frontier/dependency ordering and yes=adopt-recommendation stems in zh and en', () => {
+  const zh = buildClarifyPrompt({ requirement: '做个页面', round: 2, mustFinalize: false, autoRounds: true });
+  assert.match(zh.system, /前沿与依赖/);
+  assert.match(zh.system, /决策树/);
+  assert.match(zh.system, /前置条件/);
+  assert.match(zh.system, /依赖另一个本轮仍在问的问题/);
+  assert.match(zh.system, /留到下一轮/);
+  assert.match(zh.system, /why 里点明承接/);
+  assert.match(zh.system, /答「是」就等于采纳推荐/);
+  assert.match(zh.system, /默认按 X 做，对吗？/);
+  assert.match(zh.system, /options 仍完整列出/);
+  assert.match(zh.system, /我理解你是 X，对吗？/);
+  assert.match(zh.system, /"intent":\{"goal":"用户的目标"/);
+  assert.match(zh.system, /"notDoing":\["用户明确不做的"\]/);
+  assert.match(zh.system, /"assumptions"/);
+  assert.match(zh.system, /intent 只依据原始需求 \+ 已确认回答，不得编造/);
+  assert.match(zh.system, /assumptions 只写采用推荐或默认得到/);
+  assert.match(zh.system, /summary 仍照旧保留/);
+
+  const en = buildClarifyPrompt({ requirement: 'Build a page', language: 'en', round: 2, mustFinalize: false, autoRounds: true });
+  assert.match(en.system, /Frontier and dependency ordering/);
+  assert.match(en.system, /decision tree/);
+  assert.match(en.system, /prerequisites/);
+  assert.match(en.system, /deferred to the next round/);
+  assert.match(en.system, /answering "yes" adopts the recommendation/);
+  assert.match(en.system, /Default to X, is that OK\?/);
+  assert.match(en.system, /list all options in full/);
+  assert.match(en.system, /Did I understand correctly that X\?/);
+  assert.match(en.system, /"intent":\{"goal":"user goal"/);
+  assert.match(en.system, /"notDoing":\[/);
+  assert.match(en.system, /"assumptions"/);
+  assert.match(en.system, /base intent ONLY on the original requirement and confirmed answers, never fabricate/);
+});
+
+test('clarification parser returns normalized intent and assumptions', () => {
+  const parsed = parseClarifyOutput(JSON.stringify({
+    clear: false,
+    questions: [],
+    intent: {
+      goal: ' 做一个记账页 ',
+      problem: ' 记账麻烦 ',
+      deliverable: ' 可打开的单页 ',
+      notDoing: [' 不做登录 ', '', 3, ' 不接支付 '],
+    },
+    assumptions: [' 用静态页 ', '', 5, ' 不接后端 '],
+  }));
+  assert.deepEqual(parsed.intent, {
+    goal: '做一个记账页',
+    problem: '记账麻烦',
+    deliverable: '可打开的单页',
+    notDoing: ['不做登录', '不接支付'],
+  });
+  assert.deepEqual(parsed.assumptions, ['用静态页', '不接后端']);
+});
+
+test('clarification parser truncates intent fields and list limits', () => {
+  const parsed = parseClarifyOutput(JSON.stringify({
+    clear: true,
+    refinedRequirement: '需求',
+    summary: 'ok',
+    intent: {
+      goal: '目'.repeat(400),
+      problem: '问'.repeat(400),
+      deliverable: '交'.repeat(400),
+      notDoing: Array.from({ length: 7 }, (_, index) => `${'禁'.repeat(150)}${index}`),
+    },
+    assumptions: Array.from({ length: 7 }, (_, index) => `${'假'.repeat(150)}${index}`),
+  }));
+  assert.equal(parsed.intent.goal.length, 300);
+  assert.equal(parsed.intent.problem.length, 300);
+  assert.equal(parsed.intent.deliverable.length, 300);
+  assert.equal(parsed.intent.notDoing.length, 5);
+  assert.ok(parsed.intent.notDoing.every(item => item.length === 120));
+  assert.equal(parsed.assumptions.length, 5);
+  assert.ok(parsed.assumptions.every(item => item.length === 120));
+});
+
+test('clarification parser defaults missing or invalid intent and assumptions', () => {
+  for (const raw of [
+    { clear: true },
+    { clear: true, intent: 'invalid', assumptions: 'invalid' },
+    { clear: true, intent: ['a'], assumptions: ['', 2, '有效'] },
+    { clear: true, intent: { goal: 5, problem: null, deliverable: {}, notDoing: '不做' }, assumptions: { x: 1 } },
+  ]) {
+    const parsed = parseClarifyOutput(JSON.stringify(raw));
+    assert.deepEqual(parsed.intent, { goal: '', problem: '', deliverable: '', notDoing: [] });
+    if (Array.isArray(raw.assumptions)) assert.deepEqual(parsed.assumptions, ['有效']);
+    else assert.deepEqual(parsed.assumptions, []);
+  }
+});
+
+test('clarifyRequirement propagates intent and assumptions on clear results', async () => {
+  const result = await clarifyRequirement({
+    requirement: '做一个记账页',
+    generate: async () => JSON.stringify({
+      clear: true,
+      refinedRequirement: '做一个静态记账网页',
+      summary: '已对齐',
+      intent: {
+        goal: '记录日常开销',
+        problem: '记账太麻烦',
+        deliverable: '可打开的记账网页',
+        notDoing: ['不做登录'],
+      },
+      assumptions: ['默认纯静态页面'],
+    }),
+  });
+  assert.deepEqual(result.intent, {
+    goal: '记录日常开销',
+    problem: '记账太麻烦',
+    deliverable: '可打开的记账网页',
+    notDoing: ['不做登录'],
+  });
+  assert.deepEqual(result.assumptions, ['默认纯静态页面']);
+});
+
+test('clarify prompt leaves trial-settleable choices to the execution session in zh and en', () => {
+  const zh = buildClarifyPrompt({ requirement: '做个页面', round: 1, mustFinalize: false });
+  assert.match(zh.system, /能试出来的别问/);
+  assert.match(zh.system, /能在执行阶段用最小试验定下来的选择/);
+  assert.match(zh.system, /选哪个库、配色、布局细节、实现方式/);
+  assert.match(zh.system, /不要问用户，留给执行会话自己试并推荐/);
+  assert.match(zh.system, /只问产品、偏好或验收取舍/);
+
+  const en = buildClarifyPrompt({ requirement: 'build a page', language: 'en', round: 1, mustFinalize: false });
+  assert.match(en.system, /Do not ask what can be tried out/);
+  assert.match(en.system, /minimal experiment during execution/);
+  assert.match(en.system, /which library to use, color scheme, layout details, implementation approach/);
+  assert.match(en.system, /leave them to the execution session to try and recommend/);
+  assert.match(en.system, /only ask product, preference, or acceptance trade-offs/);
+});
+
+test('clarify prompt summarises framings, jargon and blind spots and keeps plain-language phrasing', () => {
+  const research = {
+    status: 'ok',
+    dossier: {
+      deliverable: '一个能搜索的页面',
+      framings: [{ term: '可能想要报表', problem: '看不清数据', signal: '用户提到「统计」时' }],
+      terms: [{ term: '幂等', plain: '同一次操作做两次，结果一样', mapsTo: '对应「保存」', askFor: '重复提交不产生第二条记录' }],
+      blindSpots: ['数据存在哪台设备'],
+    },
+  };
+  const zh = buildClarifyPrompt({ requirement: '做个搜索页', round: 1, mustFinalize: false, research });
+  assert.match(zh.user, /候选说法：可能想要报表 — 用户提到「统计」时/);
+  assert.match(zh.user, /行话：幂等：同一次操作做两次，结果一样；可怎么提要求：重复提交不产生第二条记录/);
+  assert.match(zh.user, /注意：数据存在哪台设备/);
+  assert.match(zh.system, /大白话/);
+  assert.match(zh.system, /blindSpots/);
+  assert.match(zh.system, /refinedRequirement 沿用和用户确认一致的说法/);
+
+  const en = buildClarifyPrompt({ requirement: 'build a page', round: 1, mustFinalize: false, research, language: 'en' });
+  assert.match(en.user, /Possible framing: 可能想要报表 — 用户提到「统计」时/);
+  assert.match(en.user, /Jargon: 幂等: 同一次操作做两次，结果一样; ask for: 重复提交不产生第二条记录/);
+  assert.match(en.user, /Watch out: 数据存在哪台设备/);
+  assert.match(en.system, /plain language/);
+  assert.match(en.system, /blindSpots/);
+  assert.match(en.system, /refinedRequirement keeps the wording the user confirmed/);
+});
+
+test('clarify prompt truncates the reframing summary within its budget', () => {
+  const research = {
+    status: 'ok',
+    dossier: {
+      terms: Array.from({ length: 8 }, (_, i) => ({
+        term: `术语${i}`,
+        plain: '白'.repeat(80),
+        askFor: '要'.repeat(120),
+      })),
+      blindSpots: Array.from({ length: 4 }, (_, i) => `盲${'区'.repeat(118)}${i}`),
+    },
+  };
+  const zh = buildClarifyPrompt({ requirement: '做个搜索页', round: 1, mustFinalize: false, research });
+  const line = zh.user.split('\n').find(item => item.includes('行话：'));
+  assert.ok(line, 'reframing summary is present');
+  assert.ok(line.length <= 1502, `reframing summary stays within the 1500-char budget (${line.length})`);
+  assert.match(line, /…$/);
+  assert.doesNotMatch(zh.user, /注意：/);
+});

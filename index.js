@@ -6,8 +6,9 @@
  * - 「不满意 / 检查不通过」时取消勾选、按原始需求反馈生成新提示词，创建新会话并发送。
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
+import { execFile } from 'node:child_process';
 import z from '@deepseek-ai/schemastery';
-import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText, buildInitialPromptText } from './lib/store.js';
+import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText, buildInitialPromptText, normalizeNotDoing } from './lib/store.js';
 import { countPromptTokensDetailed } from './lib/token-count.js';
 import { predictInput } from './lib/predict.js';
 import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
@@ -42,6 +43,8 @@ import {
 import { listModelCatalog, checkModelSelection, selectedModelRoute, createModelCatalogCache } from './lib/model-catalog.js';
 import { listWebSearchProviders, createResearchWeb } from './lib/web-providers.js';
 import { deleteDshSessions } from './lib/session-delete.js';
+import { EvolutionStore, selectPromptRules } from './lib/evolution.js';
+import { extractJsonObject } from './lib/json-util.js';
 
 export const name = 'dsh-makeit';
 export const inject = ['tools', 'webServer'];
@@ -212,6 +215,7 @@ const PUBLIC_CARD_SCHEMA = {
     sessions: { type: 'array', required: true, items: { type: 'string' } },
     research: { type: 'json', required: true },
     reworkBrief: { type: 'json', required: true },
+    reworkCategoryCounts: { type: 'json' },
     acceptanceItems: { type: 'json' },
     acceptance: { type: 'json' },
     createdAt: { type: 'number', required: true },
@@ -225,6 +229,7 @@ const PUBLIC_CARD_SCHEMA = {
     observation: { type: 'json' },
     autoCheck: { type: 'json' },
     skills: { type: 'array', required: true, items: { type: 'string' } },
+    notDoing: { type: 'json' },
     directiveMode: { type: 'string', required: true },
     directiveText: { type: 'string', required: true },
     directiveStatus: { type: 'string', required: true },
@@ -257,6 +262,136 @@ function statusLabel(card) {
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+function clipEnvText(value, max = 120) {
+  const text = String(value ?? '').trim();
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/** 执行一条短命令并收集 stdout/stderr；超时或启动失败都作为结果返回，不抛错。 */
+function runEnvironmentCommand(command, args, timeoutMs) {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    try {
+      execFile(command, args, {
+        timeout: timeoutMs,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+        encoding: 'utf8',
+      }, (error, stdout, stderr) => {
+        finish({
+          ok: !error,
+          error,
+          stdout: typeof stdout === 'string' ? stdout : '',
+          stderr: typeof stderr === 'string' ? stderr : '',
+        });
+      });
+    } catch (error) {
+      finish({ ok: false, error, stdout: '', stderr: '' });
+    }
+  });
+}
+
+/**
+ * 检测本机能力（Python 文档解析库、ffmpeg、本地语音转写、视觉接口）。
+ * 逐项独立 try/catch 与超时，返回固定形状，永不抛错。
+ */
+export async function environmentCheck({ settings = SETTING_DEFAULTS, sttService = null } = {}) {
+  const active = settings && typeof settings === 'object' ? { ...SETTING_DEFAULTS, ...settings } : { ...SETTING_DEFAULTS };
+  const safe = async (task, fallbackDetail) => {
+    try {
+      return await task();
+    } catch {
+      return { ok: false, detail: fallbackDetail };
+    }
+  };
+
+  const checkPython = async () => {
+    const configured = typeof active.attachmentPython === 'string' ? active.attachmentPython.trim() : '';
+    const python = configured || 'python';
+    const result = await runEnvironmentCommand(
+      python,
+      ['-c', "import importlib.util as u; print(('docx' if u.find_spec('docx') else '-') + ' ' + ('fitz' if u.find_spec('fitz') else '-'))"],
+      5000,
+    );
+    if (!result.ok) {
+      const message = errorMessage(result.error || result.stderr || '');
+      const missing = result.error?.code === 'ENOENT'
+        || /ENOENT|not recognized|no such file|找不到|不是内部或外部命令/i.test(message);
+      if (missing) {
+        return { ok: false, detail: '未找到 Python，可在设置里填写解释器路径（DOCX 仍有纯 Node 兜底）' };
+      }
+      return { ok: false, detail: `Python 检测失败：${clipEnvText(message || '未知错误', 120)}` };
+    }
+    const firstLine = String(result.stdout || '').split(/\r?\n/).map(line => line.trim()).find(Boolean) || '';
+    const tokens = firstLine.split(/\s+/).filter(Boolean);
+    const hasDocx = tokens.includes('docx');
+    const hasFitz = tokens.includes('fitz');
+    return {
+      ok: hasDocx || hasFitz,
+      detail: `python-docx ${hasDocx ? '✓' : '✗'}${hasDocx ? '' : '（pip install python-docx）'} · pymupdf ${hasFitz ? '✓' : '✗'}${hasFitz ? '' : '（pip install pymupdf）'}`,
+    };
+  };
+
+  const checkFfmpeg = async () => {
+    const configured = typeof process.env.MAKEIT_FFMPEG === 'string' ? process.env.MAKEIT_FFMPEG.trim() : '';
+    const command = configured || 'ffmpeg';
+    const result = await runEnvironmentCommand(command, ['-version'], 5000);
+    if (!result.ok) return { ok: false, detail: '未找到 ffmpeg' };
+    const firstLine = String(result.stdout || result.stderr || '').split(/\r?\n/).map(line => line.trim()).find(Boolean) || '';
+    return { ok: true, detail: clipEnvText(firstLine || 'ffmpeg 可用', 120) };
+  };
+
+  const checkWhisper = async () => {
+    const service = sttService || createSttService(null, () => active);
+    const caps = service.capabilities();
+    const engine = (Array.isArray(caps?.engines) ? caps.engines : []).find(item => item && item.id === 'local-whisper');
+    if (engine && engine.available === true) {
+      const python = engine.python || active.sttPythonPath || 'python';
+      const modelDir = engine.modelDir || active.sttModelDir || 'small';
+      return { ok: true, detail: `本地 faster-whisper 可用（Python: ${python}，模型: ${modelDir}）`.slice(0, 160) };
+    }
+    return { ok: false, detail: clipEnvText((engine && engine.reason) || '未找到本地 faster-whisper', 160) };
+  };
+
+  const checkVision = async () => {
+    const baseRaw = typeof active.visionBaseUrl === 'string' ? active.visionBaseUrl.trim() : '';
+    const model = typeof active.visionModel === 'string' ? active.visionModel.trim() : '';
+    let baseUrl = '';
+    if (baseRaw && model) {
+      try {
+        const parsed = new URL(baseRaw);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') baseUrl = baseRaw.replace(/\/+$/, '');
+      } catch {
+        baseUrl = '';
+      }
+    }
+    if (!baseUrl || !model) return { ok: false, detail: '未配置' };
+    const headers = {};
+    const apiKey = typeof active.visionApiKey === 'string' ? active.visionApiKey.trim() : '';
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    try {
+      const response = await fetch(`${baseUrl}/models`, { headers, signal: AbortSignal.timeout(2500) });
+      if (response && response.ok) return { ok: true, detail: `已配置：${model}（接口可用）` };
+      return { ok: false, detail: `已配置：${model}（接口不可达）` };
+    } catch {
+      return { ok: false, detail: `已配置：${model}（接口不可达）` };
+    }
+  };
+
+  const [python, ffmpeg, whisper, vision] = await Promise.all([
+    safe(checkPython, 'Python 检测失败'),
+    safe(checkFfmpeg, '未找到 ffmpeg'),
+    safe(checkWhisper, '本地语音转写检测失败'),
+    safe(checkVision, '视觉接口检测失败'),
+  ]);
+  return { ok: true, python, ffmpeg, whisper, vision };
 }
 
 function workspaceMissing(error) {
@@ -728,6 +863,15 @@ function summarizeCard(card) {
   if (card.completed && card.completionSummary) parts.push(`完成说明：${card.completionSummary}`);
   if (card.lastFeedback) parts.push(`最近反馈：${card.lastFeedback}`);
   if (card.sessions.length > 0) parts.push(`关联会话：${card.sessions.join(', ')}`);
+  const acceptanceItems = Array.isArray(card.acceptanceItems) ? card.acceptanceItems : [];
+  if (acceptanceItems.length > 0) {
+    parts.push('验收点：');
+    for (const item of acceptanceItems) {
+      const flags = `${item.humanChecked === true ? '已勾选' : '未勾选'} · ${item.machineVerdict || '未核对'}`;
+      const evidence = item.agentEvidence ? `；证据：${item.agentEvidence}` : '';
+      parts.push(`- [${item.id}] ${item.text}（${flags}${evidence}）`);
+    }
+  }
   return parts.join('\n');
 }
 
@@ -752,6 +896,7 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
       '管理跨会话任务卡片（显示在 DSH 左侧栏「任务卡片」面板，跨会话持久保存）。'
       + 'action: list 列出全部卡片；get 查看一张卡片；create 新建卡片（可传 start=true 立即开启新会话）；'
       + 'start 按卡片原始需求生成提示词并开启新会话；'
+      + 'evidence：为某条验收点挂上可核对证据（命令输出/截图路径/页面现象），complete 前应对每条验收点挂证据；'
       + 'complete 只有在你已按原始需求逐项完成并验证通过后才调用，会记录机器验收（必须提供 summary：完成了什么、如何验证），卡片进入待人工确认；'
       + '用户可在面板勾选完成人工终审；若模型尚未验收（如自动判断关闭或未触发），用户也可直接勾选为人工覆写完成并留痕；'
       + 'reject 在检查不通过时调用，取消勾选并记录 feedback。'
@@ -760,11 +905,19 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
       action: {
         type: 'string',
         required: true,
-        description: '操作：list | get | create | start | complete | reject。',
+        description: '操作：list | get | create | start | evidence | complete | reject。',
       },
       id: {
         type: 'string',
-        description: `任务卡片 ID（get / start / complete / reject 必填）。`,
+        description: `任务卡片 ID（get / start / evidence / complete / reject 必填）。`,
+      },
+      itemId: {
+        type: 'string',
+        description: 'evidence 必填：验收点 ID（如 a1）。',
+      },
+      evidence: {
+        type: 'string',
+        description: 'evidence 必填：可核对证据（运行的命令与输出摘要、截图文件路径、页面现象），最多 500 字。',
       },
       title: {
         type: 'string',
@@ -869,6 +1022,15 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
         };
       }
 
+      if (action === 'evidence') {
+        const result = await operations.setAcceptanceEvidence({
+          id: args.id,
+          itemId: args.itemId,
+          evidence: args.evidence,
+        });
+        return { ok: true, card: publicCard(result.card), message: summarizeCard(result.card) };
+      }
+
       if (action === 'complete') {
         const result = await operations.complete({ id: args.id, summary: args.summary, sessionId: execSessionId });
         return { ok: true, card: publicCard(result.card), message: result.message };
@@ -879,7 +1041,7 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
         return { ok: true, card: publicCard(result.card), message: result.message };
       }
 
-      throw new Error(`未知操作：${String(action)}（可用：list、get、create、start、complete、reject）`);
+      throw new Error(`未知操作：${String(action)}（可用：list、get、create、start、evidence、complete、reject）`);
     },
   });
 }
@@ -895,15 +1057,26 @@ export function apply(ctx, config = {}) {
   /** 每次读取活引用，设置保存后所有消费方立即使用新值。 */
   const currentSettings = () => readSettings(config);
   const store = new TaskCardStore({ file: () => resolveDataFilePath(currentSettings().dataFile) });
+  // 本地自进化数据（$DSH_HOME/makeit/evolution/ 独立目录，与卡片数据文件解耦）。
+  const evolution = new EvolutionStore();
+  /** 读取 active 且目标匹配的软规则（enforce='prompt'）；失败静默返回 []，不阻塞主流程。 */
+  const activePromptRules = async target => {
+    try {
+      return selectPromptRules(await evolution.listRules(), target);
+    } catch {
+      return [];
+    }
+  };
   const operations = new TaskCardOperations({
     store,
+    evolution,
     startSession: request => startSession(ctx, request),
     stopSession: sessionId => stopSession(ctx, sessionId),
     discardSession: sessionId => discardSession(ctx, sessionId),
     deleteSessions: ({ sessionIds, protectedSessionIds }) => deleteDshSessions(ctx, sessionIds, { protectedSessionIds }),
     // 卡片显式指定的会话模型由 operations 优先解析；其余情况（含子智能体）回退到 DSH 默认路由。
     resolvePromptRoute: () => resolveDefaultRoute(ctx),
-    generateReworkBrief: async ({ card, feedback, priorAcceptance = [], onUsage }) => {
+    generateReworkBrief: async ({ card, feedback, priorAcceptance = [], rules = [], onUsage }) => {
       const active = currentSettings();
       const sessionQuery = getOptionalService(ctx, 'sessionQuery');
       if (!sessionQuery || typeof sessionQuery.readSession !== 'function') return null;
@@ -911,6 +1084,7 @@ export function apply(ctx, config = {}) {
         card,
         feedback,
         priorAcceptance,
+        rules: Array.isArray(rules) ? rules : await activePromptRules('rework'),
         readSession: sessionId => sessionQuery.readSession(sessionId),
         generate: args => judgeGenerate({ ...args, ...(onUsage ? { onUsage } : {}) }),
         timeoutMs: active.modelTimeoutMs,
@@ -969,6 +1143,143 @@ export function apply(ctx, config = {}) {
     return clarifyModel.generate({ ...args, ...(sessionId ? { sessionId } : {}) });
   };
   const judgeGenerate = args => judgeModel.generate(args);
+
+  const EVOLUTION_CATEGORY_LABELS = {
+    requirement: '需求理解错',
+    verification: '没验证或没说清怎么验',
+    incomplete_fix: '返工没修全',
+    ux: '界面或体验',
+    scope: '范围跑偏',
+    data: '数据没存住',
+    performance: '性能',
+    other: '其他',
+  };
+  const EVOLUTION_PROMPT_TARGETS = ['clarify', 'research', 'judge', 'rework'];
+
+  /** 复盘类别 ≥2 且没有 pending 提案/active 规则时，用澄清模型生成改进提案并落盘。 */
+  const evolutionGenerateProposals = async () => {
+    try {
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available()) {
+        return { ok: false, error: '未配置澄清模型，无法生成改进建议' };
+      }
+      const active = currentSettings();
+      const lang = normalizeUiLanguage(active.uiLanguage, 'zh');
+      const allCards = await store.list({ includeDeleted: false });
+      const cards = (Array.isArray(allCards) ? allCards : [])
+        .filter(card => card && card.archived !== true && typeof card.deletedAt !== 'number');
+      const categories = await evolution.aggregateCategories(cards);
+      const state = await evolution.getState();
+      const pendingCategories = new Set(state.proposals
+        .filter(proposal => proposal && proposal.status === 'pending' && proposal.category)
+        .map(proposal => proposal.category));
+      const activeRuleCategories = new Set(state.rules
+        .filter(rule => rule && rule.status === 'active' && rule.category)
+        .map(rule => rule.category));
+      const existingProposalIds = new Set(state.proposals.map(proposal => proposal.id));
+      const targets = categories.filter(item => item.count >= 2
+        && !pendingCategories.has(item.category)
+        && !activeRuleCategories.has(item.category));
+      const created = [];
+      for (const item of targets) {
+        const category = item.category;
+        const issueSummaries = [];
+        const relatedTitles = [];
+        const relatedCardIds = [];
+        for (const card of cards) {
+          const counts = card.reworkCategoryCounts && typeof card.reworkCategoryCounts === 'object'
+            ? card.reworkCategoryCounts
+            : {};
+          const issues = card.reworkBrief && Array.isArray(card.reworkBrief.issues) ? card.reworkBrief.issues : [];
+          const matching = issues.filter(issue => issue && issue.category === category);
+          if ((Number.isInteger(counts[category]) && counts[category] > 0) || matching.length > 0) {
+            if (typeof card.id === 'string' && card.id && !relatedCardIds.includes(card.id) && relatedCardIds.length < 5) {
+              relatedCardIds.push(card.id);
+            }
+            const title = typeof card.title === 'string' ? card.title.trim() : '';
+            if (title && !relatedTitles.includes(title) && relatedTitles.length < 5) relatedTitles.push(title.slice(0, 120));
+          }
+          for (const issue of matching) {
+            const title = typeof issue.title === 'string' ? issue.title.trim() : '';
+            const detail = typeof issue.detail === 'string' ? issue.detail.trim() : '';
+            const summary = `${title}${title && detail ? '：' : ''}${detail}`.trim().slice(0, 160);
+            if (summary && !issueSummaries.includes(summary) && issueSummaries.length < 10) issueSummaries.push(summary);
+          }
+        }
+        const categoryLabel = EVOLUTION_CATEGORY_LABELS[category] || category;
+        const system = lang === 'en'
+          ? [
+              'You are the retrospective assistant for dsh-makeit. Based on the repeatedly corrected category and historical rework issues, draft one actionable rule to prevent it from happening again.',
+              'Output ONLY one JSON object: {"ruleText":"…","enforce":"acceptance|prompt","promptTargets":["clarify","research","judge","rework"],"rationale":"…"}.',
+              'Rule requirements: ≤80 characters (or ≤80 Chinese characters), target only this category, and must be checkable or executable; if it can be expressed as one acceptance point (user-visible behavior/deliverable requirement), use acceptance; otherwise use prompt and choose targets (clarification rule → clarify; research requirement → research; judge check → judge; rework requirement → rework); never name specific cards or users; do not write vague advice like "check carefully".',
+            ].join('\n')
+          : [
+              '你是 dsh-makeit 的复盘助手，根据「反复被纠正的类别 + 历史返工问题」，起草一条可执行的规则防止以后再犯。',
+              '只输出一个 JSON 对象：{"ruleText":"…","enforce":"acceptance|prompt","promptTargets":["clarify","research","judge","rework"],"rationale":"…"}。',
+              '规则要求：≤80 字、只针对这一类问题、必须可检查或可执行；若能用一条验收点表达（用户可见的行为/交付要求）就用 acceptance；否则用 prompt 并选目标（澄清规则→clarify；功课要求→research；判定要查→judge；返工要求→rework）；不得点名具体卡片或用户；不要写泛泛的「仔细检查」。',
+            ].join('\n');
+        const user = lang === 'en'
+          ? [
+              `Repeatedly corrected category: ${category} (${categoryLabel}), total ${item.count}`,
+              'Historical rework issues:',
+              ...(issueSummaries.length > 0 ? issueSummaries.map((text, index) => `${index + 1}. ${text}`) : ['(none)']),
+              'Related card titles:',
+              ...(relatedTitles.length > 0 ? relatedTitles.map(title => `- ${title}`) : ['(none)']),
+            ].join('\n')
+          : [
+              `反复被纠正的类别：${category}（${categoryLabel}，共 ${item.count} 次）`,
+              '历史返工问题：',
+              ...(issueSummaries.length > 0 ? issueSummaries.map((text, index) => `${index + 1}. ${text}`) : ['（无）']),
+              '相关卡片标题：',
+              ...(relatedTitles.length > 0 ? relatedTitles.map(title => `- ${title}`) : ['（无）']),
+            ].join('\n');
+        let parsed = null;
+        let lastError = null;
+        for (let attempt = 1; attempt <= 2 && !parsed; attempt += 1) {
+          try {
+            const generated = await clarifyGenerate({
+              system,
+              user,
+              maxTokens: 500,
+              timeoutMs: active.modelTimeoutMs,
+              purpose: 'evolution_proposal',
+            });
+            const text = typeof generated === 'string' ? generated : generated?.text;
+            const value = extractJsonObject(text);
+            const ruleText = typeof value.ruleText === 'string' ? value.ruleText.trim().slice(0, 120) : '';
+            if (!ruleText) throw new Error('提案缺少 ruleText');
+            const enforce = value.enforce === 'acceptance' || value.enforce === 'prompt' ? value.enforce : 'prompt';
+            const rawTargets = Array.isArray(value.promptTargets) ? value.promptTargets : [];
+            let promptTargets = [...new Set(rawTargets.filter(target => EVOLUTION_PROMPT_TARGETS.includes(target)))];
+            if (enforce === 'acceptance') promptTargets = [];
+            else if (promptTargets.length === 0) promptTargets = ['judge'];
+            parsed = {
+              ruleText,
+              enforce,
+              promptTargets,
+              rationale: typeof value.rationale === 'string' ? value.rationale.trim().slice(0, 200) : '',
+            };
+          } catch (error) {
+            lastError = error;
+          }
+        }
+        if (!parsed) return { ok: false, error: errorMessage(lastError) || '生成改进建议失败' };
+        const saved = await evolution.saveProposal({
+          category,
+          count: item.count,
+          cardIds: relatedCardIds,
+          ruleText: parsed.ruleText,
+          enforce: parsed.enforce,
+          promptTargets: parsed.promptTargets,
+          rationale: parsed.rationale,
+        });
+        if (saved && saved.status === 'pending' && !existingProposalIds.has(saved.id)) created.push(saved.id);
+      }
+      return { ok: true, created, proposals: await evolution.listProposals() };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  };
+
   const predictor = async ({ field, text, title, cardId, language, sessionId } = {}) => {
     try {
       const active = currentSettings();
@@ -1007,6 +1318,7 @@ export function apply(ctx, config = {}) {
         .filter(item => typeof item === 'string' && item.trim())
         .slice(0, 20)
         .map(item => item.trim().slice(0, 120));
+      const notDoing = normalizeNotDoing(input.notDoing);
       const directiveMode = ['none', 'goal', 'plan'].includes(input.directiveMode) ? input.directiveMode : 'none';
       const directiveText = asText(input.directiveText).slice(0, 2000);
       const sessionModelProvider = asText(input.sessionModelProvider).trim();
@@ -1016,6 +1328,7 @@ export function apply(ctx, config = {}) {
         id: 'tc-preview-00000000-00000000',
         title,
         requirement,
+        notDoing,
         research,
         skills,
         directiveMode,
@@ -1084,6 +1397,7 @@ export function apply(ctx, config = {}) {
     if (cached) researchCache.delete(key);
     if (cacheOnly) return undefined;
     const llmProvider = active.modelProvider || runtimeRoute?.provider;
+    const rules = await activePromptRules('research');
     const result = await researchRequirement({
       requirement,
       title,
@@ -1094,6 +1408,7 @@ export function apply(ctx, config = {}) {
       maxSources: limits.maxSources,
       llmProvider,
       language,
+      rules,
       sessionId: typeof input?.sessionId === 'string' && input.sessionId ? input.sessionId : undefined,
       now: Date.now,
     });
@@ -1160,6 +1475,7 @@ export function apply(ctx, config = {}) {
       availableSkills = [];
     }
     const policy = clarifyPolicy(active, input);
+    const rules = await activePromptRules('clarify');
     const result = await clarifyRequirement({
       ...input,
       research,
@@ -1169,6 +1485,7 @@ export function apply(ctx, config = {}) {
       autoRounds: policy.autoRounds,
       maxRounds: policy.maxRounds,
       maxQuestions: policy.maxQuestions,
+      rules,
       ...(input?.forceFinalize === true ? { forceFinalize: true } : {}),
       timeoutMs: active.modelTimeoutMs,
       generate: clarifyGenerate,
@@ -1254,7 +1571,7 @@ export function apply(ctx, config = {}) {
       },
     };
   };
-  const judge = ({ card, analysis, events, sessionId }) => {
+  const judge = async ({ card, analysis, events, sessionId }) => {
     const active = currentSettings();
     if (!active.autoJudgeEnabled) {
       return {
@@ -1263,6 +1580,7 @@ export function apply(ctx, config = {}) {
         summary: '',
       };
     }
+    const rules = await activePromptRules('judge');
     return judgeCompletion({
       card,
       analysis,
@@ -1270,6 +1588,7 @@ export function apply(ctx, config = {}) {
       sessionId,
       timeoutMs: active.modelTimeoutMs,
       generate: judgeGenerate,
+      rules,
     });
   };
 
@@ -1495,6 +1814,7 @@ export function apply(ctx, config = {}) {
       }
       const provider = active.researchSearchProvider || '';
       const runtimeRoute = resolveDefaultRoute(ctx);
+      const rules = await activePromptRules('research');
       return runMultiRoundResearch({
         requirement,
         title,
@@ -1509,6 +1829,7 @@ export function apply(ctx, config = {}) {
         language: normalizeUiLanguage(language, active.uiLanguage),
         sessionId: undefined,
         signal,
+        rules,
       });
     },
     runClarify: async ({ requirement, title, history, research, attachmentContext, forceFinalize, signal, language }) => {
@@ -1518,6 +1839,7 @@ export function apply(ctx, config = {}) {
         availableSkills = await scanSkills();
       } catch { availableSkills = []; }
       const policy = clarifyPolicy(active);
+      const rules = await activePromptRules('clarify');
       return clarifyRequirement({
         requirement,
         title,
@@ -1532,6 +1854,7 @@ export function apply(ctx, config = {}) {
         autoRounds: policy.autoRounds,
         maxRounds: policy.maxRounds,
         maxQuestions: policy.maxQuestions,
+        rules,
         timeoutMs: active.modelTimeoutMs,
         generate: (args) => clarifyGenerate(signal ? { ...args, signal } : args),
       });
@@ -1541,6 +1864,54 @@ export function apply(ctx, config = {}) {
     workJobs.start();
     return () => workJobs.dispose();
   }, 'dsh-makeit: concurrent work job queue');
+
+  const evolutionHandlers = {
+    state: async () => {
+      const cards = await store.list({ includeDeleted: false });
+      const categories = await evolution.aggregateCategories(cards);
+      const state = await evolution.getState();
+      return { categories, proposals: state.proposals, rules: state.rules };
+    },
+    generateProposals: () => evolutionGenerateProposals(),
+    acceptProposal: async ({ id } = {}) => {
+      const key = typeof id === 'string' ? id.trim() : '';
+      const proposals = await evolution.listProposals();
+      const proposal = proposals.find(item => item.id === key);
+      if (!proposal) throw new Error(`提案不存在：${key}`);
+      if (proposal.status !== 'pending') throw new Error('只有待处理的提案可以采纳');
+      const rule = await evolution.createRule({
+        text: proposal.ruleText,
+        category: proposal.category,
+        enforce: proposal.enforce,
+        promptTargets: proposal.promptTargets,
+        evidence: proposal.cardIds,
+        sourceProposalId: proposal.id,
+      });
+      await evolution.updateProposalStatus(proposal.id, 'accepted', rule.id);
+      return {
+        rule,
+        proposals: await evolution.listProposals(),
+        rules: await evolution.listRules(),
+      };
+    },
+    dismissProposal: async ({ id } = {}) => {
+      const key = typeof id === 'string' ? id.trim() : '';
+      const proposals = await evolution.listProposals();
+      const proposal = proposals.find(item => item.id === key);
+      if (!proposal) throw new Error(`提案不存在：${key}`);
+      if (proposal.status !== 'pending') throw new Error('只有待处理的提案可以忽略');
+      await evolution.updateProposalStatus(proposal.id, 'dismissed');
+      return { proposals: await evolution.listProposals(), rules: await evolution.listRules() };
+    },
+    updateRule: async ({ id, patch } = {}) => {
+      const rule = await evolution.updateRule(id, patch && typeof patch === 'object' ? patch : {});
+      return { rule, rules: await evolution.listRules() };
+    },
+    deleteRule: async ({ id } = {}) => {
+      await evolution.deleteRule(id);
+      return { rules: await evolution.listRules() };
+    },
+  };
 
   const handler = createTaskCardsHandler(operations, {
     warn: logWarn,
@@ -1556,6 +1927,8 @@ export function apply(ctx, config = {}) {
     skillRanker,
     skillDetail,
     stt: sttService,
+    environmentCheck: () => environmentCheck({ settings: currentSettings(), sttService }),
+    evolution: evolutionHandlers,
     attachments: {
       processBatch: (items, opts = {}) => {
         const active = currentSettings();
@@ -1596,3 +1969,4 @@ export { createTaskCardsHandler } from './lib/http.js';
 export { clarifyRequirement, buildClarifyPrompt, parseClarifyOutput } from './lib/clarify.js';
 export { judgeCompletion, analyzeSessionEvents, buildJudgePrompt, parseJudgeOutput, extractHumanPrompts, lastExplicitTaskAction } from './lib/judge.js';
 export { SessionPerceptor } from './lib/perception.js';
+export { EvolutionStore } from './lib/evolution.js';

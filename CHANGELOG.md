@@ -2,6 +2,48 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [1.4.14] - 2026-12-30
+
+### Added
+
+- **澄清对齐（intent / assumptions）**：澄清提示词（zh/en）新增「前沿与依赖」规则（先排决策树，只问前置条件已定的问题，依赖本轮其他问题的事项留到下一轮，上轮已答的在 why 里点明承接）与「问句写法」规则（有 recommended 的选择题写成答「是」=采纳推荐，options 仍完整列出）；JSON 模板与输出规则新增 `intent{goal,problem,deliverable,notDoing[]}` 与 `assumptions[]`（clear=false 也输出）。`parseClarifyOutput` 归一化字段（字符串 ≤300 字；列表 ≤5 条、每条 ≤120 字；缺失/非法回默认），`clarifyRequirement` / 后台作业结果透传。
+- **确认边界页「我理解的是」卡片**：确认页展示目标、要解决的问题、最终交付物、明确不做与默认采用的假设，空则隐藏（中/英文）。
+- **卡片 `notDoing` 字段与「明确不做」提示词段**：`TaskCardStore.create`、`TaskCardOperations.create` 与 HTTP `create` 接受 `notDoing`（trim、去空、≤5 条、每条 ≤120 字，非法忽略），旧卡读作 `[]`；`publicCard` / `listCard` / `PUBLIC_CARD_SCHEMA` / 后台作业均暴露；初始与返工提示词在【原始需求】后加入【明确不做】段，确认页提示词预览与 token 计数同步支持 `notDoing`。
+- **做功课与兜底验收点约束**：`lib/research.js` 与 `lib/acceptance.js` 提示词（zh/en）要求验收点只写用户可见的外部行为（用户打开/点击/运行后能看到的结果），不写实现细节、内部字段、测试名称、文件路径或代码结构。
+- **返工先复现再修**：返工提示词要求先复现问题并记录复现结果，再定位修复，修改后复跑同一验证并把复跑结果写进完成说明。
+- **功课单新增「换个说法」四组字段**：`lib/research.js` 的 `emptyDossier`/`normalizeDossier` 新增 `framings`（候选用法：需求可能指不止一种问题时，列候选说法、各自指什么问题、怎么区分；最多 3 条）、`terms`（行家术语：一句白话释义 + 对应需求里哪句话 + 学会后能向执行者提什么要求；最多 8 条）、`analogies`（邻近领域类比：哪个领域解决过同类问题、能借什么、比喻到哪不成立；最多 2 条）、`blindSpots`（用户没提但该关心的点，如数据存哪、隐私、离线、导出、多端、刷新后还在不在；最多 4 条）。缺省为 `[]`，空项过滤、超长截断标 `…`；`terms.sourceUrl` 沿用 `referenceDesigns` 的白名单校验——不在 sources 里就丢掉该 `sourceUrl`、保留术语本身。`parseResearchDossier` 的 `hasContent` 计入这四组字段（只给新字段也不算空功课单）。
+- **做功课提示词给出新字段的规则与模板**：`buildResearchDossierPrompt`（zh/en）的 system 规则与 JSON 模板加入四组字段，只收「换个说法会改变最终做出什么」的内容、宁少勿滥（需求已经清楚就少给或不给 `framings`/`terms`，不为凑数硬给 8 条术语）、每条术语必须带白话 `plain`、术语是参考不是指令、`sourceUrl` 只能逐字来自给定来源（确认不了就不写）、类比必须写清 `breaks`、盲区必须有资料依据。
+- **澄清提问用上「换个说法」**：`buildClarifyPrompt` 的【前期功课摘要】补充「候选说法（term — signal）」「行话（term：plain；可怎么提要求：askFor）」「注意（blindSpots）」三段（有才加，合计约 1500 字，超出截断标 `…`）。
+- **最终提示词用上「换个说法」**：`lib/store.js` 的 `researchPromptLines` 在【前期功课摘要】段里加「行话与参考」（最多 5 条 terms）与「注意」（最多 3 条 blindSpots）两小节，合计约 1000 字预算；没有新字段的旧卡片提示词与之前逐字一致。
+- **卡片「做功课」展示用上「换个说法」**：功课单折叠区新增「可能是」（framings）、「行话」（terms，有 `sourceUrl` 就给真实外链）、「邻近领域类比」（analogies）、「你可能没想到」（blindSpots）小节；对应内容没有时整块不渲染，新增中英文词典键 `researchFramings`/`researchTerms`/`researchBlindSpots`/`researchAnalogies`/`researchBreaks`，两语言占位一致。
+- **做功课「专家加分项」**：`lib/research.js` 的 `emptyDossier` / `normalizeDossier` 新增 `expertExtras`（字符串数组，最多 4 条、每条 ≤160 字，缺省 `[]`，空项过滤、超长截断标 `…`）；`parseResearchDossier` 的 `hasContent` 计入该字段。`buildResearchDossierPrompt`（zh/en）新增规则与 JSON 模板：只写有来源依据、或明显通用且不涉及编造事实的「顶尖老手会顺手做、但不算验收必须」的加分项，0–4 条、宁少勿滥、不与 `acceptance` 重复，来源不够给 `[]`。
+- **一手来源优先**：`buildResearchDossierPrompt`（zh/en）要求整理通常做法与参考设计时优先引用一手来源（官方文档、官方仓库源码、原始论文或规范），二手教程/博客只作补充；`buildResearchQueriesPrompt`（zh/en）补一句优先搜索官方文档、官方仓库、原始论文/规范。
+- **最终提示词先做可演示窄链路**：`lib/store.js` 的 `buildInitialPromptText`【执行要求】新增两条：先做一条从头到尾能跑通、能演示的最小链路（打开就能看到核心效果），再往上加，不要先铺架子/模块最后才组装；能用小实验定下来的选择（选库、配色、布局等）自己先试并按看到的结果选更好的、在完成说明里说明，纯偏好遵循已确认边界。
+- **功课摘要与卡片展示 `expertExtras`**：`researchPromptLines` 在【前期功课摘要】里输出「专家加分项（非验收，量力而行）：」小节（最多 3 条，合计约 300 字预算，超出截断标 `…`；无则不出现）；`client.js` 功课单展示区新增「专家会顺手做（非验收）」小节与 zh/en 词典键 `researchExpertExtras`，有内容才显示。
+- **验收点逐条证据 `agentEvidence`**：`acceptanceItems` 每条新增 `agentEvidence`（字符串，默认 `''`，归一截断 ≤500 字）；`normalizeAcceptanceItems` 兼容旧数据、`syncAcceptanceItems` 保留同文本条目的 `agentEvidence`，`reopen` / 换新会话 / 清空机器结论时与 `machineVerdict`/`machineEvidence` 一并清空。
+- **`makeit evidence` 工具动作与 HTTP `setAcceptanceEvidence`**：`TaskCardOperations.setAcceptanceEvidence(id, itemId, evidence)`（同时兼容对象入参）与 `TaskCardStore.setAcceptanceEvidence` 校验卡片存在且未归档/未删除/未完成、验收点存在、证据非空（trim ≤500 字）；写入 `agentEvidence`、`revision+1` 并记录 `evidence_added` 历史（note 含 `itemId` 与 ≤120 字证据摘要）。HTTP 新增 `setAcceptanceEvidence`（错误按现有格式 400）；`makeit` 工具 action 枚举新增 `evidence`（`{ action:'evidence', id, itemId, evidence }`，返回 `summarizeCard`，工具描述补充「complete 前应对每条验收点挂证据」），`summarizeCard`/公开卡包含 `agentEvidence`。
+- **判定必须引用证据**：`buildJudgePrompt` 的验收点清单每条在 `id`/`text` 之外带上 `agentEvidence`（有才带、每条 ≤300 字，仍受 1200 字总预算与按条压缩约束）；判定规则（中英文）新增：verdict 只有在能指出可核对证据时才能是 `met`（证据来自 `agentEvidence` 或会话记录里实际出现的验证输出，`evidence` 字段须引用具体命令/现象，≤200 字）；没有证据、只有口头声明或证据不匹配必须判 `uncertain`，确定不满足才 `unmet`；`parseJudgeOutput` 拒绝空证据的 `met`（降为 `uncertain`）。
+- **初始/返工提示词要求验证记录与逐条证据**：`buildInitialPromptText`【执行要求】新增两条——完成前对每条验收点调用 `makeit` 的 `evidence` 动作挂可核对证据；调用 `complete` 时 `summary` 附「验证记录」（运行了什么命令/操作与实际结果，≤600 字），没有验证记录或某条验收点没证据不要调用 `complete`。`buildRevisionPrompt` 要求修完后对每条验收点补/更新 `evidence`（复跑命令与结果），`complete` 的 `summary` 附复跑验证记录。
+- **卡片详情显示证据**：验收点列表在 `agentEvidence` 非空时显示「证据：…」（小字可换行，`tc-acceptance-agent-evidence`，复用现有 12px token）；`machineEvidence` 保持显示，无证据不渲染；新增 zh/en 词典键 `acceptanceAgentEvidence`（证据 / Evidence）与 `historyEvidenceAdded`。
+- **返工问题类别 `category`**：`lib/rework.js` 定义固定 8 类 `REWORK_CATEGORIES`（`requirement` 需求理解错、`verification` 没验证或没说清怎么验、`incomplete_fix` 返工没修全、`ux` 界面/体验、`scope` 范围跑偏、`data` 数据没存住/丢失、`performance` 性能、`other` 其他）；`buildReworkBriefPrompt` 的 JSON 模板与规则（中英文）要求每条 issue 选一个最贴近的类别、判断不了用 `other`、类别只作归类不改标题/描述；`normalizeReworkBrief` 合法类别保留，缺失/非法回落 `other`。
+- **卡片累计类别计数 `reworkCategoryCounts`**：卡片新字段（对象，默认 `{}`，key 为 8 个合法类别之一，value 非负整数）；`normalizeCard` 清洗非法 key 与非负整数、旧卡读作 `{}`；`setReworkBrief` 按本轮 `issues[].category` 逐条累加（每轮累加，其它写卡路径不累加）；`publicCard` / `listCard` / `PUBLIC_CARD_SCHEMA` 均带该字段。
+- **面板顶部「复盘」行**：基于活动卡片（未归档、未删除）计算并展示 `.tc-retro-summary`：仅当有已完成卡片时显示「复盘：一次通过率 {rate}%（{firstPass}/{done}）· 平均返工 {avg} 次」，并把所有卡片的 `reworkCategoryCounts` 相加，取计数 ≥2 的类别按数量降序取前 3 显示为「· 常见返工：需求理解错 ×N、…」；无完成卡片不渲染，不改变筛选/进度逻辑。新增 zh/en 词典键 `retroSummary`、`retroFirstPassRate`、`retroAvgRework`、`retroTopCategories` 与 8 个 `retroCategory*`，样式沿用 12px token、无阴影。
+- **8 个想法模板**：空首屏与输入区用「从模板开始」一排 8 个可换行模板胶囊替代原 3 个示例：个人记账网页、每周课程表网页、一页个人简历网页、家庭菜谱网页、CSV 数据小看板、纪念日倒计时网页、待办清单网页、批量改文件名的小工具（zh/en 文案各一份，中文需求 40–80 字，说清可见结果与验证方式）；点击同时填入标题与需求并聚焦需求框，不自动提交。新增 `templatesHeading` 与 16 个模板标题/需求词典键，移除旧 `exampleIdeas` 与 `emptyStep*` 键。
+- **空首屏三步引导**：无卡片且不在澄清/确认/创建流程时，模板上方显示三步引导（说想法或点模板 → AI 做功课只问关键边界 → 看成品签收或一次反馈修完）与小字「所有卡片与数据都保存在本机」；有卡片或进入流程后隐藏；新增 `guideStep1/2/3`、`guideNote`。
+- **检测本机能力**：`index.js` 新增 `environmentCheck()`（逐项独立 try/catch 与超时、永不抛错）返回 `{ok:true, python, ffmpeg, whisper, vision}`：Python 用 `attachmentPython`/`python` 检查 `docx`/`fitz` 并给出安装提示；ffmpeg 取 `MAKEIT_FFMPEG`/`ffmpeg -version` 首行；whisper 复用本地转写能力检测；vision 检查配置并 GET `{visionBaseUrl}/models`（2.5s，带 Bearer）；HTTP 新增 `environmentCheck` 动作（无 stub 返回 `{ok:false,error:'本机能力检测不可用'}`，异常也 HTTP 200 返回 ok:false）。设置「自动感知与刷新」组新增「检测本机能力」按钮与 4 行 ✓/✗ 结果（仅点击请求），新增 `envCheck*` 词典键。
+- **设置常用/高级折叠**：设置表单默认只显示常用字段（界面与入口四项、澄清开关/模式、自动判断、澄清模型与判定模型、保存/取消/恢复默认），顶部新增「显示高级设置/收起高级设置」组件内开关（默认收起、不持久化）与高级说明；澄清轮数/题数/技能推荐数、做功课细节、并发队列、语音与附件、视觉、默认启动项、超时、数据文件等高级字段展开后才渲染；配置字段数保持 45。新增 `settingShowAdvanced` / `settingHideAdvanced` / `settingAdvancedHint`。
+- **本地自进化（复盘 → 改进提案 → 规则生效）**：新增 `lib/evolution.js` 与本地数据目录 `$DSH_HOME/makeit/evolution/`（未设置 `DSH_HOME` 时为 `~/.dsh/makeit/evolution/`），内含 `rules.json`、`proposals.json` 与 `evolution.lock`；懒创建、坏 JSON 容错为空、跨进程文件锁 + 原子替换；不新增任何设置字段，不改插件源码或提示词模板。规则/提案均带稳定 ID 与创建时间；`EvolutionStore` 提供规则/提案 CRUD、`updateProposalStatus`、`recordRuleHit`、`aggregateCategories` 与 `selectPromptRules`。
+- **改进提案生成**：`index.js` 新增 `evolutionGenerateProposals()`，汇总未归档未删除卡片的 `reworkCategoryCounts`，仅对累计次数 ≥2 且无 pending 提案/active 规则的类别调用澄清模型（zh/en 系统提示）生成 `{ruleText, enforce, promptTargets, rationale}` JSON；解析 bad JSON 自动重试一次，ruleText ≤120 字、rationale ≤200 字、enforce 非法回落 `prompt`、promptTargets 过滤并默认 `['judge']`（验收点规则为空）；未配置模型返回 `{ok:false,error}`。
+- **规则生效**：`enforce='acceptance'` 的 active 硬规则在新建卡片与返工（含无 brief 退化路径）时自动追加 `source:'rule'` 验收点（`aN` 连续编号、按文本去重、总数 ≤20，仅新追加的规则 `hits+1`，停用规则跳过）；`syncAcceptanceItems` 在重算/重置勾选时保留已有规则来源条目（只清勾选与结论），避免 `attachSession`/重开覆盖。`enforce='prompt'` 的 active 软规则按 `promptTargets` 注入 `clarify`/`research`/`judge`/`rework` 提示词，system 末尾追加「【项目规则（用户确认，来自复盘，必须遵守）】」与 `- [rule-id] 文本`（支持字符串规则为 `- 文本`）；无规则时四个提示词逐字不变。
+- **6 个 HTTP 动作与面板「复盘与改进」弹窗**：`lib/http.js` 新增 `evolutionState` / `evolutionGenerateProposals` / `evolutionAcceptProposal` / `evolutionDismissProposal` / `evolutionUpdateRule` / `evolutionDeleteRule`（无 handler 返回 `{ok:false,error:'本地自进化不可用'}`，异常 HTTP 200 `ok:false`）；`client.js` 头部新增「复盘与改进」按钮和弹窗，打开只读 `evolutionState` 不自动生成，展示复盘行、类别及 ≥2「可生成建议」徽标、待处理提案（采纳/忽略）、规则（启停/删除、执行方式/生效次数/提示），处理空态与生成/操作错误；新增对应 zh/en 词典键与弹窗样式。
+
+### Changed
+
+- **澄清规则**（zh/en）：题干与选项保持大白话、术语可括号标注；`blindSpots` 仅在真的影响成品面或验收时提问或写入 `assumptions`；能在执行阶段用最小试验定下来的选择（库、配色、布局、实现方式等）不问用户，留给执行会话自己试并推荐；`refinedRequirement` 与用户确认的说法一致。
+- **提示词与验收**：验收点只写用户可见的外部行为（`lib/research.js`、`lib/acceptance.js`）；初始/返工提示词加入【明确不做】段、先做可演示窄链路、能试的选择自己试、每条验收点 `makeit evidence`、`complete` 附验证记录；确认页预览 draft 携带 `notDoing` 并监听 `clarify.intent`。
+- 验收点来源枚举新增 `rule`；`acceptanceItems` 文档与公开/摘要投影保持原字段语义；判定提示词验收点清单携带 `agentEvidence` 并按证据预算压缩。
+- 文档同步：README / README.en / docs/DETAIL / CHANGELOG 更新全部新能力；测试总数 339 → 402。
+
 ## [1.4.13] - 2026-12-29
 
 ### Compatibility

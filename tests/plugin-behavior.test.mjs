@@ -314,6 +314,219 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
   assert.ok(empty.json.prompt_token_count > 0);
 });
 
+test('previewPrompt counts normalized notDoing exactly like buildInitialPromptText', async t => {
+  const { handler } = await bootPlugin(t, {});
+  const draft = {
+    title: '明确不做预览',
+    requirement: '做一个可打开的页面',
+    notDoing: [' 不做登录 ', '', 3, '不接支付'],
+    sessionModelProvider: 'deepseek',
+    sessionModelName: 'deepseek-v4.1-flash',
+  };
+  const expectedPrompt = buildInitialPromptText({
+    id: 'tc-preview-00000000-00000000',
+    title: draft.title,
+    requirement: draft.requirement,
+    notDoing: ['不做登录', '不接支付'],
+    sessionModelProvider: draft.sessionModelProvider,
+    sessionModelName: draft.sessionModelName,
+  });
+  const detailed = await countPromptTokensDetailed(expectedPrompt, {
+    provider: draft.sessionModelProvider,
+    model: draft.sessionModelName,
+  });
+  const preview = await request(handler, { action: 'previewPrompt', draft });
+  assert.equal(preview.status, 200, preview.text);
+  assert.equal(preview.json.ok, true);
+  assert.equal(preview.json.prompt_token_count, detailed.count);
+  assert.equal(preview.json.prompt_token_approx, false);
+  assert.equal(preview.json.prompt_preview, expectedPrompt.slice(0, 8000));
+  assert.match(preview.json.prompt_preview, /【明确不做】\n- 不做登录\n- 不接支付/);
+});
+
+test('evolutionGenerateProposals generates from categories >=2, retries bad JSON, dedupes pending/active, and accepts into a rule', async t => {
+  const previousHome = process.env.DSH_HOME;
+  const home = await mkdtemp(join(tmpdir(), 'makeit-evo-home-'));
+  process.env.DSH_HOME = home;
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+    await rm(home, { recursive: true, force: true });
+  });
+  let modelCalls = 0;
+  const responses = [
+    '不是 JSON',
+    JSON.stringify({
+      ruleText: '每次交付前运行测试并附上输出',
+      enforce: 'acceptance',
+      promptTargets: ['clarify'],
+      rationale: '历史上多次没验证',
+    }),
+  ];
+  const llm = {
+    async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }] } }; },
+    stream() {
+      const text = responses[Math.min(modelCalls, responses.length - 1)];
+      modelCalls += 1;
+      return (async function* generate() {
+        yield { type: 'text-delta', index: 0, text };
+      })();
+    },
+    listProviders: async () => [{ id: 'stub', name: 'Stub' }],
+    listModels: async () => [{ id: 'model', name: 'Model' }],
+  };
+  const { handler, dir } = await bootPlugin(t, {
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'stub', model: 'model' }) },
+    },
+  });
+  const store = new TaskCardStore({ file: join(dir, 'cards.json') });
+  const c1 = await store.create({ title: '搜索页', requirement: '做一个搜索页' });
+  await store.setReworkBrief(c1.id, {
+    issues: [
+      { title: '没跑测试', detail: '只说完成', severity: 'major', category: 'verification' },
+      { title: '没贴输出', detail: '没有命令结果', severity: 'major', category: 'verification' },
+    ],
+    acceptance: [],
+  });
+  const c2 = await store.create({ title: '列表页', requirement: '做一个列表页' });
+  await store.setReworkBrief(c2.id, {
+    issues: [{ title: '没验证', detail: '没有截图', severity: 'major', category: 'verification' }],
+    acceptance: [],
+  });
+  const c3 = await store.create({ title: '样式页', requirement: '做一个样式页' });
+  await store.setReworkBrief(c3.id, {
+    issues: [{ title: '颜色差', detail: '对比度低', severity: 'minor', category: 'ux' }],
+    acceptance: [],
+  });
+
+  const generated = await request(handler, { action: 'evolutionGenerateProposals' });
+  assert.equal(generated.status, 200, generated.text);
+  assert.equal(generated.json.ok, true);
+  assert.equal(generated.json.created.length, 1);
+  assert.equal(modelCalls, 2, 'bad JSON is retried once');
+  assert.equal(generated.json.proposals.length, 1);
+  const proposal = generated.json.proposals[0];
+  assert.equal(proposal.category, 'verification');
+  assert.equal(proposal.count, 3);
+  assert.equal(proposal.ruleText, '每次交付前运行测试并附上输出');
+  assert.equal(proposal.enforce, 'acceptance');
+  assert.deepEqual(proposal.promptTargets, []);
+  assert.equal(proposal.rationale, '历史上多次没验证');
+  assert.deepEqual([...proposal.cardIds].sort(), [c1.id, c2.id].sort());
+  assert.equal(proposal.status, 'pending');
+
+  // 已有 pending 提案：不重复生成，也不调用模型；ux 只有 1 次不提案。
+  const again = await request(handler, { action: 'evolutionGenerateProposals' });
+  assert.equal(again.json.ok, true);
+  assert.deepEqual(again.json.created, []);
+  assert.equal(modelCalls, 2);
+
+  const state = await request(handler, { action: 'evolutionState' });
+  assert.equal(state.json.ok, true);
+  assert.ok(state.json.categories.some(item => item.category === 'verification' && item.count === 3));
+  assert.ok(state.json.categories.some(item => item.category === 'ux' && item.count === 1));
+
+  const accepted = await request(handler, { action: 'evolutionAcceptProposal', id: proposal.id });
+  assert.equal(accepted.status, 200, accepted.text);
+  assert.equal(accepted.json.ok, true);
+  assert.equal(accepted.json.rule.status, 'active');
+  assert.equal(accepted.json.rule.enforce, 'acceptance');
+  assert.equal(accepted.json.rule.sourceProposalId, proposal.id);
+  assert.deepEqual(accepted.json.rule.evidence, proposal.cardIds);
+  assert.equal(accepted.json.proposals.find(item => item.id === proposal.id).status, 'accepted');
+  assert.equal(accepted.json.proposals.find(item => item.id === proposal.id).acceptedRuleId, accepted.json.rule.id);
+  assert.equal(accepted.json.rules.length, 1);
+
+  // 同类已有 active 规则：再次生成不提案。
+  const afterAccept = await request(handler, { action: 'evolutionGenerateProposals' });
+  assert.deepEqual(afterAccept.json.created, []);
+  assert.equal(modelCalls, 2);
+
+  const updated = await request(handler, {
+    action: 'evolutionUpdateRule',
+    id: accepted.json.rule.id,
+    patch: { status: 'disabled' },
+  });
+  assert.equal(updated.json.ok, true);
+  assert.equal(updated.json.rule.status, 'disabled');
+
+  const deleted = await request(handler, { action: 'evolutionDeleteRule', id: accepted.json.rule.id });
+  assert.equal(deleted.json.ok, true);
+  assert.equal(deleted.json.rules.length, 0);
+
+  // 新卡创建自动挂载 active acceptance 规则；这里规则已删除，不应出现 rule 来源验收点。
+  const createdAfterDelete = await request(handler, { action: 'create', title: '无规则新卡', requirement: '做一个页面' });
+  assert.equal(createdAfterDelete.status, 200, createdAfterDelete.text);
+  assert.equal(createdAfterDelete.json.card.acceptanceItems.some(item => item.source === 'rule'), false);
+});
+
+test('evolutionGenerateProposals normalizes overlong output and invalid enums, and fails without a model', async t => {
+  const previousHome = process.env.DSH_HOME;
+  const home = await mkdtemp(join(tmpdir(), 'makeit-evo-home2-'));
+  process.env.DSH_HOME = home;
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+    await rm(home, { recursive: true, force: true });
+  });
+  const llm = {
+    stream() {
+      return (async function* generate() {
+        yield {
+          type: 'text-delta',
+          index: 0,
+          text: JSON.stringify({
+            ruleText: '规'.repeat(200),
+            enforce: 'weird',
+            promptTargets: ['clarify', 'bogus'],
+            rationale: '因'.repeat(300),
+          }),
+        };
+      })();
+    },
+  };
+  const { handler, dir } = await bootPlugin(t, {
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'stub', model: 'model' }) },
+    },
+  });
+  const store = new TaskCardStore({ file: join(dir, 'cards.json') });
+  const c1 = await store.create({ title: '卡1', requirement: 'R' });
+  await store.setReworkBrief(c1.id, {
+    issues: [
+      { title: '界面一', detail: '乱', severity: 'minor', category: 'ux' },
+      { title: '界面二', detail: '挤', severity: 'minor', category: 'ux' },
+    ],
+    acceptance: [],
+  });
+  const generated = await request(handler, { action: 'evolutionGenerateProposals' });
+  assert.equal(generated.json.ok, true);
+  assert.equal(generated.json.proposals.length, 1);
+  const proposal = generated.json.proposals[0];
+  assert.equal(proposal.ruleText.length, 120);
+  assert.equal(proposal.rationale.length, 200);
+  assert.equal(proposal.enforce, 'prompt');
+  assert.deepEqual(proposal.promptTargets, ['clarify']);
+
+  const noModelHome = await mkdtemp(join(tmpdir(), 'makeit-evo-home3-'));
+  if (previousHome === undefined) delete process.env.DSH_HOME;
+  else process.env.DSH_HOME = previousHome;
+  process.env.DSH_HOME = noModelHome;
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previousHome;
+    await rm(noModelHome, { recursive: true, force: true });
+  });
+  const noModel = await bootPlugin(t, { services: {} });
+  const failed = await request(noModel.handler, { action: 'evolutionGenerateProposals' });
+  assert.equal(failed.status, 200, failed.text);
+  assert.equal(failed.json.ok, false);
+  assert.match(failed.json.error, /未配置澄清模型/);
+});
+
 test('processAttachments honors attachmentMaxSingleChars and context budget through real apply()', async t => {
   const configEditor = {
     async edit(_entry, change) {
