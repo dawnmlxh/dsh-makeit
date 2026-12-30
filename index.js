@@ -26,6 +26,13 @@ import {
   parseReframeResponse,
 } from './lib/clarify.js';
 import { buildRetroPrompt, parseRetroResponse } from './lib/retro.js';
+import {
+  buildSplitPlanPrompt,
+  parseSplitPlanResponse,
+  validateSplitSteps,
+  buildSplitChildTitle,
+  buildSplitChildRequirement,
+} from './lib/split.js';
 import { researchRequirement, normalizeResearch, researchCacheKey, runMultiRoundResearch } from './lib/research.js';
 import { createSttService } from './lib/stt.js';
 import { createAttachmentRegistry, readHostAttachmentLimits } from './lib/attachments.js';
@@ -215,6 +222,8 @@ const PUBLIC_CARD_SCHEMA = {
     sessionModelProvider: { type: 'string', required: true },
     sessionModelName: { type: 'string', required: true },
     parentSessionId: { type: 'string', required: true },
+    parentId: { type: 'string', required: true },
+    stepIndex: { type: 'integer', required: true },
     sessions: { type: 'array', required: true, items: { type: 'string' } },
     research: { type: 'json', required: true },
     reworkBrief: { type: 'json', required: true },
@@ -1222,6 +1231,71 @@ export function apply(ctx, config = {}) {
     }
   };
 
+  const splitPlan = async ({ id, requirement, title, language, sessionId } = {}) => {
+    try {
+      const active = currentSettings();
+      const cardId = typeof id === 'string' && id.trim() ? id.trim() : '';
+      let requirementText = '';
+      let titleText = typeof title === 'string' ? title.trim() : '';
+      if (cardId) {
+        const card = await operations.getDetail(cardId);
+        requirementText = card.requirement;
+        if (!titleText) titleText = card.title;
+      } else {
+        requirementText = cleanText(requirement, { field: '需求描述', max: MAX_REQUIREMENT_CHARS, required: true });
+      }
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available(sessionId)) {
+        throw new Error(sessionId
+          ? '当前会话模型和默认模型均不可用，请到设置里选择需求澄清模型'
+          : '当前默认模型不可用，请到设置里选择需求澄清模型');
+      }
+      const lang = normalizeUiLanguage(language, normalizeUiLanguage(active.uiLanguage, 'zh'));
+      const prompt = buildSplitPlanPrompt({ requirement: requirementText, title: titleText, language: lang });
+      const generated = await clarifyGenerate({
+        ...prompt,
+        maxTokens: 1600,
+        timeoutMs: active.modelTimeoutMs,
+        purpose: 'split_plan',
+        ...(sessionId ? { sessionId } : {}),
+      });
+      const text = typeof generated === 'string' ? generated : generated?.text;
+      const parsed = parseSplitPlanResponse(text);
+      if (parsed.steps.length === 0) throw new Error('没有拿到可用的分步步骤，请重试');
+      return { ok: true, steps: parsed.steps };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
+  const splitAccept = async ({ id, steps, language, sessionId } = {}) => {
+    try {
+      const parentId = typeof id === 'string' ? id.trim() : '';
+      if (!parentId) throw new Error('父卡 ID 不能为空');
+      const parent = await operations.getDetail(parentId);
+      if (typeof parent.deletedAt === 'number') throw new Error('回收站中的任务卡片不能拆分；请先恢复');
+      if (parent.archived === true) throw new Error('已归档的任务卡片不能拆分；请先恢复归档');
+      if (parent.completed === true) throw new Error('已完成的任务卡片不能拆分');
+      const normalizedSteps = validateSplitSteps(steps);
+      const total = normalizedSteps.length;
+      const cards = [];
+      for (let index = 0; index < normalizedSteps.length; index += 1) {
+        const step = normalizedSteps[index];
+        const stepIndex = index + 1;
+        const created = await operations.create({
+          title: buildSplitChildTitle(parent.title, step, stepIndex),
+          requirement: buildSplitChildRequirement(parent.requirement, step, stepIndex, total),
+          clarified: true,
+          parentId: parent.id,
+          stepIndex,
+        });
+        cards.push(listCard(created.card));
+      }
+      return { ok: true, cards };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
   const EVOLUTION_CATEGORY_LABELS = {
     requirement: '需求理解错',
     verification: '没验证或没说清怎么验',
@@ -2030,6 +2104,8 @@ export function apply(ctx, config = {}) {
     skillRanker,
     skillDetail,
     reframe,
+    splitPlan,
+    splitAccept,
     stt: sttService,
     environmentCheck: () => environmentCheck({ settings: currentSettings(), sttService }),
     evolution: evolutionHandlers,
@@ -2072,6 +2148,7 @@ export { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
 export { createTaskCardsHandler } from './lib/http.js';
 export { clarifyRequirement, buildClarifyPrompt, parseClarifyOutput, buildReframePrompt, parseReframeResponse } from './lib/clarify.js';
 export { buildRetroPrompt, parseRetroResponse, normalizeRetroNote } from './lib/retro.js';
+export { buildSplitPlanPrompt, parseSplitPlanResponse, validateSplitSteps } from './lib/split.js';
 export { judgeCompletion, analyzeSessionEvents, buildJudgePrompt, parseJudgeOutput, extractHumanPrompts, lastExplicitTaskAction } from './lib/judge.js';
 export { SessionPerceptor } from './lib/perception.js';
 export { EvolutionStore } from './lib/evolution.js';

@@ -1345,6 +1345,96 @@ test('reframe HTTP action forwards requirement, dossier, language and sessionId 
   assert.match(missing.json.error, /换个说法/);
 });
 
+test('splitPlan and splitAccept HTTP actions forward arguments and keep failures as HTTP 200 ok:false', async t => {
+  const { ops } = await setup(t, async () => ({ sessionId: 'sess-split' }));
+  const calls = [];
+  const handler = createTaskCardsHandler(ops, {
+    splitPlan: async payload => {
+      calls.push(['plan', payload]);
+      return { ok: true, steps: [{ title: '第一步', deliverable: '交付一', acceptance: '验收一' }] };
+    },
+    splitAccept: async payload => {
+      calls.push(['accept', payload]);
+      return { ok: true, cards: [{ id: 'child-1', title: '子卡一' }, { id: 'child-2', title: '子卡二' }] };
+    },
+  });
+  const planned = await request(handler, {
+    method: 'POST',
+    body: { action: 'splitPlan', id: 'parent-1', language: 'zh', sessionId: 'sess-ctx' },
+  });
+  assert.equal(planned.status, 200, planned.text);
+  assert.equal(planned.json.ok, true);
+  assert.equal(planned.json.steps.length, 1);
+  assert.deepEqual(calls[0], ['plan', {
+    id: 'parent-1',
+    requirement: undefined,
+    language: 'zh',
+    sessionId: 'sess-ctx',
+  }]);
+
+  const requirementOnly = await request(handler, {
+    method: 'POST',
+    body: { action: 'splitPlan', requirement: '大需求', language: 'en' },
+  });
+  assert.equal(requirementOnly.status, 200, requirementOnly.text);
+  assert.equal(calls[1][1].requirement, '大需求');
+  assert.equal(calls[1][1].language, 'en');
+  assert.equal(calls[1][1].sessionId, undefined);
+
+  const steps = [{ title: '一', deliverable: '交付', acceptance: '验收' }];
+  const accepted = await request(handler, {
+    method: 'POST',
+    body: { action: 'splitAccept', id: 'parent-1', steps, language: 'zh', sessionId: 'sess-ctx' },
+  });
+  assert.equal(accepted.status, 200, accepted.text);
+  assert.equal(accepted.json.ok, true);
+  assert.equal(accepted.json.cards.length, 2);
+  assert.deepEqual(calls.at(-1), ['accept', {
+    id: 'parent-1',
+    steps,
+    language: 'zh',
+    sessionId: 'sess-ctx',
+  }]);
+
+  const failing = createTaskCardsHandler(ops, {
+    splitPlan: async () => ({ ok: false, error: '当前默认模型不可用，请到设置里选择需求澄清模型' }),
+    splitAccept: async () => ({ ok: false, error: '分步数量必须是 1–5 步' }),
+  });
+  const failedPlan = await request(failing, {
+    method: 'POST',
+    body: { action: 'splitPlan', requirement: '大需求' },
+  });
+  assert.equal(failedPlan.status, 200, failedPlan.text);
+  assert.deepEqual(failedPlan.json, { ok: false, error: '当前默认模型不可用，请到设置里选择需求澄清模型' });
+  const failedAccept = await request(failing, {
+    method: 'POST',
+    body: { action: 'splitAccept', id: 'parent-1', steps: [] },
+  });
+  assert.equal(failedAccept.status, 200, failedAccept.text);
+  assert.deepEqual(failedAccept.json, { ok: false, error: '分步数量必须是 1–5 步' });
+
+  const throwing = createTaskCardsHandler(ops, {
+    splitPlan: async () => { throw new Error('分步规划异常'); },
+    splitAccept: async () => { throw new Error('拆分异常'); },
+  });
+  const thrownPlan = await request(throwing, { method: 'POST', body: { action: 'splitPlan', requirement: 'x' } });
+  assert.equal(thrownPlan.status, 200, thrownPlan.text);
+  assert.deepEqual(thrownPlan.json, { ok: false, error: '分步规划异常' });
+  const thrownAccept = await request(throwing, { method: 'POST', body: { action: 'splitAccept', id: 'p', steps: [] } });
+  assert.equal(thrownAccept.status, 200, thrownAccept.text);
+  assert.deepEqual(thrownAccept.json, { ok: false, error: '拆分异常' });
+
+  const missing = createTaskCardsHandler(ops);
+  const missingPlan = await request(missing, { method: 'POST', body: { action: 'splitPlan', requirement: 'x' } });
+  const missingAccept = await request(missing, { method: 'POST', body: { action: 'splitAccept', id: 'p', steps: [] } });
+  assert.equal(missingPlan.status, 200, missingPlan.text);
+  assert.equal(missingPlan.json.ok, false);
+  assert.match(missingPlan.json.error, /分步拆卡/);
+  assert.equal(missingAccept.status, 200, missingAccept.text);
+  assert.equal(missingAccept.json.ok, false);
+  assert.match(missingAccept.json.error, /分步拆卡/);
+});
+
 test('create HTTP action forwards clarifyStats to the persisted card', async t => {
   const { store, handler } = await setup(t, async () => ({ sessionId: 'sess-clarify-stats' }));
   const created = await request(handler, {

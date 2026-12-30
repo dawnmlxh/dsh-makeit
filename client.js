@@ -365,6 +365,8 @@ window.__ModuleLoader__.load({
         sessionModelProvider: typeof card.sessionModelProvider === 'string' ? card.sessionModelProvider : '',
         sessionModelName: typeof card.sessionModelName === 'string' ? card.sessionModelName : '',
         parentSessionId: typeof card.parentSessionId === 'string' ? card.parentSessionId : '',
+        parentId: typeof card.parentId === 'string' ? card.parentId : '',
+        stepIndex: Number.isInteger(card.stepIndex) && card.stepIndex >= 0 ? card.stepIndex : 0,
         sessions: Array.isArray(card.sessions) ? card.sessions : [],
         completionSummary: typeof card.completionSummary === 'string' ? card.completionSummary : '',
         completionSource: typeof card.completionSource === 'string' ? card.completionSource : '',
@@ -776,6 +778,36 @@ window.__ModuleLoader__.load({
         rejectIncomplete: '补充反馈并返工',
         startTask: '开始任务（新会话）',
         starting: '正在开启…',
+        splitButton: '拆成几步',
+        splitDialogTitle: '拆成几步：{title}',
+        splitDialogIntro: '候选步骤（2–5 步，可改标题、删除或上下移动）',
+        splitPlanning: '正在规划步骤…',
+        splitPlanFailed: '分步规划失败',
+        splitPlanEmpty: '没有拿到可用的分步步骤，请重试',
+        splitRetry: '重新规划',
+        splitStepHeading: '第 {step} 步',
+        splitTitleLabel: '步骤标题（≤40 字）',
+        splitTitlePlaceholder: '这一票的短标题',
+        splitDeliverableLabel: '本步交付',
+        splitAcceptanceLabel: '本步验收',
+        splitMoveUp: '上移',
+        splitMoveDown: '下移',
+        splitRemove: '删除',
+        splitSubmit: '拆成 {count} 张子卡',
+        splitSubmitting: '正在拆分…',
+        splitAccepted: '已拆成 {count} 张子卡，请按顺序完成。',
+        splitStepsEmpty: '至少保留 1 步',
+        splitStepsIncomplete: '每一步的标题、交付和验收都不能为空',
+        splitChildrenHeading: '子卡清单',
+        splitChildRow: '第 {step} 步 · {title} · {status}',
+        splitStatusNotStarted: '未开始',
+        splitStatusWaiting: '等第 {step} 步',
+        splitStatusPending: '待确认',
+        splitStatusDone: '已完成',
+        splitWaitPrevious: '等第 {step} 步完成',
+        splitParentBlocked: '这张卡已经拆成 {count} 步，请从子卡按顺序做',
+        splitStepBadge: '第 {step} 步',
+        splitClose: '关闭',
         feedbackPromptCompleted: '哪里不满意？',
         feedbackPromptIncomplete: '哪里没做好或需要调整？',
         feedbackPlaceholder: '写出具体问题和期望，例如：手机宽度下按钮被遮挡；没有运行测试就勾选了完成……',
@@ -1482,6 +1514,36 @@ window.__ModuleLoader__.load({
         rejectIncomplete: 'Add feedback and rework',
         startTask: 'Start task (new session)',
         starting: 'Starting…',
+        splitButton: 'Split into steps',
+        splitDialogTitle: 'Split into steps: {title}',
+        splitDialogIntro: 'Candidate steps (2–5 steps; edit titles, remove or reorder)',
+        splitPlanning: 'Planning steps…',
+        splitPlanFailed: 'Failed to plan steps',
+        splitPlanEmpty: 'No usable steps returned; please retry',
+        splitRetry: 'Plan again',
+        splitStepHeading: 'Step {step}',
+        splitTitleLabel: 'Step title (≤40 chars)',
+        splitTitlePlaceholder: 'Short title for this step',
+        splitDeliverableLabel: 'Step deliverable',
+        splitAcceptanceLabel: 'Step acceptance',
+        splitMoveUp: 'Move up',
+        splitMoveDown: 'Move down',
+        splitRemove: 'Remove',
+        splitSubmit: 'Create {count} subtasks',
+        splitSubmitting: 'Splitting…',
+        splitAccepted: 'Created {count} subtasks; complete them in order.',
+        splitStepsEmpty: 'Keep at least 1 step',
+        splitStepsIncomplete: 'Each step needs a title, deliverable and acceptance check',
+        splitChildrenHeading: 'Subtasks',
+        splitChildRow: 'Step {step} · {title} · {status}',
+        splitStatusNotStarted: 'Not started',
+        splitStatusWaiting: 'Waiting for step {step}',
+        splitStatusPending: 'Awaiting sign-off',
+        splitStatusDone: 'Done',
+        splitWaitPrevious: 'Wait for step {step} to finish',
+        splitParentBlocked: 'This card is split into {count} steps; work through the subtasks in order',
+        splitStepBadge: 'Step {step}',
+        splitClose: 'Close',
         feedbackPromptCompleted: 'What is wrong with it?',
         feedbackPromptIncomplete: 'What is missing or needs to change?',
         feedbackPlaceholder: 'Describe the problem and expectation, e.g. buttons overlap on mobile; completion was ticked without running tests…',
@@ -2242,6 +2304,16 @@ window.__ModuleLoader__.load({
       ".tc-chip{display:inline-flex;align-items:center;max-width:100%;min-height:28px;padding:4px 8px;border:1px solid var(--tc-line);border-radius:8px;background:transparent;color:var(--tc-text);font:inherit;font-size:12px;font-weight:500;line-height:1.4;cursor:pointer;transition:background-color 160ms ease,border-color 160ms ease;}",
       ".tc-chip:hover{border-color:var(--tc-line-strong);background:var(--dsw-alias-bg-layer-2);}",
       ".tc-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;}",
+      ".tc-split-hint{margin:0;padding:4px 0 4px 8px;border-left:2px solid var(--tc-line-strong);color:var(--tc-sub);font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-split-children{display:flex;flex-direction:column;gap:6px;min-width:0;}",
+      ".tc-split-child-list{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;list-style:none;}",
+      ".tc-split-child-item{display:flex;min-width:0;}",
+      ".tc-split-child-link{display:flex;flex:1 1 auto;min-width:0;padding:6px 8px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--tc-text);font-size:12px;line-height:1.5;text-align:left;cursor:pointer;overflow-wrap:anywhere;}",
+      ".tc-split-steps{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;list-style:none;}",
+      ".tc-split-step{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--tc-line);border-radius:8px;background:var(--dsw-alias-bg-base);min-width:0;}",
+      ".tc-split-step-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}",
+      ".tc-split-step-field{margin:0;font-size:12px;line-height:1.5;color:var(--tc-sub);overflow-wrap:anywhere;}",
+      ".tc-split-step-actions{display:flex;flex-wrap:wrap;gap:6px;}",
       ".tc-delete-prompt{padding-left:8px;border-left:2px solid var(--dsw-alias-state-error-primary);color:var(--tc-text);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}",
       ".tc-trash-bulk{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;padding:8px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);min-width:0;}",
       ".tc-trash-bulk-count{color:var(--tc-sub);font-size:12px;line-height:1.4;white-space:nowrap;}",
@@ -3216,6 +3288,12 @@ window.__ModuleLoader__.load({
           };
           const [cardExpanded, setCardExpanded] = useState({});
           const [cardMenuId, setCardMenuId] = useState(null);
+          const [splitTarget, setSplitTarget] = useState(null);
+          const [splitSteps, setSplitSteps] = useState([]);
+          const [splitLoading, setSplitLoading] = useState(false);
+          const [splitSubmitting, setSplitSubmitting] = useState(false);
+          const [splitError, setSplitError] = useState('');
+          const splitSeqRef = useRef(0);
           const [editCardId, setEditCardId] = useState(null);
           const [editForm, setEditForm] = useState({
             title: '',
@@ -5160,8 +5238,167 @@ window.__ModuleLoader__.load({
             await performCreate(refined, { originalRequirement: original, clarified, notDoing });
           };
 
+          const splitChildrenOfCard = card => {
+            if (!card || typeof card.id !== 'string' || !card.id || !Array.isArray(cards)) return [];
+            return cards
+              .filter(item => item
+                && item.id !== card.id
+                && item.parentId === card.id
+                && typeof item.deletedAt !== 'number')
+              .slice()
+              .sort((left, right) => (Number(left.stepIndex) || 0) - (Number(right.stepIndex) || 0));
+          };
+
+          const splitBlockerForCard = card => {
+            if (!card || typeof card.parentId !== 'string' || !card.parentId || !Array.isArray(cards)) return null;
+            const currentStep = Number.isInteger(card.stepIndex) && card.stepIndex >= 0 ? card.stepIndex : 0;
+            return cards
+              .filter(item => item
+                && item.id !== card.id
+                && item.parentId === card.parentId
+                && typeof item.deletedAt !== 'number'
+                && item.archived !== true
+                && item.completed !== true
+                && (Number.isInteger(item.stepIndex) && item.stepIndex >= 0 ? item.stepIndex : 0) < currentStep)
+              .slice()
+              .sort((left, right) => (Number(left.stepIndex) || 0) - (Number(right.stepIndex) || 0))[0] || null;
+          };
+
+          const focusChildCard = childId => {
+            if (typeof childId !== 'string' || !childId) return;
+            setStatusFilter('all');
+            setCardQuery('');
+            setCardExpanded(previous => ({ ...previous, [childId]: true }));
+          };
+
+          const closeSplitDialog = () => {
+            splitSeqRef.current += 1;
+            setSplitTarget(null);
+            setSplitSteps([]);
+            setSplitLoading(false);
+            setSplitSubmitting(false);
+            setSplitError('');
+          };
+
+          const startSplitPlan = async (cardId, cardTitle = '') => {
+            if (typeof cardId !== 'string' || !cardId) return;
+            const seq = splitSeqRef.current + 1;
+            splitSeqRef.current = seq;
+            setSplitTarget({ id: cardId, title: cardTitle });
+            setSplitSteps([]);
+            setSplitError('');
+            setSplitLoading(true);
+            try {
+              const context = browserContext(ctx);
+              const data = await apiRequest('POST', {
+                action: 'splitPlan',
+                id: cardId,
+                language: lang,
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+              });
+              if (!aliveRef.current || seq !== splitSeqRef.current) return;
+              const steps = Array.isArray(data.steps)
+                ? data.steps.slice(0, 5).map(step => ({
+                    title: typeof step?.title === 'string' ? step.title.trim() : '',
+                    deliverable: typeof step?.deliverable === 'string' ? step.deliverable.trim() : '',
+                    acceptance: typeof step?.acceptance === 'string' ? step.acceptance.trim() : '',
+                  })).filter(step => step.title || step.deliverable || step.acceptance)
+                : [];
+              if (steps.length === 0) throw new Error(text.splitPlanEmpty);
+              setSplitSteps(steps);
+            } catch (error) {
+              if (aliveRef.current && seq === splitSeqRef.current) {
+                setSplitError(errorMessage(error) || text.splitPlanFailed);
+              }
+            } finally {
+              if (aliveRef.current && seq === splitSeqRef.current) setSplitLoading(false);
+            }
+          };
+
+          const updateSplitStep = (index, patch) => {
+            setSplitSteps(previous => previous.map((step, stepIndex) => (
+              stepIndex === index ? { ...step, ...patch } : step
+            )));
+          };
+
+          const moveSplitStep = (index, direction) => {
+            setSplitSteps(previous => {
+              const target = index + direction;
+              if (index < 0 || target < 0 || index >= previous.length || target >= previous.length) return previous;
+              const next = previous.slice();
+              const [moved] = next.splice(index, 1);
+              next.splice(target, 0, moved);
+              return next;
+            });
+          };
+
+          const removeSplitStep = index => {
+            setSplitSteps(previous => previous.filter((_, stepIndex) => stepIndex !== index));
+          };
+
+          const submitSplitAccept = async () => {
+            if (splitSubmitting || splitLoading || !splitTarget) return;
+            if (splitSteps.length < 1) {
+              setSplitError(text.splitStepsEmpty);
+              return;
+            }
+            if (splitSteps.some(step => !step.title.trim() || !step.deliverable.trim() || !step.acceptance.trim())) {
+              setSplitError(text.splitStepsIncomplete);
+              return;
+            }
+            const target = splitTarget;
+            const payloadSteps = splitSteps.map(step => ({
+              title: step.title.trim(),
+              deliverable: step.deliverable.trim(),
+              acceptance: step.acceptance.trim(),
+            }));
+            setSplitSubmitting(true);
+            setSplitError('');
+            try {
+              const context = browserContext(ctx);
+              const data = await apiRequest('POST', {
+                action: 'splitAccept',
+                id: target.id,
+                steps: payloadSteps,
+                language: lang,
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+              });
+              if (!aliveRef.current) return;
+              const created = Array.isArray(data.cards) ? data.cards : [];
+              const count = created.length > 0 ? created.length : payloadSteps.length;
+              await loadCards();
+              if (!aliveRef.current) return;
+              if (created.length > 0) {
+                setCards(previous => {
+                  const incoming = created.filter(item => item && typeof item.id === 'string');
+                  const incomingIds = new Set(incoming.map(item => item.id));
+                  const next = [...incoming, ...previous.filter(item => !incomingIds.has(item.id))]
+                    .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
+                  cardsRef.current = next;
+                  return next;
+                });
+              }
+              setNotice(fillTemplate(text.splitAccepted, { count }));
+              closeSplitDialog();
+            } catch (error) {
+              if (aliveRef.current) setSplitError(errorMessage(error) || text.splitPlanFailed);
+            } finally {
+              if (aliveRef.current) setSplitSubmitting(false);
+            }
+          };
+
           const startTask = async card => {
             if (busyCardId) return;
+            const children = splitChildrenOfCard(card);
+            if (children.length > 0) {
+              setActionError(fillTemplate(text.splitParentBlocked, { count: children.length }));
+              return;
+            }
+            const blocker = splitBlockerForCard(card);
+            if (blocker) {
+              setActionError(fillTemplate(text.splitWaitPrevious, { step: blocker.stepIndex }));
+              return;
+            }
             const context = browserContext(ctx);
             const cardParentId = card.parentSessionId || preferredParentSessionId(launchCatalog);
             if (card.launchTarget === 'subagent' && (!cardParentId || !launchCatalog.subagentsAvailable)) {
@@ -5202,6 +5439,16 @@ window.__ModuleLoader__.load({
               setFeedbackError('');
               return;
             }
+            const children = splitChildrenOfCard(card);
+            if (children.length > 0) {
+              setActionError(fillTemplate(text.splitParentBlocked, { count: children.length }));
+              return;
+            }
+            const blocker = splitBlockerForCard(card);
+            if (blocker) {
+              setActionError(fillTemplate(text.splitWaitPrevious, { step: blocker.stepIndex }));
+              return;
+            }
             setEditCardId(null);
             setEditError('');
             setEditErrorField('');
@@ -5216,6 +5463,16 @@ window.__ModuleLoader__.load({
 
           const submitFeedback = async card => {
             if (busyCardId) return;
+            const children = splitChildrenOfCard(card);
+            if (children.length > 0) {
+              setFeedbackError(fillTemplate(text.splitParentBlocked, { count: children.length }));
+              return;
+            }
+            const blocker = splitBlockerForCard(card);
+            if (blocker) {
+              setFeedbackError(fillTemplate(text.splitWaitPrevious, { step: blocker.stepIndex }));
+              return;
+            }
             feedbackGhost.dismiss();
             const feedback = feedbackText.trim();
             if (!feedback) {
@@ -6691,6 +6948,43 @@ window.__ModuleLoader__.load({
             const created = formatTime(card.createdAt, lang);
             const priority = PRIORITY_VALUES.includes(card.priority) ? card.priority : 'normal';
             const linkedSessionCount = Array.isArray(card.sessions) ? card.sessions.length : 0;
+            const cardStepIndex = Number.isInteger(card.stepIndex) && card.stepIndex >= 0 ? card.stepIndex : 0;
+            const cardChildCards = splitChildrenOfCard(card);
+            const cardChildCount = cardChildCards.length;
+            const cardBlocker = splitBlockerForCard(card);
+            const parentBlockedMsg = cardChildCount > 0
+              ? fillTemplate(text.splitParentBlocked, { count: cardChildCount })
+              : '';
+            const stepBlockedMsg = cardBlocker
+              ? fillTemplate(text.splitWaitPrevious, { step: cardBlocker.stepIndex })
+              : '';
+            const splitBlocked = Boolean(parentBlockedMsg || stepBlockedMsg);
+            const splitBlockedMsg = parentBlockedMsg || stepBlockedMsg;
+            const splitChildStatusText = child => {
+              if (child.completed === true) return text.splitStatusDone;
+              if (child.machineVerified === true) return text.splitStatusPending;
+              const blocker = splitBlockerForCard(child);
+              if (blocker) return fillTemplate(text.splitStatusWaiting, { step: blocker.stepIndex });
+              return text.splitStatusNotStarted;
+            };
+            const splitChildrenBlock = cardChildCount > 0
+              ? h('div', { className: 'tc-split-children', 'data-split-children': 'true' },
+                  h('span', { className: 'tc-label' }, text.splitChildrenHeading),
+                  h('ul', { className: 'tc-split-child-list' }, cardChildCards.map(child => {
+                    const childStep = Number.isInteger(child.stepIndex) && child.stepIndex >= 0 ? child.stepIndex : 0;
+                    return h('li', { key: child.id, className: 'tc-split-child-item' },
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-split-child-link',
+                        'data-child-card-id': child.id,
+                        onClick: () => focusChildCard(child.id),
+                      }, fillTemplate(text.splitChildRow, {
+                        step: childStep,
+                        title: String(child.title || ''),
+                        status: splitChildStatusText(child),
+                      })));
+                  })))
+              : null;
             const priorityText = priority === 'high' ? text.priorityHigh : (priority === 'low' ? text.priorityLow : text.priorityNormal);
             const dueDate = typeof card.dueDate === 'string' ? card.dueDate : '';
             const overdue = dueDate.length > 0 && !completed && !archived && !deleted && dueDate < localDateKey();
@@ -6766,6 +7060,9 @@ window.__ModuleLoader__.load({
                 h('h2', { className: 'tc-card-title' }, titleShown),
                 h('div', { className: 'tc-card-meta' },
                   created ? h('span', null, `${text.createdAtLabel} ${created}`) : null,
+                  cardStepIndex > 0
+                    ? h('span', { className: 'tc-meta-step' }, fillTemplate(text.splitStepBadge, { step: cardStepIndex }))
+                    : null,
                   promptTokenCount !== null
                     ? h('span', { className: 'tc-meta-prompt-tokens' },
                         fillTemplate(promptTokenApprox ? text.promptTokensShortApprox : text.promptTokensShort, { count: promptTokenCount }))
@@ -6799,6 +7096,12 @@ window.__ModuleLoader__.load({
               'aria-label': withTitle(text.moreActions),
               onKeyDown: handleMenuEscape,
             },
+              !deleted && !archived && !completed && !editing && cardChildCount === 0 ? h('button', {
+                type: 'button', role: 'menuitem', className: 'tc-btn tc-btn-ghost',
+                disabled: busy || splitLoading || splitSubmitting,
+                'aria-label': withTitle(text.splitButton),
+                onClick: () => { setCardMenuId(null); void startSplitPlan(card.id, card.title); },
+              }, text.splitButton) : null,
               !deleted && !editing ? h('button', {
                 type: 'button', role: 'menuitem', className: 'tc-btn tc-btn-ghost', disabled: busy,
                 'aria-label': withTitle(text.editCard),
@@ -7025,18 +7328,29 @@ window.__ModuleLoader__.load({
                 const actions = detailDeleted ? null : h('div', { className: 'tc-card-actions' },
                   (!detailArchived && !detailCompleted && detailSessions.length === 0)
                     ? h('button', {
-                        type: 'button', className: 'tc-btn tc-btn-primary', disabled: busy,
+                        type: 'button', className: 'tc-btn tc-btn-primary', disabled: busy || splitBlocked,
                         'aria-busy': busy ? 'true' : undefined,
                         'aria-label': withTitle(busy ? text.starting : text.startTask),
+                        title: splitBlockedMsg || undefined,
                         onClick: () => { void startTask(card); },
                       }, busy ? text.starting : text.startTask)
                     : null,
                   !detailArchived ? h('button', {
-                    type: 'button', className: 'tc-btn tc-btn-warn', disabled: busy,
+                    type: 'button', className: 'tc-btn tc-btn-warn', disabled: busy || splitBlocked,
                     'aria-expanded': feedbackOpen ? 'true' : 'false',
                     'aria-label': withTitle(detailCompleted ? text.rejectCompleted : text.rejectIncomplete),
+                    title: splitBlockedMsg || undefined,
                     onClick: () => toggleFeedback(card),
-                  }, detailCompleted ? text.rejectCompleted : text.rejectIncomplete) : null);
+                  }, detailCompleted ? text.rejectCompleted : text.rejectIncomplete) : null,
+                  (!detailArchived && !detailCompleted && !detailDeleted && cardChildCount === 0)
+                    ? h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost',
+                        disabled: busy || splitLoading || splitSubmitting,
+                        'aria-label': withTitle(text.splitButton),
+                        onClick: () => { void startSplitPlan(card.id, card.title); },
+                      }, splitLoading && splitTarget && splitTarget.id === card.id ? text.splitPlanning : text.splitButton)
+                    : null);
 
                 const brief = view.reworkBrief && typeof view.reworkBrief === 'object' ? view.reworkBrief : null;
                 const briefBlock = brief && Array.isArray(brief.issues) && brief.issues.length > 0
@@ -7187,6 +7501,8 @@ window.__ModuleLoader__.load({
                   detailShowLiveNote ? h('div', { className: 'tc-live-note', role: 'status' }, text.perceiveRunning) : null,
                   howToBlock,
                   acceptanceBlock,
+                  splitChildrenBlock,
+                  splitBlockedMsg ? h('p', { className: 'tc-split-hint', role: 'status' }, splitBlockedMsg) : null,
                   h('div', { className: 'tc-sessions' },
                     h('span', { className: 'tc-label' }, text.sessionsLabel),
                     detailSessions.length === 0
@@ -9027,6 +9343,116 @@ window.__ModuleLoader__.load({
                         })))))
             : null;
 
+          const splitDialog = splitTarget
+            ? h('div', {
+                className: 'tc-evo-overlay',
+                onClick: event => {
+                  if (event.target === event.currentTarget && !splitSubmitting) closeSplitDialog();
+                },
+              },
+                h('div', {
+                  className: 'tc-evo-dialog tc-split-dialog',
+                  role: 'dialog',
+                  'aria-modal': 'true',
+                  'aria-label': text.splitButton,
+                  'data-split-dialog': 'true',
+                },
+                  h('div', { className: 'tc-evo-head' },
+                    h('h2', { className: 'tc-evo-title' }, fillTemplate(text.splitDialogTitle, {
+                      title: splitTarget.title || '',
+                    })),
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost',
+                      disabled: splitSubmitting,
+                      onClick: closeSplitDialog,
+                    }, text.splitClose)),
+                  splitLoading
+                    ? h('p', { className: 'tc-setting-hint', role: 'status' }, text.splitPlanning)
+                    : null,
+                  splitError
+                    ? h('p', { className: 'tc-inline-error', role: 'alert' }, splitError)
+                    : null,
+                  !splitLoading && splitSteps.length > 0
+                    ? h('p', { className: 'tc-setting-hint' }, text.splitDialogIntro)
+                    : null,
+                  !splitLoading && splitSteps.length > 0
+                    ? h('ol', { className: 'tc-split-steps' }, splitSteps.map((step, index) => {
+                        const stepNumber = index + 1;
+                        const titleId = `tc-split-title-${index}`;
+                        return h('li', {
+                          key: `split-step-${index}`,
+                          className: 'tc-split-step',
+                          'data-split-step': String(stepNumber),
+                        },
+                          h('div', { className: 'tc-split-step-head' },
+                            h('span', { className: 'tc-label' }, fillTemplate(text.splitStepHeading, { step: stepNumber }))),
+                          h('label', { className: 'tc-label', htmlFor: titleId }, text.splitTitleLabel),
+                          h('input', {
+                            id: titleId,
+                            className: 'tc-input',
+                            type: 'text',
+                            value: step.title,
+                            maxLength: 40,
+                            placeholder: text.splitTitlePlaceholder,
+                            disabled: splitSubmitting,
+                            onChange: event => updateSplitStep(index, { title: event.target.value }),
+                          }),
+                          h('p', { className: 'tc-split-step-field' },
+                            h('span', { className: 'tc-label' }, text.splitDeliverableLabel),
+                            `${lang === 'en' ? ': ' : '：'}${step.deliverable}`),
+                          h('p', { className: 'tc-split-step-field' },
+                            h('span', { className: 'tc-label' }, text.splitAcceptanceLabel),
+                            `${lang === 'en' ? ': ' : '：'}${step.acceptance}`),
+                          h('div', { className: 'tc-split-step-actions' },
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-ghost',
+                              disabled: splitSubmitting || index === 0,
+                              onClick: () => moveSplitStep(index, -1),
+                            }, text.splitMoveUp),
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-ghost',
+                              disabled: splitSubmitting || index === splitSteps.length - 1,
+                              onClick: () => moveSplitStep(index, 1),
+                            }, text.splitMoveDown),
+                            h('button', {
+                              type: 'button',
+                              className: 'tc-btn tc-btn-ghost',
+                              disabled: splitSubmitting,
+                              onClick: () => removeSplitStep(index),
+                            }, text.splitRemove)));
+                      }))
+                    : null,
+                  h('div', { className: 'tc-feedback-actions' },
+                    splitError && !splitLoading && splitSteps.length === 0
+                      ? h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-ghost',
+                          disabled: splitSubmitting,
+                          onClick: () => {
+                            if (splitTarget) void startSplitPlan(splitTarget.id, splitTarget.title);
+                          },
+                        }, text.splitRetry)
+                      : null,
+                    h('button', {
+                      type: 'button',
+                      className: 'tc-btn tc-btn-ghost',
+                      disabled: splitSubmitting,
+                      onClick: closeSplitDialog,
+                    }, text.splitClose),
+                    !splitLoading && splitSteps.length > 0
+                      ? h('button', {
+                          type: 'button',
+                          className: 'tc-btn tc-btn-primary',
+                          disabled: splitSubmitting,
+                          'aria-busy': splitSubmitting ? 'true' : undefined,
+                          onClick: () => { void submitSplitAccept(); },
+                        }, splitSubmitting ? text.splitSubmitting : fillTemplate(text.splitSubmit, { count: splitSteps.length }))
+                      : null)))
+            : null;
+
           return h('div', { className: compact ? 'tc-root tc-root-rightbar' : 'tc-root', ref: rootRef },
             h('style', null, CSS),
             h('div', { className: 'tc-shell' },
@@ -9273,7 +9699,8 @@ window.__ModuleLoader__.load({
                                 }, `${text.filterArchived} (${archivedCards.length})`)
                               : null))
                       : visibleCards.map(renderCard))),
-            evolutionDialog);
+            evolutionDialog,
+            splitDialog);
         }
 
         const FLOAT_POLL_MS = 5000;

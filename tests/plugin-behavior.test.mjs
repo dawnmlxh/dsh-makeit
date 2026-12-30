@@ -1046,3 +1046,209 @@ test('approve generates retroNote with the current model, persists it and return
   assert.equal(approved2.json.card.completed, true);
   assert.equal(approved2.json.card.retroNote, null);
 });
+
+test('splitPlan uses the current session model and splitAccept creates ordered child cards with gates', async t => {
+  const seen = [];
+  const llm = {
+    listProviders: () => [
+      { id: 'session-provider', name: 'Session Provider' },
+      { id: 'host-provider', name: 'Host Provider' },
+    ],
+    listModels: async provider => (provider === 'session-provider'
+      ? [{ id: 'session-model', name: 'Session Model' }]
+      : [{ id: 'host-model', name: 'Host Model' }]),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream(options) {
+      seen.push({ provider: options.provider, model: options.model, sessionId: options.sessionId });
+      return (async function* () {
+        yield {
+          type: 'text-delta',
+          index: 0,
+          text: JSON.stringify({
+            steps: [
+              { title: '搭好基础框架', deliverable: '页面能打开并显示空状态', acceptance: '打开首页能看到空状态' },
+              { title: '完成保存功能', deliverable: '用户可以保存一条记录', acceptance: '保存后刷新页面记录还在' },
+              { title: '缺验收被过滤', deliverable: '没有验收点' },
+            ],
+          }),
+        };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const booted = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'host-provider', model: 'host-model' }) },
+      agents: {
+        get: id => (id === 'sess-split'
+          ? { model: { current: () => ({ provider: 'session-provider', model: 'session-model' }) } }
+          : undefined),
+      },
+    },
+  });
+  const createdParent = await request(booted.handler, {
+    action: 'create',
+    title: '大想法',
+    requirement: '做一个完整记账系统',
+  });
+  assert.equal(createdParent.status, 200, createdParent.text);
+  const parent = createdParent.json.card;
+  assert.equal(parent.parentId, '');
+  assert.equal(parent.stepIndex, 0);
+
+  const planned = await request(booted.handler, {
+    action: 'splitPlan',
+    id: parent.id,
+    language: 'zh',
+    sessionId: 'sess-split',
+  });
+  assert.equal(planned.status, 200, planned.text);
+  assert.equal(planned.json.ok, true);
+  assert.equal(planned.json.steps.length, 2);
+  assert.deepEqual(planned.json.steps[0], {
+    title: '搭好基础框架',
+    deliverable: '页面能打开并显示空状态',
+    acceptance: '打开首页能看到空状态',
+  });
+  const sessionModelCalls = seen.filter(item => item.provider === 'session-provider');
+  assert.equal(sessionModelCalls.length, 1);
+  assert.equal(sessionModelCalls[0].model, 'session-model');
+  assert.equal(sessionModelCalls[0].sessionId, 'sess-split');
+
+  // 只传 requirement 也能规划。
+  const byRequirement = await request(booted.handler, {
+    action: 'splitPlan',
+    requirement: '做一个个人网站',
+    language: 'zh',
+  });
+  assert.equal(byRequirement.status, 200, byRequirement.text);
+  assert.equal(byRequirement.json.ok, true);
+  assert.equal(seen.length >= 2, true);
+
+  const noModel = await bootPlugin(t, { config: { researchEnabled: false }, services: {} });
+  const unavailable = await request(noModel.handler, {
+    action: 'splitPlan',
+    requirement: '做一个页面',
+    language: 'zh',
+  });
+  assert.equal(unavailable.status, 200, unavailable.text);
+  assert.equal(unavailable.json.ok, false);
+  assert.match(unavailable.json.error, /当前默认模型不可用，请到设置里选择需求澄清模型/);
+
+  const steps = [
+    { title: ' 第一步 ', deliverable: ' 页面骨架 ', acceptance: ' 打开能看到标题 ' },
+    { title: '第二步', deliverable: '保存功能', acceptance: '刷新后数据还在' },
+  ];
+  const accepted = await request(booted.handler, {
+    action: 'splitAccept',
+    id: parent.id,
+    steps,
+    language: 'zh',
+  });
+  assert.equal(accepted.status, 200, accepted.text);
+  assert.equal(accepted.json.ok, true);
+  assert.equal(accepted.json.cards.length, 2);
+  const [child1, child2] = accepted.json.cards;
+  assert.equal(child1.parentId, parent.id);
+  assert.equal(child1.stepIndex, 1);
+  assert.equal(child1.title, '大想法 · 第 1 步：第一步');
+  assert.match(child1.requirement, /【分步：第 1\/2 步】第一步/);
+  assert.match(child1.requirement, /本步交付：页面骨架/);
+  assert.match(child1.requirement, /本步验收：打开能看到标题/);
+  assert.match(child1.requirement, /只做本步，不要做后面的步骤。/);
+  assert.equal(child2.parentId, parent.id);
+  assert.equal(child2.stepIndex, 2);
+  assert.equal(child2.title, '大想法 · 第 2 步：第二步');
+
+  const store = new TaskCardStore({ file: join(booted.dir, 'cards.json') });
+  const storedChild1 = await store.get(child1.id);
+  assert.equal(storedChild1.clarified, true);
+  assert.equal(storedChild1.parentId, parent.id);
+  assert.equal(storedChild1.stepIndex, 1);
+  assert.equal(storedChild1.requirement, child1.requirement);
+
+  const blockedParentStart = await request(booted.handler, { action: 'start', id: parent.id });
+  assert.equal(blockedParentStart.status, 400, blockedParentStart.text);
+  assert.equal(blockedParentStart.json.ok, false);
+  assert.equal(blockedParentStart.json.error, '这张卡已经拆成 2 步，请从子卡按顺序做');
+  const blockedParentRevise = await request(booted.handler, {
+    action: 'revise',
+    id: parent.id,
+    feedback: '想重做',
+  });
+  assert.equal(blockedParentRevise.status, 400, blockedParentRevise.text);
+  assert.equal(blockedParentRevise.json.error, '这张卡已经拆成 2 步，请从子卡按顺序做');
+  const blockedChildStart = await request(booted.handler, { action: 'start', id: child2.id });
+  assert.equal(blockedChildStart.status, 400, blockedChildStart.text);
+  assert.equal(blockedChildStart.json.error, '第 1 步还没完成（大想法 · 第 1 步：第一步），先把前一步做完再开始这一步。');
+
+  const badSteps = await request(booted.handler, {
+    action: 'splitAccept',
+    id: parent.id,
+    steps: [{ title: '', deliverable: 'd', acceptance: 'a' }],
+  });
+  assert.equal(badSteps.status, 200, badSteps.text);
+  assert.equal(badSteps.json.ok, false);
+  assert.match(badSteps.json.error, /第 1 步的标题、交付和验收都不能为空/);
+  const tooMany = await request(booted.handler, {
+    action: 'splitAccept',
+    id: parent.id,
+    steps: Array.from({ length: 6 }, (_, i) => ({ title: `步${i}`, deliverable: 'd', acceptance: 'a' })),
+  });
+  assert.equal(tooMany.status, 200, tooMany.text);
+  assert.equal(tooMany.json.ok, false);
+  assert.match(tooMany.json.error, /1–5 步/);
+
+  // 已完成 / 已归档 / 回收站 / 不存在的父卡都被拒绝。
+  const completedParent = await request(booted.handler, {
+    action: 'create',
+    title: '已完成父卡',
+    requirement: '已完成需求',
+  });
+  await request(booted.handler, { action: 'approve', id: completedParent.json.card.id });
+  const completedSplit = await request(booted.handler, {
+    action: 'splitAccept',
+    id: completedParent.json.card.id,
+    steps: [{ title: '一', deliverable: 'd', acceptance: 'a' }],
+  });
+  assert.equal(completedSplit.json.ok, false);
+  assert.match(completedSplit.json.error, /已完成/);
+
+  const archivedParent = await request(booted.handler, {
+    action: 'create',
+    title: '已归档父卡',
+    requirement: '归档需求',
+  });
+  await request(booted.handler, { action: 'archive', id: archivedParent.json.card.id, archived: true });
+  const archivedSplit = await request(booted.handler, {
+    action: 'splitAccept',
+    id: archivedParent.json.card.id,
+    steps: [{ title: '一', deliverable: 'd', acceptance: 'a' }],
+  });
+  assert.equal(archivedSplit.json.ok, false);
+  assert.match(archivedSplit.json.error, /已归档/);
+
+  const trashedParent = await request(booted.handler, {
+    action: 'create',
+    title: '回收站父卡',
+    requirement: '回收站需求',
+  });
+  await request(booted.handler, { action: 'delete', id: trashedParent.json.card.id });
+  const trashedSplit = await request(booted.handler, {
+    action: 'splitAccept',
+    id: trashedParent.json.card.id,
+    steps: [{ title: '一', deliverable: 'd', acceptance: 'a' }],
+  });
+  assert.equal(trashedSplit.json.ok, false);
+  assert.match(trashedSplit.json.error, /回收站/);
+
+  const missingSplit = await request(booted.handler, {
+    action: 'splitAccept',
+    id: 'missing-parent',
+    steps: [{ title: '一', deliverable: 'd', acceptance: 'a' }],
+  });
+  assert.equal(missingSplit.json.ok, false);
+  assert.match(missingSplit.json.error, /不存在/);
+});

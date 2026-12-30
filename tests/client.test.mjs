@@ -5321,3 +5321,193 @@ test('evolution dialog renders recent retrospectives with card titles and area l
   assert.equal(findAll(dialog, node => node.props?.['data-retro-card-id'] === 'retro-card-1').length, 1);
   boot.unmount();
 });
+
+test('parent card detail lists child steps with statuses, disables parent actions and jumps to a child card', async () => {
+  const parent = summaryCard({ id: 'parent-big', title: '大想法', requirement: '做一个完整系统' });
+  const child1 = summaryCard({ id: 'child-1', title: '第一步', requirement: '第一步需求', parentId: 'parent-big', stepIndex: 1 });
+  const child2 = summaryCard({ id: 'child-2', title: '第二步', requirement: '第二步需求', parentId: 'parent-big', stepIndex: 2 });
+  const child3 = summaryCard({ id: 'child-3', title: '第三步', requirement: '第三步需求', parentId: 'parent-big', stepIndex: 3, machineVerified: true });
+  const child4 = summaryCard({
+    id: 'child-4', title: '第四步', requirement: '第四步需求', parentId: 'parent-big', stepIndex: 4,
+    completed: true, machineVerified: true, humanApproved: true,
+  });
+  const allCards = [parent, child1, child2, child3, child4];
+  const boot = bootClient({
+    cards: allCards,
+    onDetail: id => {
+      const card = allCards.find(item => item.id === id);
+      return card ? { ok: true, card: { ...card, history: [] } } : { ok: false, error: '不存在' };
+    },
+  });
+  await boot.settle();
+  const articleOf = title => findAll(boot.tree(), node => node.type === 'article' && node.props?.['aria-label'] === title)[0];
+  let parentArticle = articleOf('大想法');
+  assert.ok(parentArticle);
+  boot.click(findAll(parentArticle, node => hasClass(node, 'tc-detail-toggle'))[0]);
+  await boot.settle(5);
+  parentArticle = articleOf('大想法');
+  const childList = findAll(parentArticle, node => node.props?.['data-split-children'] === 'true')[0];
+  assert.ok(childList, 'parent detail shows child list');
+  const listText = textOf(childList);
+  assert.match(listText, /第 1 步 · 第一步 · 未开始/);
+  assert.match(listText, /第 2 步 · 第二步 · 等第 1 步/);
+  assert.match(listText, /第 3 步 · 第三步 · 待确认/);
+  assert.match(listText, /第 4 步 · 第四步 · 已完成/);
+  assert.match(textOf(parentArticle), /这张卡已经拆成 4 步，请从子卡按顺序做/);
+  const parentStart = findAll(parentArticle, node => node.type === 'button' && textOf(node) === '开始任务（新会话）')[0];
+  const parentRework = findAll(parentArticle, node => node.type === 'button' && textOf(node) === '补充反馈并返工')[0];
+  assert.ok(parentStart && parentRework);
+  assert.equal(parentStart.props.disabled, true);
+  assert.equal(parentRework.props.disabled, true);
+
+  // 点击子卡清单行：切到全部视图并展开对应子卡。
+  const child2Link = findAll(parentArticle, node => node.props?.['data-child-card-id'] === 'child-2')[0];
+  assert.ok(child2Link);
+  boot.click(child2Link);
+  await boot.settle(5);
+  const child2Article = articleOf('第二步');
+  assert.ok(child2Article);
+  assert.equal(findAll(child2Article, node => node.type === 'button' && textOf(node) === '收起详情').length, 1, 'child card expanded after jump');
+  assert.match(textOf(child2Article), /等第 1 步完成/);
+  const childStart = findAll(child2Article, node => node.type === 'button' && textOf(node) === '开始任务（新会话）')[0];
+  const childRework = findAll(child2Article, node => node.type === 'button' && textOf(node) === '补充反馈并返工')[0];
+  assert.ok(childStart && childRework);
+  assert.equal(childStart.props.disabled, true);
+  assert.equal(childRework.props.disabled, true);
+
+  // 前序已完成时，后续子卡不再被禁用。
+  const unlockedCards = [
+    summaryCard({ id: 'p2', title: '父卡二', requirement: '需求' }),
+    summaryCard({ id: 'c2-1', title: '已完成第一步', requirement: '一', parentId: 'p2', stepIndex: 1, completed: true, machineVerified: true, humanApproved: true }),
+    summaryCard({ id: 'c2-2', title: '可开始第二步', requirement: '二', parentId: 'p2', stepIndex: 2 }),
+  ];
+  const unlockedBoot = bootClient({
+    cards: unlockedCards,
+    onDetail: id => {
+      const card = unlockedCards.find(item => item.id === id);
+      return card ? { ok: true, card: { ...card, history: [] } } : { ok: false, error: '不存在' };
+    },
+  });
+  await unlockedBoot.settle();
+  const unlockedArticle = findAll(unlockedBoot.tree(), node => node.type === 'article' && node.props?.['aria-label'] === '可开始第二步')[0];
+  assert.ok(unlockedArticle);
+  unlockedBoot.click(findAll(unlockedArticle, node => hasClass(node, 'tc-detail-toggle'))[0]);
+  await unlockedBoot.settle(4);
+  const unlockedDetail = findAll(unlockedBoot.tree(), node => node.type === 'article' && node.props?.['aria-label'] === '可开始第二步')[0];
+  const unlockedStart = findAll(unlockedDetail, node => node.type === 'button' && textOf(node) === '开始任务（新会话）')[0];
+  assert.ok(unlockedStart);
+  assert.equal(unlockedStart.props.disabled, false);
+  assert.equal(textOf(unlockedDetail).includes('等第 1 步完成'), false);
+  boot.unmount();
+  unlockedBoot.unmount();
+});
+
+test('split flow plans with error/retry, edits/reorders/removes candidate steps, submits and merges created cards', async () => {
+  const requests = [];
+  let planMode = 'fail';
+  const createdA = summaryCard({
+    id: 'split-child-a', title: '大卡 · 第 1 步：第一步改', requirement: '子需求一', parentId: 'big-card', stepIndex: 1,
+  });
+  const createdB = summaryCard({
+    id: 'split-child-b', title: '大卡 · 第 2 步：第三步', requirement: '子需求二', parentId: 'big-card', stepIndex: 2,
+  });
+  const boot = bootClient({
+    cards: [summaryCard({ id: 'big-card', title: '大卡', requirement: '大需求' })],
+    services: { sessions: { list: { getSnapshot: () => ({ current: 'sess-split-ui' }) } } },
+    onAction: body => {
+      requests.push(body);
+      if (body.action === 'splitPlan') {
+        if (planMode === 'fail') return { ok: false, error: '模型不可用' };
+        return {
+          ok: true,
+          steps: [
+            { title: '第一步', deliverable: '交付一', acceptance: '验收一' },
+            { title: '第二步', deliverable: '交付二', acceptance: '验收二' },
+            { title: '第三步', deliverable: '交付三', acceptance: '验收三' },
+          ],
+        };
+      }
+      if (body.action === 'splitAccept') return { ok: true, cards: [createdA, createdB] };
+      return undefined;
+    },
+  });
+  await boot.settle();
+  const articleOf = title => findAll(boot.tree(), node => node.type === 'article' && node.props?.['aria-label'] === title)[0];
+  let bigArticle = articleOf('大卡');
+  boot.click(findAll(bigArticle, node => hasClass(node, 'tc-detail-toggle'))[0]);
+  await boot.settle(4);
+  bigArticle = articleOf('大卡');
+  const splitButton = findAll(bigArticle, node => node.type === 'button' && textOf(node) === '拆成几步')[0];
+  assert.ok(splitButton, 'split button appears in card detail');
+  boot.click(splitButton);
+  await boot.settle(5);
+  let dialog = findAll(boot.tree(), node => node.props?.['data-split-dialog'] === 'true')[0];
+  assert.ok(dialog, 'split dialog opens');
+  assert.match(textOf(dialog), /模型不可用/);
+  const planRequest = requests.find(item => item.action === 'splitPlan');
+  assert.deepEqual(planRequest, {
+    action: 'splitPlan',
+    id: 'big-card',
+    language: 'zh',
+    sessionId: 'sess-split-ui',
+  });
+
+  const retry = findAll(dialog, node => node.type === 'button' && textOf(node) === '重新规划')[0];
+  assert.ok(retry);
+  planMode = 'success';
+  boot.click(retry);
+  await boot.settle(6);
+  dialog = findAll(boot.tree(), node => node.props?.['data-split-dialog'] === 'true')[0];
+  assert.ok(dialog);
+  let stepNodes = findAll(dialog, node => node.props?.['data-split-step']);
+  assert.equal(stepNodes.length, 3);
+  assert.match(textOf(dialog), /交付一/);
+  assert.match(textOf(dialog), /验收三/);
+
+  let titleInputs = findAll(dialog, node => node.type === 'input' && String(node.props?.id || '').startsWith('tc-split-title-'));
+  assert.equal(titleInputs.length, 3);
+  boot.change(titleInputs[0], '第一步改');
+  await boot.settle(2);
+  dialog = findAll(boot.tree(), node => node.props?.['data-split-dialog'] === 'true')[0];
+  stepNodes = findAll(dialog, node => node.props?.['data-split-step']);
+  const moveDown = findAll(stepNodes[0], node => node.type === 'button' && textOf(node) === '下移')[0];
+  assert.ok(moveDown);
+  boot.click(moveDown);
+  await boot.settle(2);
+  dialog = findAll(boot.tree(), node => node.props?.['data-split-dialog'] === 'true')[0];
+  titleInputs = findAll(dialog, node => node.type === 'input' && String(node.props?.id || '').startsWith('tc-split-title-'));
+  assert.deepEqual(titleInputs.map(input => input.props.value), ['第二步', '第一步改', '第三步']);
+  // 删除当前第一步（原第二步），保留两步骤。
+  stepNodes = findAll(dialog, node => node.props?.['data-split-step']);
+  const removeFirst = findAll(stepNodes[0], node => node.type === 'button' && textOf(node) === '删除')[0];
+  assert.ok(removeFirst);
+  boot.click(removeFirst);
+  await boot.settle(2);
+  dialog = findAll(boot.tree(), node => node.props?.['data-split-dialog'] === 'true')[0];
+  titleInputs = findAll(dialog, node => node.type === 'input' && String(node.props?.id || '').startsWith('tc-split-title-'));
+  assert.deepEqual(titleInputs.map(input => input.props.value), ['第一步改', '第三步']);
+  const submit = findAll(dialog, node => node.type === 'button' && textOf(node) === '拆成 2 张子卡')[0];
+  assert.ok(submit, 'submit button reflects remaining step count');
+  boot.click(submit);
+  await boot.settle(8);
+  const acceptRequests = requests.filter(item => item.action === 'splitAccept');
+  assert.equal(acceptRequests.length, 1);
+  assert.deepEqual(acceptRequests[0], {
+    action: 'splitAccept',
+    id: 'big-card',
+    steps: [
+      { title: '第一步改', deliverable: '交付一', acceptance: '验收一' },
+      { title: '第三步', deliverable: '交付三', acceptance: '验收三' },
+    ],
+    language: 'zh',
+    sessionId: 'sess-split-ui',
+  });
+  assert.equal(findAll(boot.tree(), node => node.props?.['data-split-dialog'] === 'true').length, 0, 'dialog closes after accept');
+  assert.match(textOf(boot.tree()), /已拆成 2 张子卡/);
+  assert.ok(articleOf('大卡 · 第 1 步：第一步改'), 'created child card merged into list even before GET refresh');
+  assert.ok(articleOf('大卡 · 第 2 步：第三步'));
+  const mergedParent = articleOf('大卡');
+  assert.match(textOf(mergedParent), /第 1 步 · 大卡 · 第 1 步：第一步改 · 未开始/);
+  assert.match(textOf(mergedParent), /第 2 步 · 大卡 · 第 2 步：第三步 · 等第 1 步/);
+  boot.unmount();
+});
