@@ -1275,6 +1275,25 @@ window.__ModuleLoader__.load({
         noticeBulkPurged: '已永久删除 {count} 张卡片。',
         noticeBulkPurgedSessions: '已永久删除 {count} 张卡片及其 {sessions} 个关联会话。',
         noticeBulkPurgePartial: '已永久删除 {done} 张，{failed} 张失败：{reason}',
+        archivedBulkSelect: '选择',
+        archivedBulkSelectAria: '选择已归档任务卡片',
+        archivedBulkSelectAll: '全选本页',
+        archivedBulkSelectAllAria: '全选当前可见的已归档卡片',
+        archivedBulkClear: '取消选择',
+        archivedBulkSelected: '已选 {count} 张',
+        archivedBulkRestore: '批量恢复',
+        archivedBulkRestoreAria: '批量恢复已选 {count} 张卡片',
+        archivedBulkDelete: '批量移入回收站',
+        archivedBulkDeleteAria: '批量移入回收站，已选 {count} 张卡片',
+        archivedBulkConfirmPrompt: '确认移入回收站 {count} 张？',
+        archivedBulkConfirm: '确认移入回收站 {count} 张',
+        archivedBulkCancel: '取消',
+        archivedBulkRestoring: '恢复中（已完成 {done}/{total}）…',
+        archivedBulkDeleting: '移入回收站中（已完成 {done}/{total}）…',
+        noticeBulkRestored: '已恢复 {count} 张卡片。',
+        noticeBulkRestorePartial: '已恢复 {done} 张，{failed} 张失败：{reason}',
+        noticeBulkArchivedDeleted: '已将 {count} 张卡片移入回收站。',
+        noticeBulkArchivedDeletePartial: '已移入回收站 {done} 张，{failed} 张失败：{reason}',
         floatTitle: '做出来 · 任务进度',
         floatOverallTitle: '任务总进度',
         floatEmpty: '暂无任务卡片',
@@ -1946,6 +1965,25 @@ window.__ModuleLoader__.load({
         noticeBulkPurged: 'Permanently deleted {count} card(s).',
         noticeBulkPurgedSessions: 'Permanently deleted {count} card(s) and {sessions} linked session(s).',
         noticeBulkPurgePartial: 'Permanently deleted {done}; {failed} failed: {reason}',
+        archivedBulkSelect: 'Select',
+        archivedBulkSelectAria: 'Select archived task cards',
+        archivedBulkSelectAll: 'Select all',
+        archivedBulkSelectAllAria: 'Select all visible archived cards',
+        archivedBulkClear: 'Clear selection',
+        archivedBulkSelected: '{count} selected',
+        archivedBulkRestore: 'Restore selected',
+        archivedBulkRestoreAria: 'Bulk restore {count} selected card(s)',
+        archivedBulkDelete: 'Move selected to trash',
+        archivedBulkDeleteAria: 'Bulk move to trash, {count} card(s) selected',
+        archivedBulkConfirmPrompt: 'Move {count} selected card(s) to trash?',
+        archivedBulkConfirm: 'Move {count} to trash',
+        archivedBulkCancel: 'Cancel',
+        archivedBulkRestoring: 'Restoring ({done}/{total} done)…',
+        archivedBulkDeleting: 'Moving to trash ({done}/{total} done)…',
+        noticeBulkRestored: 'Restored {count} card(s).',
+        noticeBulkRestorePartial: 'Restored {done}; {failed} failed: {reason}',
+        noticeBulkArchivedDeleted: 'Moved {count} card(s) to trash.',
+        noticeBulkArchivedDeletePartial: 'Moved {done} to trash; {failed} failed: {reason}',
         floatTitle: 'MakeIt · Task progress',
         floatOverallTitle: 'Overall progress',
         floatEmpty: 'No task cards yet',
@@ -3073,6 +3111,7 @@ window.__ModuleLoader__.load({
           const modelCatalogRequestRef = useRef(0);
           const modelCatalogBusyRef = useRef(false);
           const bulkPurgingRef = useRef(false);
+          const archivedBulkActionRef = useRef(false);
           const existingViewRef = useRef({ page: 1, query: '' });
           const feedbackInputRef = useRef(null);
           const requirementInputRef = useRef(null);
@@ -3146,6 +3185,10 @@ window.__ModuleLoader__.load({
           const [trashSelection, setTrashSelection] = useState([]);
           const [trashBulkConfirming, setTrashBulkConfirming] = useState(false);
           const [trashBulkProgress, setTrashBulkProgress] = useState(null);
+          // 已归档视图多选：选中集合、批量恢复/移入回收站确认与进度。
+          const [archivedSelection, setArchivedSelection] = useState([]);
+          const [archivedBulkConfirming, setArchivedBulkConfirming] = useState(false);
+          const [archivedBulkProgress, setArchivedBulkProgress] = useState(null);
           const [confirmOverrideId, setConfirmOverrideId] = useState(null);
 
           // 列表最新快照同步到 ref，供详情响应校验 revision/卡片是否仍在列表中。
@@ -3162,6 +3205,22 @@ window.__ModuleLoader__.load({
               .filter(card => card && typeof card.deletedAt === 'number')
               .map(card => card.id));
             setTrashSelection(previous => {
+              const next = previous.filter(id => alive.has(id));
+              return next.length === previous.length ? previous : next;
+            });
+          }, [statusFilter, cards]);
+
+          // 已归档多选只在已归档视图内有意义：离开视图或卡片不再是活动已归档卡时剪掉过期选中项。
+          useEffect(() => {
+            if (statusFilter !== 'archived') {
+              setArchivedSelection(previous => (previous.length > 0 ? [] : previous));
+              setArchivedBulkConfirming(false);
+              return;
+            }
+            const alive = new Set(cards
+              .filter(card => card && card.archived === true && typeof card.deletedAt !== 'number')
+              .map(card => card.id));
+            setArchivedSelection(previous => {
               const next = previous.filter(id => alive.has(id));
               return next.length === previous.length ? previous : next;
             });
@@ -5373,6 +5432,113 @@ window.__ModuleLoader__.load({
               : [...previous, id]));
           };
 
+          /** 切换一张已归档卡片的多选状态（仅已归档视图使用）。 */
+          const toggleArchivedSelection = id => {
+            if (typeof id !== 'string' || id.length === 0) return;
+            setArchivedBulkConfirming(false);
+            setArchivedSelection(previous => (previous.includes(id)
+              ? previous.filter(item => item !== id)
+              : [...previous, id]));
+          };
+
+          /**
+           * 已归档视图批量操作：恢复或移入回收站。
+           * 逐张调用现有 archive/delete 接口；单张失败不中断，最后汇总成功/失败数并清空选择。
+           */
+          const bulkArchivedCards = async (ids, action = 'restore') => {
+            if (archivedBulkActionRef.current) return;
+            const targets = Array.isArray(ids)
+              ? ids.filter(id => typeof id === 'string' && id.length > 0)
+              : [];
+            if (targets.length === 0) return;
+            const restore = action === 'restore';
+            archivedBulkActionRef.current = true;
+            setNotice('');
+            setActionError('');
+            setArchivedBulkProgress({ action: restore ? 'restore' : 'delete', done: 0, total: targets.length });
+            const succeeded = [];
+            let firstError = '';
+            try {
+              for (let index = 0; index < targets.length; index += 1) {
+                const id = targets[index];
+                try {
+                  if (restore) {
+                    await apiRequest('POST', { action: 'archive', id, archived: false });
+                  } else {
+                    await apiRequest('POST', { action: 'delete', id });
+                  }
+                  if (!aliveRef.current) return;
+                  succeeded.push(id);
+                } catch (error) {
+                  if (!firstError) firstError = errorMessage(error).replace(/^Error:\s*/i, '');
+                }
+                if (!aliveRef.current) return;
+                setArchivedBulkProgress({
+                  action: restore ? 'restore' : 'delete',
+                  done: index + 1,
+                  total: targets.length,
+                });
+              }
+            } finally {
+              archivedBulkActionRef.current = false;
+            }
+            if (!aliveRef.current) return;
+            setArchivedBulkProgress(null);
+            setArchivedBulkConfirming(false);
+            setArchivedSelection([]);
+            if (succeeded.length > 0) {
+              const succeededSet = new Set(succeeded);
+              const deletedAt = Date.now();
+              setCards(previous => {
+                const next = restore
+                  ? previous.map(item => (succeededSet.has(item.id)
+                    ? { ...item, archived: false, archivedAt: null }
+                    : item))
+                  : previous.map(item => (succeededSet.has(item.id)
+                    ? { ...item, deletedAt }
+                    : item));
+                cardsRef.current = next;
+                return next;
+              });
+              setCardExpanded(previous => {
+                let changed = false;
+                const next = { ...previous };
+                for (const id of succeeded) {
+                  if (Object.prototype.hasOwnProperty.call(next, id)) {
+                    delete next[id];
+                    changed = true;
+                  }
+                }
+                return changed ? next : previous;
+              });
+              for (const id of succeeded) invalidateCardDetail(id);
+              if (succeededSet.has(confirmDeleteId)) setConfirmDeleteId(null);
+              if (succeededSet.has(editCardId)) {
+                setEditCardId(null);
+                setEditError('');
+                setEditErrorField('');
+              }
+              if (succeededSet.has(feedbackCardId)) {
+                setFeedbackCardId(null);
+                setFeedbackText('');
+                setFeedbackError('');
+              }
+            }
+            const failedCount = targets.length - succeeded.length;
+            if (failedCount > 0) {
+              setNotice('');
+              setActionError(fillTemplate(
+                restore ? text.noticeBulkRestorePartial : text.noticeBulkArchivedDeletePartial,
+                { done: succeeded.length, failed: failedCount, reason: firstError },
+              ));
+            } else {
+              setNotice(fillTemplate(
+                restore ? text.noticeBulkRestored : text.noticeBulkArchivedDeleted,
+                { count: succeeded.length },
+              ));
+            }
+          };
+
           /**
            * 批量永久删除回收站卡片。
            * 逐张复用单卡 purge 接口，因此「会话被其他卡片引用时跳过」的保护逻辑天然一致；
@@ -6416,14 +6582,20 @@ window.__ModuleLoader__.load({
               : null;
             const titleShown = editing && editForm.title.trim() ? editForm.title.trim() : card.title;
             const canToggleApproval = !archived && !deleted && !busy;
-            // 回收站视图下，卡片的勾选框改为多选：选中后由上方批量操作条统一永久删除。
-            const selectable = deleted && statusFilter === 'trash' && !busy && trashBulkProgress === null;
-            const selected = selectable && trashSelection.includes(card.id);
-            const checkboxHint = deleted
-              ? (statusFilter === 'trash' ? `${text.trashBulkSelect}：${card.title}` : text.deletedCheckboxHint)
-              : completed
-                ? text.unapproveHint
-                : archived ? text.archivedCheckboxHint : pendingApproval ? text.approveHint : text.awaitMachineHint;
+            // 回收站/已归档视图下，卡片的勾选框改为多选：选中后由上方批量操作条统一处理。
+            const trashSelectable = deleted && statusFilter === 'trash' && !busy && trashBulkProgress === null;
+            const archivedSelectable = archived && !deleted && statusFilter === 'archived' && !busy && archivedBulkProgress === null;
+            const selectable = trashSelectable || archivedSelectable;
+            const selected = selectable && (archivedSelectable
+              ? archivedSelection.includes(card.id)
+              : trashSelection.includes(card.id));
+            const checkboxHint = archivedSelectable
+              ? text.archivedBulkSelect
+              : deleted
+                ? (statusFilter === 'trash' ? `${text.trashBulkSelect}：${card.title}` : text.deletedCheckboxHint)
+                : completed
+                  ? text.unapproveHint
+                  : archived ? text.archivedCheckboxHint : pendingApproval ? text.approveHint : text.awaitMachineHint;
             const withTitle = label => `${label}：${card.title}`;
 
             const handleMenuEscape = event => {
@@ -6445,7 +6617,7 @@ window.__ModuleLoader__.load({
             const header = h('div', { className: 'tc-card-head' },
               h('input', {
                 type: 'checkbox',
-                className: `tc-checkbox${canToggleApproval ? ' tc-checkbox-action' : ''}`,
+                className: `tc-checkbox${canToggleApproval || selectable ? ' tc-checkbox-action' : ''}`,
                 checked: selectable ? selected : (completed && !deleted),
                 readOnly: selectable ? false : !canToggleApproval,
                 disabled: selectable ? false : !canToggleApproval,
@@ -6454,7 +6626,8 @@ window.__ModuleLoader__.load({
                 title: withTitle(checkboxHint),
                 onChange: () => {
                   if (selectable) {
-                    toggleTrashSelection(card.id);
+                    if (archivedSelectable) toggleArchivedSelection(card.id);
+                    else toggleTrashSelection(card.id);
                     return;
                   }
                   if (completed) {
@@ -8365,7 +8538,7 @@ window.__ModuleLoader__.load({
           const trashBulkIds = statusFilter === 'trash' ? visibleCards.map(card => card.id) : [];
           const selectedTrashIds = trashBulkIds.filter(id => trashSelection.includes(id));
           const bulkBusy = trashBulkProgress !== null;
-          const bulkBar = statusFilter === 'trash' && trashBulkIds.length > 0
+          const trashBulkBar = statusFilter === 'trash' && trashBulkIds.length > 0
             ? h('div', { className: 'tc-trash-bulk', role: 'group', 'aria-label': text.trashBulkSelect },
                 bulkBusy
                   ? h('span', { className: 'tc-trash-bulk-count', role: 'status' },
@@ -8409,6 +8582,75 @@ window.__ModuleLoader__.load({
                         onClick: () => setTrashBulkConfirming(true),
                       }, text.trashBulkPurge)))
             : null;
+
+          /**
+           * 已归档批量操作条：复用回收站批量条样式，仅在已归档视图且已有选中卡片（或批量操作执行中）时出现。
+           */
+          const archivedBulkIds = statusFilter === 'archived' ? visibleCards.map(card => card.id) : [];
+          const selectedArchivedIds = archivedBulkIds.filter(id => archivedSelection.includes(id));
+          const archivedBulkBusy = archivedBulkProgress !== null;
+          const allArchivedSelected = archivedBulkIds.length > 0
+            && archivedBulkIds.every(id => selectedArchivedIds.includes(id));
+          const archivedBulkBar = statusFilter === 'archived' && (selectedArchivedIds.length > 0 || archivedBulkBusy)
+            ? h('div', { className: 'tc-trash-bulk', role: 'group', 'aria-label': text.archivedBulkSelectAria },
+                h('span', { className: 'tc-trash-bulk-count', role: archivedBulkBusy ? 'status' : undefined },
+                  archivedBulkBusy
+                    ? fillTemplate(
+                        archivedBulkProgress.action === 'restore'
+                          ? text.archivedBulkRestoring
+                          : text.archivedBulkDeleting,
+                        { done: archivedBulkProgress.done, total: archivedBulkProgress.total },
+                      )
+                    : fillTemplate(text.archivedBulkSelected, { count: selectedArchivedIds.length })),
+                h('span', { className: 'tc-spacer' }),
+                archivedBulkConfirming && !archivedBulkBusy
+                  ? h('div', { className: 'tc-trash-bulk-confirm' },
+                      h('span', { className: 'tc-trash-bulk-count', role: 'alert' },
+                        fillTemplate(text.archivedBulkConfirmPrompt, { count: selectedArchivedIds.length })),
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost',
+                        'aria-label': text.archivedBulkCancel,
+                        title: text.archivedBulkCancel,
+                        onClick: () => setArchivedBulkConfirming(false),
+                      }, text.archivedBulkCancel),
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-danger-solid',
+                        'aria-label': fillTemplate(text.archivedBulkConfirm, { count: selectedArchivedIds.length }),
+                        title: fillTemplate(text.archivedBulkConfirm, { count: selectedArchivedIds.length }),
+                        onClick: () => { void bulkArchivedCards(selectedArchivedIds, 'delete'); },
+                      }, fillTemplate(text.archivedBulkConfirm, { count: selectedArchivedIds.length })))
+                  : h('div', { className: 'tc-trash-bulk-confirm' },
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost',
+                        disabled: archivedBulkBusy,
+                        'aria-label': text.archivedBulkSelectAllAria,
+                        title: text.archivedBulkSelectAllAria,
+                        onClick: () => setArchivedSelection(allArchivedSelected ? [] : archivedBulkIds.slice()),
+                      }, allArchivedSelected ? text.archivedBulkClear : text.archivedBulkSelectAll),
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-ghost',
+                        disabled: archivedBulkBusy || selectedArchivedIds.length === 0,
+                        'aria-label': fillTemplate(text.archivedBulkRestoreAria, { count: selectedArchivedIds.length }),
+                        title: fillTemplate(text.archivedBulkRestoreAria, { count: selectedArchivedIds.length }),
+                        onClick: () => {
+                          setArchivedBulkConfirming(false);
+                          void bulkArchivedCards(selectedArchivedIds, 'restore');
+                        },
+                      }, text.archivedBulkRestore),
+                      h('button', {
+                        type: 'button',
+                        className: 'tc-btn tc-btn-danger',
+                        disabled: archivedBulkBusy || selectedArchivedIds.length === 0,
+                        'aria-label': fillTemplate(text.archivedBulkDeleteAria, { count: selectedArchivedIds.length }),
+                        title: fillTemplate(text.archivedBulkDeleteAria, { count: selectedArchivedIds.length }),
+                        onClick: () => setArchivedBulkConfirming(true),
+                      }, text.archivedBulkDelete)))
+            : null;
+          const bulkBar = trashBulkBar || archivedBulkBar;
 
           const evolutionCategoryLabel = category => {
             const entry = RETRO_CATEGORY_KEYS.find(([key]) => key === category);

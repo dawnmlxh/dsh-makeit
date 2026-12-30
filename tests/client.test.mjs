@@ -1199,6 +1199,261 @@ test('client trash bulk selection clears when leaving the trash filter', async (
   boot.unmount();
 });
 
+test('client archived bulk restore selects cards, supports select-all and restores without confirm', async () => {
+  const cards = [
+    summaryCard({ id: 'arch-a', title: '归档甲', archived: true }),
+    summaryCard({ id: 'arch-b', title: '归档乙', archived: true }),
+    summaryCard({ id: 'arch-c', title: '归档丙', archived: true }),
+    summaryCard({ id: 'active-0', title: '活动卡', archived: false }),
+  ];
+  const calls = [];
+  const boot = bootClient({
+    cards,
+    onAction: body => {
+      calls.push(body);
+      if (body.action === 'archive' && body.archived === false) {
+        const card = cards.find(item => item.id === body.id);
+        return { ok: true, card: { ...card, archived: false, archivedAt: null }, message: '已恢复归档' };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'archived')[0]);
+  await boot.settle();
+
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0, 'archived bulk bar hidden without selection');
+  let boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes.length, 3);
+  assert.ok(boxes.every(box => box.props.disabled === false && box.props.readOnly === false));
+  assert.match(String(boxes[0].props['aria-label']), /选择：归档甲/);
+  assert.match(String(boxes[0].props.title), /选择：归档甲/);
+
+  boot.change(boxes[0], true);
+  await boot.settle();
+  let bar = findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.ok(bar, 'archived bulk bar appears once a card is selected');
+  assert.match(textOf(bar), /已选 1 张/);
+
+  // 全选本页 / 取消选择
+  const selectAll = findAll(bar, node => node.type === 'button' && String(node.props['aria-label'] || '') === '全选当前可见的已归档卡片')[0];
+  assert.ok(selectAll);
+  boot.click(selectAll);
+  await boot.settle();
+  bar = findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.match(textOf(bar), /已选 3 张/);
+  const clearAll = findAll(bar, node => node.type === 'button' && textOf(node) === '取消选择')[0];
+  assert.ok(clearAll);
+  boot.click(clearAll);
+  await boot.settle();
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0);
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.ok(boxes.every(box => box.props.checked === false));
+
+  // 勾选两张并批量恢复：不需要二次确认，单张成功后从已归档视图消失
+  boot.change(boxes[0], true);
+  await boot.settle();
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  boot.change(boxes[1], true);
+  await boot.settle();
+  bar = findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.match(textOf(bar), /已选 2 张/);
+  const restoreButton = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '批量恢复')[0];
+  assert.ok(restoreButton);
+  boot.click(restoreButton);
+  await boot.settle(8);
+
+  const restoreCalls = calls.filter(call => call.action === 'archive' && call.archived === false);
+  assert.deepEqual(restoreCalls.map(call => call.id), ['arch-a', 'arch-b']);
+  assert.equal(calls.some(call => call.action === 'delete'), false);
+  assert.ok(textOf(boot.tree()).includes('已恢复 2 张卡片。'));
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0);
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes.length, 1);
+  assert.match(String(boxes[0].props['aria-label']), /归档丙/);
+  assert.match(textOf(findAll(boot.tree(), node => node.props?.['data-filter'] === 'archived')[0]), /已归档 \(1\)/);
+  boot.unmount();
+});
+
+test('client archived bulk move to trash requires confirmation and clears selection', async () => {
+  const cards = [
+    summaryCard({ id: 'arch-d', title: '归档丁', archived: true }),
+    summaryCard({ id: 'arch-e', title: '归档戊', archived: true }),
+  ];
+  const calls = [];
+  const boot = bootClient({
+    cards,
+    onAction: body => {
+      calls.push(body);
+      if (body.action === 'delete') {
+        const card = cards.find(item => item.id === body.id);
+        return {
+          ok: true,
+          deleted: true,
+          id: body.id,
+          card: { ...card, deletedAt: 1700000003000 },
+          message: '已移入回收站',
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'archived')[0]);
+  await boot.settle();
+  let boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  boot.change(boxes[0], true);
+  await boot.settle();
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  boot.change(boxes[1], true);
+  await boot.settle();
+
+  const deleteButton = () => findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '批量移入回收站')[0];
+  boot.click(deleteButton());
+  await boot.settle();
+  assert.equal(calls.some(call => call.action === 'delete'), false, 'no delete before confirmation');
+  let bar = findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.match(textOf(bar), /确认移入回收站 2 张？/);
+  const cancel = findAll(bar, node => node.type === 'button' && textOf(node) === '取消')[0];
+  assert.ok(cancel);
+  boot.click(cancel);
+  await boot.settle();
+  assert.equal(calls.some(call => call.action === 'delete'), false);
+  bar = findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.match(textOf(bar), /已选 2 张/);
+
+  boot.click(deleteButton());
+  await boot.settle();
+  const confirm = findAll(boot.tree(), node => node.type === 'button'
+    && String(node.props['aria-label'] || '') === '确认移入回收站 2 张')[0];
+  assert.ok(confirm);
+  assert.equal(confirm.props.title, '确认移入回收站 2 张');
+  boot.click(confirm);
+  await boot.settle(8);
+  assert.deepEqual(calls.filter(call => call.action === 'delete').map(call => call.id), ['arch-d', 'arch-e']);
+  assert.ok(textOf(boot.tree()).includes('已将 2 张卡片移入回收站。'));
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0);
+  assert.match(textOf(findAll(boot.tree(), node => node.props?.['data-filter'] === 'archived')[0]), /已归档 \(0\)/);
+  boot.unmount();
+});
+
+test('client archived bulk restore shows progress, disables buttons and reports partial failures', async () => {
+  const cards = [
+    summaryCard({ id: 'arch-x', title: '归档甲', archived: true }),
+    summaryCard({ id: 'arch-y', title: '归档乙', archived: true }),
+  ];
+  let releaseFirst;
+  const pending = new Promise(resolve => { releaseFirst = resolve; });
+  const calls = [];
+  const boot = bootClient({
+    cards,
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'archive' && body.archived === false) {
+        if (body.id === 'arch-x') {
+          await pending;
+          return { ok: true, card: { ...cards[0], archived: false, archivedAt: null } };
+        }
+        throw new Error('恢复失败');
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'archived')[0]);
+  await boot.settle();
+  let boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  boot.change(boxes[0], true);
+  await boot.settle();
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  boot.change(boxes[1], true);
+  await boot.settle();
+
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '批量恢复')[0]);
+  await boot.settle(2);
+  let bar = findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk'))[0];
+  assert.ok(bar);
+  assert.match(textOf(bar), /恢复中（已完成 0\/2）/);
+  const busyButtons = findAll(bar, node => node.type === 'button');
+  assert.ok(busyButtons.length >= 3);
+  assert.ok(busyButtons.every(button => button.props.disabled === true), 'bulk buttons disabled while running');
+
+  releaseFirst();
+  await boot.settle(8);
+  assert.deepEqual(calls.filter(call => call.action === 'archive').map(call => call.id), ['arch-x', 'arch-y']);
+  const afterPartialText = textOf(boot.tree());
+  assert.ok(afterPartialText.includes('已恢复 1 张，1 张失败：恢复失败'), afterPartialText.slice(-1200));
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0, 'selection cleared after batch ends');
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes.length, 1);
+  assert.match(String(boxes[0].props['aria-label']), /归档乙/);
+  boot.unmount();
+});
+
+test('client archived selection clears when leaving the view or card stops being archived; other views keep approval checkbox', async () => {
+  const archivedCard = summaryCard({ id: 'arch-clear', title: '归档卡', archived: true });
+  const activeCard = summaryCard({
+    id: 'active-check', title: '活动卡', archived: false,
+    completed: false, machineVerified: false, humanApproved: false,
+  });
+  const calls = [];
+  const boot = bootClient({
+    cards: [archivedCard, activeCard],
+    onAction: body => {
+      calls.push(body);
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  const allBoxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(allBoxes.length, 1, 'archived card is hidden in the all view');
+  assert.equal(allBoxes[0].props.disabled, false);
+  assert.equal(allBoxes[0].props.checked, false);
+  assert.equal(String(allBoxes[0].props['aria-label']).startsWith('选择：'), false, 'all view keeps approval checkbox semantics');
+
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'archived')[0]);
+  await boot.settle();
+  let boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0].props.disabled, false);
+  assert.match(String(boxes[0].props['aria-label']), /选择：归档卡/);
+  boot.change(boxes[0], true);
+  await boot.settle();
+  assert.deepEqual(
+    calls.filter(call => call.action === 'archive' || call.action === 'delete'),
+    [],
+    'selecting an archived card does not call archive/delete or change its state',
+  );
+  assert.equal(boot.api.cards.find(card => card.id === 'arch-clear').archived, true);
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 1);
+
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'all')[0]);
+  await boot.settle();
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0);
+  boot.click(findAll(boot.tree(), node => node.props?.['data-filter'] === 'archived')[0]);
+  await boot.settle();
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes[0].props.checked, false, 'leaving archived view clears the selection');
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0);
+
+  // 卡片不再是已归档状态时，刷新后旧选中项也要被剪掉
+  boot.change(boxes[0], true);
+  await boot.settle();
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 1);
+  boot.api.cards = [{ ...archivedCard, archived: false }, activeCard];
+  const refreshButton = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '刷新')[0];
+  assert.ok(refreshButton);
+  boot.click(refreshButton);
+  await boot.settle(5);
+  boot.api.cards = [archivedCard, activeCard];
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '刷新')[0]);
+  await boot.settle(5);
+  boxes = findAll(boot.tree(), node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.equal(boxes[0].props.checked, false, 'card no longer archived prunes its selection');
+  assert.equal(findAll(boot.tree(), node => hasClass(node, 'tc-trash-bulk')).length, 0);
+  boot.unmount();
+});
+
 test('client write success invalidates cached detail and refetches for the new revision', async t => {
   const summary = summaryCard({ id: 'card-write', title: '原题', revision: 1, requirement: '原始需求' });
   let detailCalls = 0;

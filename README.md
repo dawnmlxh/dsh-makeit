@@ -96,7 +96,7 @@ dsh plugin --profile web add dsh-makeit
 ```sh
 npm install                                 # 或 npm ci
 python -m pip install python-docx pymupdf   # 生成附件测试样本
-node --test                                 # 运行全部测试（当前 422 条）
+node --test                                 # 运行全部测试（当前 426 条）
 ```
 
 - 测试不连接真实 DSH profile，也不需要模型 API Key。

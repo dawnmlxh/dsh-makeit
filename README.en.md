@@ -226,7 +226,7 @@ Current behavior, configuration, and limits are governed by this README, [docs/D
 ```sh
 npm install                                 # or npm ci; installs @huggingface/tokenizers and test devDependencies
 python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs generates DOCX / PDF fixtures
-node --test                                 # run the whole test suite (422 tests currently)
+node --test                                 # run the whole test suite (426 tests currently)
 ```
 
 - CI uses Node 24 + `npm ci` (dependencies pinned by `package-lock.json`) and Python 3.12 + `python-docx` / `pymupdf`; commit the lockfile when dependencies change.
