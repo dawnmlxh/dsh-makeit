@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
  * 动态读取生产 lib/llm.js 并把 dsh-llm 导入替换成本地 stub：
  * 这样测试跑的是当前生产逻辑，生产源码变化会立即反映到断言里。
  */
-async function loadRunner(streamImpl) {
+async function loadLlmModule() {
   const dir = mkdtempSync(join(tmpdir(), 'makeit-llm-test-'));
   const stub = join(dir, 'dsh-llm-stub.mjs').replaceAll(String.fromCharCode(92), '/');
   writeFileSync(stub, `
@@ -31,11 +31,13 @@ export function createUserMessage(x) { return x; }
   assert.notEqual(code, source, '测试必须替换掉真实的 dsh-llm 导入，避免依赖宿主运行时');
   const mod = join(dir, 'llm-under-test.mjs').replaceAll(String.fromCharCode(92), '/');
   writeFileSync(mod, code);
-  const m = await import('file:///' + mod);
-  return m.createModelRunner(
-    { get: () => ({ stream: streamImpl, resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'low' }] } }) }) },
-    { getRoute: () => ({ provider: 'p', model: 'm' }) },
-  );
+  return import('file:///' + mod);
+}
+
+async function loadRunner(streamImpl, options = {}) {
+  const m = await loadLlmModule();
+  const ctx = options.ctx || { get: () => ({ stream: streamImpl, resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'low' }] } }) }) };
+  return m.createModelRunner(ctx, options.runnerOptions || { getRoute: () => ({ provider: 'p', model: 'm' }) });
 }
 
 test('llm runner distinguishes upstream abort, timeout, max-tokens and surfaces failure message', async () => {
@@ -60,6 +62,137 @@ test('llm runner distinguishes upstream abort, timeout, max-tokens and surfaces 
   });
   const ok = await r4.generate({ user: 'hi' });
   assert.match(ok.text, /queries/);
+});
+
+test('resolveDefaultRoute validates registered providers and resolves dsh- alias branches', async () => {
+  const m = await loadLlmModule();
+  const selection = { provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' };
+  const makeCtx = (providers, selected = selection) => ({
+    get(name) {
+      if (name === 'agentDefaultModel') return selected ? { currentSelection: () => selected } : undefined;
+      if (name === 'llm') return { listProviders: () => providers };
+      return undefined;
+    },
+  });
+
+  assert.deepEqual(
+    m.resolveDefaultRoute(makeCtx([{ id: 'dsh-opencode-go', name: 'DSH OpenCode Go' }])),
+    { provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' },
+  );
+  // 宿主 provider 以去掉 dsh- 前缀的 id 注册时，按别名解析到实际注册 id。
+  assert.deepEqual(
+    m.resolveDefaultRoute(makeCtx([{ id: 'opencode-go', name: 'dsh-opencode-go' }])),
+    { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+  );
+  // 反向别名：默认用短 id，adapter 注册在 dsh- 前缀 id。
+  assert.deepEqual(
+    m.resolveDefaultRoute(makeCtx([{ id: 'dsh-opencode-go', name: 'DSH OpenCode Go' }], {
+      provider: 'opencode-go', model: 'deepseek-v4.1-flash',
+    })),
+    { provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' },
+  );
+  assert.equal(m.resolveDefaultRoute(makeCtx([{ id: 'other', name: 'Other' }])), null);
+  assert.equal(m.resolveDefaultRoute(makeCtx([])), null);
+  assert.equal(m.resolveDefaultRoute(makeCtx([{ id: 'dsh-opencode-go' }], null)), null);
+  // 宿主没有提供 provider 列表时保守信任默认选择。
+  const noListCtx = {
+    get(name) {
+      if (name === 'agentDefaultModel') return { currentSelection: () => selection };
+      if (name === 'llm') return {};
+      return undefined;
+    },
+  };
+  assert.deepEqual(m.resolveDefaultRoute(noListCtx), { provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' });
+});
+
+test('llm runner falls back to an available catalog model when the default provider is unregistered', async () => {
+  const m = await loadLlmModule();
+  const calls = [];
+  const ctx = {
+    get(name) {
+      if (name === 'agentDefaultModel') {
+        return { currentSelection: () => ({ provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' }) };
+      }
+      if (name === 'llm') {
+        return {
+          listProviders: () => [{ id: 'fallback', name: 'Fallback' }],
+          listModels: async provider => (provider === 'fallback' ? [{ id: 'model-a', name: 'Model A' }] : []),
+          resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+          stream(options) {
+            calls.push(options);
+            return (async function* () {
+              yield { type: 'text-delta', index: 0, text: '{"ok":true}' };
+              yield { type: 'finish', reason: { kind: 'stop' } };
+            })();
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  const runner = m.createModelRunner(ctx, { getRoute: () => null });
+  assert.equal(runner.available(), true);
+  const result = await runner.generate({ user: 'hi' });
+  assert.equal(result.text, '{"ok":true}');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].provider, 'fallback');
+  assert.equal(calls[0].model, 'model-a');
+});
+
+test('llm runner maps missing default adapter failures to actionable Chinese guidance', async () => {
+  const m = await loadLlmModule();
+  const makeCtx = stream => ({
+    get(name) {
+      if (name === 'agentDefaultModel') {
+        return { currentSelection: () => ({ provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' }) };
+      }
+      if (name === 'llm') {
+        return {
+          listProviders: () => [{ id: 'dsh-opencode-go', name: 'DSH OpenCode Go' }],
+          listModels: async () => [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek Flash' }],
+          resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+          stream,
+        };
+      }
+      return undefined;
+    },
+  });
+  const routed = ctx => m.createModelRunner(ctx, {
+    purpose: 'clarify',
+    getRoute: () => m.resolveDefaultRoute(ctx),
+  });
+  const finishFailure = routed(makeCtx(() => (async function* () {
+    yield {
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: 'NO_ADAPTER', message: 'no adapter registered for provider "dsh-opencode-go"' } },
+    };
+  })()));
+  await assert.rejects(
+    () => finishFailure.generate({ user: 'hi' }),
+    error => {
+      assert.match(error.message, /当前默认模型不可用，请到设置里选择需求澄清模型/);
+      assert.match(error.message, /dsh-opencode-go/);
+      assert.doesNotMatch(error.message, /no adapter registered for provider/i);
+      return true;
+    },
+  );
+  const thrownFailure = routed(makeCtx(() => {
+    throw Object.assign(new Error('no adapter registered for provider "dsh-opencode-go"'), { code: 'NO_ADAPTER' });
+  }));
+  await assert.rejects(
+    () => thrownFailure.generate({ user: 'hi' }),
+    /当前默认模型不可用，请到设置里选择需求澄清模型/,
+  );
+  const noDefault = routed({
+    get(name) {
+      if (name === 'llm') return { stream: () => (async function* () {})(), listProviders: () => [] };
+      return undefined;
+    },
+  });
+  await assert.rejects(
+    () => noDefault.generate({ user: 'hi' }),
+    /当前默认模型不可用，请到设置里选择需求澄清模型/,
+  );
 });
 
 test('llm runner reports real usage through onUsage and returns it on success', async () => {

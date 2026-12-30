@@ -119,6 +119,8 @@ DeepSeek Harness 插件 **做出来（MakeIt）**：把想法做成看得见的�
 - 开始/返工前停止上一轮会话：本进程 `agents.get(sessionId)` 或 `subagents.interruptByUser(sessionId)` 能取消自己的会话。若旧会话不在本进程，`stopSession` 读取共享 `sessionQuery.readSession(sessionId)` 事件并用 `analyzeSessionEvents(events).inProgress` 判断；仍有未结束回合时抛出「上一轮会话仍在另一个 DSH 进程中运行，当前进程无法停止它；请等待该会话结束或先在原窗口停止后再试」，`start`/`revise` 捕获后返回 `startError` 且不创建新会话，避免另一实例的返工流程接管正在运行的会话。日志不可读（已删除/旧会话等）时沿用降级按未运行处理；该守卫不是远程取消，也不能保证日志尚未记录 `turn/start` 的瞬间窗口，这些边界已在 README 写明。
 - 失败启动清理边界：DSH 宿主没有公开删除会话的接口，插件用归档来停止并隐藏未关联会话；归档记录保留在宿主，可人工恢复/处理。若归档服务不可用而补挂成功，卡片会明确多出该会话；只有清理和补挂都失败才会留下不可自动处理的会话（`startError` 带 ID）。这一兜底无法覆盖进程在 `create` 返回后、清理写入前被强杀的窗口。
 
+- **辅助模型路由与降级**：`lib/llm.js` 的 `resolveDefaultRoute` 读取宿主 `agentDefaultModel.currentSelection()` 后对照 `llm.listProviders()` 校验 provider（精确 id、`dsh-` 前缀与 provider 名称别名，如 `dsh-opencode-go` ↔ `opencode-go`）。默认 provider 未注册且宿主模型目录仍有可用模型时，`createModelRunner` 优先选同名模型或首个可用 provider/model 兜底，默认配置下澄清/判定仍可调用；若宿主没有默认模型、默认 provider 无 adapter 或目录无可用模型，统一抛出可操作中文提示「当前默认模型不可用，请到设置里选择需求澄清模型（提供方 "…" 未注册适配器）」/「当前所选模型不可用，请到设置里重新选择…」，不再透出底层 `no adapter registered for provider`。`clarifyRequirement` 对 `MODEL_UNAVAILABLE` 不做格式重试，降级保留原需求且不写卡片、不产生半截问题列表。设置页模型下拉仍来自 `llm.listProviders()` / `llm.listModels()`，选择并保存有效模型后下一次调用恢复；澄清、完成判定、预判 ghost text、技能重排、验收派生与进化提案共用同一 `createModelRunner`。
+
 ## 本地自进化
 
 - **数据位置与存储**：默认 `$DSH_HOME/makeit/evolution/`（未设置 `DSH_HOME` 时为 `~/.dsh/makeit/evolution/`），与自定义 `dataFile` 无关；包含 `rules.json`、`proposals.json` 与锁文件 `evolution.lock`。`lib/evolution.js` 的 `EvolutionStore` 懒创建文件（`{version:1,rules:[...]}` / `{version:1,proposals:[...]}`），读取遇到坏 JSON 容错为空数组、下一次写入覆盖为有效 JSON；同一进程串行队列 + 跨进程 `O_EXCL` 文件锁 + 临时文件原子 `rename`。不新增任何设置字段，不修改插件源码或提示词文件。

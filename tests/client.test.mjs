@@ -4335,6 +4335,48 @@ test('client confirm create sends clarifyStats for two clarification rounds (obj
   boot.unmount();
 });
 
+test('client shows actionable default-model warning on clarify skip without partial questions', async () => {
+  const calls = [];
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'clarify') {
+        return {
+          ok: true,
+          status: 'clear',
+          refinedRequirement: '做一个记账网页',
+          summary: '澄清模型暂不可用，已按当前需求继续。',
+          skipped: true,
+          reason: '当前默认模型不可用，请到设置里选择需求澄清模型（提供方 "dsh-opencode-go" 未注册适配器）',
+          round: 1,
+          clarified: false,
+        };
+      }
+      if (body.action === 'skillCatalog') return { ok: true, skills: [] };
+      if (body.action === 'rankSkills') {
+        return { ok: true, items: [], total: 0, count: 8, offset: 0, reranked: false, rerankError: '', skillRecommendations: [], recommendedSkills: [] };
+      }
+      if (body.action === 'previewPrompt') {
+        return { ok: true, prompt_token_count: 8, prompt_token_approx: false, prompt_preview: 'PREVIEW', prompt_preview_truncated: false };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.props?.id === 'tc-requirement-input')[0], '做个记账页');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle(6);
+  const tree = boot.tree();
+  const text = textOf(tree);
+  assert.match(text, /澄清模型暂不可用，已保留当前需求/);
+  assert.match(text, /当前默认模型不可用，请到设置里选择需求澄清模型/);
+  assert.equal(findAll(tree, node => hasClass(node, 'tc-question-item')).length, 0, 'no half-rendered clarification questions');
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === '确认并创建任务卡片').length, 1);
+  assert.equal(calls.some(call => call.action === 'create'), false);
+  boot.unmount();
+});
+
 test('client review renders what-I-understand card and sends notDoing on create', async () => {
   const calls = [];
   const boot = bootClient({

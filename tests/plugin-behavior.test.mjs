@@ -570,3 +570,154 @@ test('processAttachments honors attachmentMaxSingleChars and context budget thro
   assert.equal(res2.json.attachmentResult.limitsApplied.maxSingleContextChars, 8000);
   assert.equal(res2.json.attachmentResult.items[0].summary, '已提取正文 8000 / 9000 字符（已截断）');
 });
+
+test('clarify maps missing default adapter to actionable guidance and recovers after selecting a model', async t => {
+  let liveConfig = null;
+  const configEditor = {
+    async edit(_entry, change) {
+      const base = { ...liveConfig };
+      const next = await change(base);
+      for (const key of Object.keys(liveConfig)) delete liveConfig[key];
+      Object.assign(liveConfig, next);
+      return next;
+    },
+  };
+  let clarifyCalls = 0;
+  const llm = {
+    listProviders: () => [
+      { id: 'dsh-opencode-go', name: 'DSH OpenCode Go' },
+      { id: 'fallback', name: 'Fallback' },
+    ],
+    listModels: async provider => (provider === 'fallback'
+      ? [{ id: 'model-a', name: 'Model A' }]
+      : [{ id: 'deepseek-v4.1-flash', name: 'Flash' }]),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream(options) {
+      clarifyCalls += 1;
+      if (options.provider === 'fallback' && options.model === 'model-a') {
+        return (async function* () {
+          yield { type: 'text-delta', index: 0, text: JSON.stringify({ clear: true, refinedRequirement: '已澄清页面', summary: '已对齐' }) };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        })();
+      }
+      return (async function* () {
+        yield {
+          type: 'finish',
+          reason: { kind: 'error', failure: { code: 'NO_ADAPTER', message: 'no adapter registered for provider "dsh-opencode-go"' } },
+        };
+      })();
+    },
+  };
+  const booted = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      configEditor,
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' }) },
+    },
+  });
+  liveConfig = booted.liveConfig;
+
+  const failed = await request(booted.handler, { action: 'clarify', requirement: '做一个页面', language: 'zh' });
+  assert.equal(failed.status, 200, failed.text);
+  assert.equal(failed.json.ok, true);
+  assert.equal(failed.json.skipped, true);
+  assert.equal(failed.json.status, 'clear');
+  assert.equal(failed.json.refinedRequirement, '做一个页面');
+  assert.match(failed.json.reason, /当前默认模型不可用，请到设置里选择需求澄清模型/);
+  assert.match(failed.json.reason, /dsh-opencode-go/);
+  assert.doesNotMatch(failed.json.reason, /no adapter registered/i);
+  assert.equal(Object.hasOwn(failed.json, 'questions'), false, 'no partial clarification state');
+  assert.equal(Object.hasOwn(failed.json, 'questionItems'), false, 'no partial clarification questions');
+  assert.equal(clarifyCalls, 1);
+
+  const store = new TaskCardStore({ file: join(booted.dir, 'cards.json') });
+  assert.deepEqual(await store.list({ includeDeleted: true }), [], 'failed clarification writes no card');
+
+  const catalog = await request(booted.handler, { action: 'modelCatalog', refresh: true });
+  assert.equal(catalog.status, 200, catalog.text);
+  assert.equal(catalog.json.ok, true);
+  const fallbackProvider = catalog.json.modelCatalog.providers.find(provider => provider.id === 'fallback');
+  assert.ok(fallbackProvider, 'settings model catalog lists available providers');
+  assert.ok(fallbackProvider.models.some(model => model.id === 'model-a'));
+  assert.deepEqual(catalog.json.modelCatalog.defaultRoute, {
+    provider: 'dsh-opencode-go',
+    model: 'deepseek-v4.1-flash',
+  });
+
+  const saved = await request(booted.handler, {
+    action: 'saveSettings',
+    settings: { modelProvider: 'fallback', modelName: 'model-a' },
+  });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.json.ok, true);
+  assert.equal(saved.json.settings.modelProvider, 'fallback');
+  assert.equal(saved.json.settings.modelName, 'model-a');
+
+  const recovered = await request(booted.handler, { action: 'clarify', requirement: '做一个页面', language: 'zh' });
+  assert.equal(recovered.status, 200, recovered.text);
+  assert.equal(recovered.json.ok, true);
+  assert.equal(recovered.json.status, 'clear');
+  assert.notEqual(recovered.json.skipped, true);
+  assert.equal(recovered.json.refinedRequirement, '已澄清页面');
+  assert.equal(clarifyCalls, 2);
+});
+
+test('clarify falls back to an available catalog model when default provider is not registered', async t => {
+  const seen = [];
+  const llm = {
+    listProviders: () => [{ id: 'fallback', name: 'Fallback' }],
+    listModels: async provider => (provider === 'fallback' ? [{ id: 'model-a', name: 'Model A' }] : []),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream(options) {
+      seen.push({ provider: options.provider, model: options.model });
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ clear: true, refinedRequirement: '兜底完成的页面', summary: 'ok' }) };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const { handler } = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'dsh-opencode-go', model: 'deepseek-v4.1-flash' }) },
+    },
+  });
+  const res = await request(handler, { action: 'clarify', requirement: '做一个页面', language: 'zh' });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.status, 'clear');
+  assert.notEqual(res.json.skipped, true);
+  assert.equal(res.json.refinedRequirement, '兜底完成的页面');
+  assert.deepEqual(seen, [{ provider: 'fallback', model: 'model-a' }]);
+});
+
+test('clarify gives actionable guidance when no DSH default model is configured', async t => {
+  let streamCalled = false;
+  const llm = {
+    listProviders: () => [{ id: 'fallback', name: 'Fallback' }],
+    listModels: async () => [{ id: 'model-a', name: 'Model A' }],
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream() {
+      streamCalled = true;
+      return (async function* () {})();
+    },
+  };
+  const { handler, dir } = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => null },
+    },
+  });
+  const res = await request(handler, { action: 'clarify', requirement: '做一个页面', language: 'zh' });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.skipped, true);
+  assert.equal(res.json.refinedRequirement, '做一个页面');
+  assert.equal(res.json.reason, '当前默认模型不可用，请到设置里选择需求澄清模型');
+  assert.equal(streamCalled, false);
+  const store = new TaskCardStore({ file: join(dir, 'cards.json') });
+  assert.deepEqual(await store.list({ includeDeleted: true }), []);
+});

@@ -82,7 +82,7 @@ dsh plugin --profile web add dsh-makeit
 - **自动感知、联网做功课、后台队列、语音与附件**：回合判定、搜索提供方与预算、并发上限、STT/附件参数；附件单文件正文上限 `attachmentMaxSingleChars`（默认 20000，范围 6000–100000）与总预算 `attachmentContextChars` 可分别调整
 - **任务与数据**：数据文件路径、模型超时、轮询间隔、分页大小等
 
-设置保存后立即生效并持久化到当前 DSH profile；模型下拉依赖模型目录按需加载，未就绪时仅模型下拉禁用。
+设置保存后立即生效并持久化到当前 DSH profile；模型下拉依赖模型目录按需加载，未就绪时仅模型下拉禁用。辅助模型默认路由读取宿主 `agentDefaultModel` 并用 `llm.listProviders()` 校验 provider（兼容 `dsh-opencode-go` / `opencode-go` 别名）：默认 provider 未注册但目录仍有可用模型时自动兜底；宿主没有默认模型或目录无可用模型时降级并提示「当前默认模型不可用，请到设置里选择需求澄清模型」，不再透出底层 adapter 报错；在设置里选择并保存可用模型后下一次调用恢复。
 
 ## 环境与兼容性
 
@@ -96,7 +96,7 @@ dsh plugin --profile web add dsh-makeit
 ```sh
 npm install                                 # 或 npm ci
 python -m pip install python-docx pymupdf   # 生成附件测试样本
-node --test                                 # 运行全部测试（当前 407 条）
+node --test                                 # 运行全部测试（当前 414 条）
 ```
 
 - 测试不连接真实 DSH profile，也不需要模型 API Key。

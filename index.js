@@ -1109,9 +1109,11 @@ export function apply(ctx, config = {}) {
   const loadModelCatalog = ({ refresh = false } = {}) => modelCatalogCache.get({ refresh });
   const emptyModelCatalog = () => ({ providers: [], errors: [], defaultRoute: resolveDefaultRoute(ctx) });
   const clarifyModel = createModelRunner(ctx, {
+    purpose: 'clarify',
     getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'clarify'),
   });
   const judgeModel = createModelRunner(ctx, {
+    purpose: 'judge',
     getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'judge'),
   });
   let cachedSessionHint = { id: '', at: 0 };
