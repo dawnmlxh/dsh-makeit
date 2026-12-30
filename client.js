@@ -852,6 +852,16 @@ window.__ModuleLoader__.load({
         clarifyIntentNotDoing: '明确不做',
         clarifyIntentAssumptions: '默认采用的假设',
         clarifyConfirm: '确认并创建任务卡片',
+        reframe: '换个说法',
+        reframing: '在想换个说法…',
+        reframeFailed: '换个说法失败',
+        reframeFramings: '候选说法',
+        reframeTerms: '行话',
+        reframeAnalogies: '邻域类比',
+        reframeBlindSpots: '你可能没想到',
+        reframeRewritten: '换了个说法',
+        reframeAdopt: '采用这段描述',
+        reframeSource: '来源',
         skillPickerLabel: '本机技能推荐（按匹配度排序）',
         skillRecommendedTitle: '本机技能推荐',
         skillOthersTitle: '其他技能（{count} 个）',
@@ -1082,6 +1092,12 @@ window.__ModuleLoader__.load({
         evolutionEvidenceCards: '历史 {count} 张卡',
         evolutionEmptyProposals: '还没有改进建议',
         evolutionEmptyRules: '还没有规则',
+        evolutionRecentRetro: '最近回顾',
+        evolutionEmptyRetro: '还没有回顾',
+        retroAreaNavigation: '导航',
+        retroAreaChecks: '自动检查',
+        retroAreaStandards: '编码标准',
+        retroAreaInfo: '信息获取',
         evolutionGenerateFailed: '生成改进建议失败',
         evolutionNoPending: '没有待处理的建议',
         evolutionNoProblems: '还没有反复出现的问题',
@@ -1542,6 +1558,16 @@ window.__ModuleLoader__.load({
         clarifyIntentNotDoing: 'Explicitly not doing',
         clarifyIntentAssumptions: 'Assumptions I defaulted to',
         clarifyConfirm: 'Confirm and create task card',
+        reframe: 'Say it differently',
+        reframing: 'Thinking of another way to say it…',
+        reframeFailed: 'Could not reframe',
+        reframeFramings: 'Candidate framings',
+        reframeTerms: 'Jargon',
+        reframeAnalogies: 'Neighbouring analogies',
+        reframeBlindSpots: 'What you may not have considered',
+        reframeRewritten: 'Rewritten requirement',
+        reframeAdopt: 'Use this description',
+        reframeSource: 'Source',
         skillPickerLabel: 'Local skill recommendations (sorted by match)',
         skillRecommendedTitle: 'Local skill recommendations',
         skillOthersTitle: 'Other skills ({count})',
@@ -1772,6 +1798,12 @@ window.__ModuleLoader__.load({
         evolutionEvidenceCards: '{count} past cards',
         evolutionEmptyProposals: 'No suggestions yet',
         evolutionEmptyRules: 'No rules yet',
+        evolutionRecentRetro: 'Recent retrospectives',
+        evolutionEmptyRetro: 'No retrospectives yet',
+        retroAreaNavigation: 'Navigation',
+        retroAreaChecks: 'Automated checks',
+        retroAreaStandards: 'Coding standards',
+        retroAreaInfo: 'Information gathering',
         evolutionGenerateFailed: 'Failed to generate suggestions',
         evolutionNoPending: 'No pending suggestions',
         evolutionNoProblems: 'No repeated issues yet',
@@ -2408,6 +2440,17 @@ window.__ModuleLoader__.load({
       "@media (prefers-reduced-motion:reduce){.tc-root .tc-media-bar *,.tc-root .tc-jobs-panel *,.tc-root .tc-stt-review *{transition:none !important;animation:none !important;}}",
       ".tc-other-input{min-height:44px;padding:6px 12px;font-size:13px;}",
       ".tc-clarify-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;}",
+      ".tc-reframe-block{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0;}",
+      ".tc-reframe-result{display:flex;flex-direction:column;gap:10px;width:100%;min-width:0;padding:10px 12px;border:1px solid var(--tc-line);border-radius:8px;background:var(--tc-surface);}",
+      ".tc-reframe-section{display:flex;flex-direction:column;gap:4px;min-width:0;}",
+      ".tc-reframe-section-title{margin:0;font-size:12px;font-weight:600;color:var(--tc-sub);}",
+      ".tc-reframe-list{display:flex;flex-direction:column;gap:6px;margin:0;padding-left:18px;font-size:12px;line-height:1.5;overflow-wrap:anywhere;}",
+      ".tc-reframe-item{display:flex;flex-direction:column;gap:2px;min-width:0;}",
+      ".tc-reframe-term{font-weight:600;}",
+      ".tc-reframe-desc{color:var(--tc-sub);}",
+      ".tc-reframe-source{color:var(--tc-brand);text-decoration:underline;overflow-wrap:anywhere;}",
+      ".tc-reframe-rewritten-text{margin:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere;}",
+      ".tc-retro-items{padding-left:16px;list-style:disc;}",
       ".tc-intent-card{display:flex;flex-direction:column;gap:6px;min-width:0;padding:10px 12px;border:1px solid var(--tc-line);border-left:2px solid var(--tc-brand);border-radius:8px;background:var(--dsw-alias-bg-base);}",
       ".tc-intent-title{font-size:13px;font-weight:600;}",
       ".tc-intent-row{display:flex;gap:8px;min-width:0;font-size:12px;line-height:1.5;}",
@@ -3048,6 +3091,10 @@ window.__ModuleLoader__.load({
           const [feedbackText, setFeedbackText] = useState('');
           const [feedbackError, setFeedbackError] = useState('');
           const [clarify, setClarify] = useState(null);
+          const [reframeLoading, setReframeLoading] = useState(false);
+          const [reframeResult, setReframeResult] = useState(null);
+          const [reframeError, setReframeError] = useState('');
+          const reframeSeqRef = useRef(0);
           const [promptPreview, setPromptPreview] = useState(null);
           const [clarifyAnswer, setClarifyAnswer] = useState('');
           const [clarifyAnswers, setClarifyAnswers] = useState({});
@@ -3096,7 +3143,7 @@ window.__ModuleLoader__.load({
           const [envCheckError, setEnvCheckError] = useState('');
           const [evolutionOpen, setEvolutionOpen] = useState(false);
           const [evolutionState, setEvolutionState] = useState({
-            loading: false, loaded: false, categories: [], proposals: [], rules: [], error: '',
+            loading: false, loaded: false, categories: [], proposals: [], rules: [], recentRetro: [], error: '',
           });
           const [evolutionGenerating, setEvolutionGenerating] = useState(false);
           const [evolutionActionBusy, setEvolutionActionBusy] = useState('');
@@ -4387,6 +4434,7 @@ window.__ModuleLoader__.load({
                   categories: Array.isArray(data.categories) ? data.categories : [],
                   proposals: Array.isArray(data.proposals) ? data.proposals : [],
                   rules: Array.isArray(data.rules) ? data.rules : [],
+                  recentRetro: Array.isArray(data.recentRetro) ? data.recentRetro : [],
                   error: '',
                 });
               } else {
@@ -4787,6 +4835,10 @@ window.__ModuleLoader__.load({
           };
 
           const applyClarifyData = (data, { requirement, history, previousSkills = null, previousRecs = [] }) => {
+            reframeSeqRef.current += 1;
+            setReframeLoading(false);
+            setReframeResult(null);
+            setReframeError('');
             if (data.research && typeof data.research === 'object') setResearch(data.research);
             const items = normalizeClarifyItems(data);
             const incomingRecs = Array.isArray(data.skillRecommendations) ? data.skillRecommendations : [];
@@ -4843,6 +4895,65 @@ window.__ModuleLoader__.load({
               typeof data.refinedRequirement === 'string' && data.refinedRequirement.trim() ? data.refinedRequirement : requirement,
               { autoSelectCore: !Array.isArray(skillDraft) || skillDraft.length === 0 },
             );
+          };
+
+          const requestReframe = async () => {
+            if (reframeLoading) return;
+            const requirement = clarify && clarify.stage === 'review'
+              ? String(clarify.refinedRequirement ?? '').trim()
+              : form.requirement.trim();
+            if (!requirement) return;
+            const seq = reframeSeqRef.current + 1;
+            reframeSeqRef.current = seq;
+            setReframeLoading(true);
+            setReframeResult(null);
+            setReframeError('');
+            try {
+              const context = browserContext(ctx);
+              const dossier = research && typeof research === 'object'
+                && research.dossier && typeof research.dossier === 'object'
+                ? research.dossier
+                : undefined;
+              const data = await apiRequest('POST', {
+                action: 'reframe',
+                requirement,
+                language: lang,
+                ...(dossier ? { dossier } : {}),
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+              });
+              if (!aliveRef.current || seq !== reframeSeqRef.current) return;
+              setReframeResult({
+                framings: Array.isArray(data.framings) ? data.framings : [],
+                terms: Array.isArray(data.terms) ? data.terms : [],
+                analogies: Array.isArray(data.analogies) ? data.analogies : [],
+                blindSpots: Array.isArray(data.blindSpots) ? data.blindSpots : [],
+                rewritten: typeof data.rewritten === 'string' ? data.rewritten : '',
+              });
+            } catch (error) {
+              if (aliveRef.current && seq === reframeSeqRef.current) {
+                setReframeError(errorMessage(error) || text.reframeFailed);
+              }
+            } finally {
+              if (aliveRef.current && seq === reframeSeqRef.current) setReframeLoading(false);
+            }
+          };
+
+          const adoptReframe = rewritten => {
+            const next = typeof rewritten === 'string' ? rewritten.trim() : '';
+            if (!next) return;
+            if (clarify && clarify.stage === 'review') {
+              setClarify(previous => (previous && previous.stage === 'review'
+                ? { ...previous, refinedRequirement: next }
+                : previous));
+              setForm(previous => ({ ...previous, requirement: next }));
+              if (clarifyError) setClarifyError('');
+              return;
+            }
+            setForm(previous => ({ ...previous, requirement: next }));
+            if (formError) {
+              setFormError('');
+              setFormErrorField('');
+            }
           };
 
           const submitCreate = async event => {
@@ -5017,6 +5128,10 @@ window.__ModuleLoader__.load({
             if (clarifyBusy || creating) return;
             requirementGhost.dismiss();
             setClarify(null);
+            reframeSeqRef.current += 1;
+            setReframeLoading(false);
+            setReframeResult(null);
+            setReframeError('');
             setClarifyAnswer('');
             setClarifyAnswers({});
             setClarifyOtherAnswers({});
@@ -5674,7 +5789,12 @@ window.__ModuleLoader__.load({
             setBusyCardId(card.id);
             setActionError('');
             try {
-              const data = await apiRequest('POST', { action: 'approve', id: card.id });
+              const sessionId = browserContext(ctx).sessionId;
+              const data = await apiRequest('POST', {
+                action: 'approve',
+                id: card.id,
+                ...(sessionId ? { sessionId } : {}),
+              });
               if (!aliveRef.current) return;
               if (data.card) applyCard(data.card);
               setConfirmOverrideId(null);
@@ -7475,6 +7595,92 @@ window.__ModuleLoader__.load({
                 : null);
           };
 
+          let reframeBlock = null;
+          if (clarify) {
+            const sections = [];
+            if (reframeResult) {
+              const framings = Array.isArray(reframeResult.framings) ? reframeResult.framings : [];
+              const terms = Array.isArray(reframeResult.terms) ? reframeResult.terms : [];
+              const analogies = Array.isArray(reframeResult.analogies) ? reframeResult.analogies : [];
+              const blindSpots = Array.isArray(reframeResult.blindSpots) ? reframeResult.blindSpots : [];
+              if (framings.length > 0) {
+                sections.push(h('div', { key: 'framings', className: 'tc-reframe-section' },
+                  h('h4', { className: 'tc-reframe-section-title' }, text.reframeFramings),
+                  h('ul', { className: 'tc-reframe-list' }, framings.map((item, index) => h('li', {
+                    key: `framing-${index}`,
+                    className: 'tc-reframe-item',
+                  },
+                    h('strong', { className: 'tc-reframe-term' }, String(item?.label || '')),
+                    item?.problem ? h('span', { className: 'tc-reframe-desc' }, String(item.problem)) : null,
+                    item?.signal ? h('span', { className: 'tc-reframe-desc' }, String(item.signal)) : null)))));
+              }
+              if (terms.length > 0) {
+                sections.push(h('div', { key: 'terms', className: 'tc-reframe-section' },
+                  h('h4', { className: 'tc-reframe-section-title' }, text.reframeTerms),
+                  h('ul', { className: 'tc-reframe-list' }, terms.map((item, index) => h('li', {
+                    key: `term-${index}`,
+                    className: 'tc-reframe-item',
+                  },
+                    h('strong', { className: 'tc-reframe-term' }, String(item?.term || '')),
+                    item?.plain ? h('span', { className: 'tc-reframe-desc' }, String(item.plain)) : null,
+                    item?.askFor ? h('span', { className: 'tc-reframe-desc' }, String(item.askFor)) : null,
+                    typeof item?.sourceUrl === 'string' && item.sourceUrl
+                      ? h('a', {
+                          className: 'tc-reframe-source',
+                          href: item.sourceUrl,
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                        }, text.reframeSource)
+                      : null)))));
+              }
+              if (analogies.length > 0) {
+                sections.push(h('div', { key: 'analogies', className: 'tc-reframe-section' },
+                  h('h4', { className: 'tc-reframe-section-title' }, text.reframeAnalogies),
+                  h('ul', { className: 'tc-reframe-list' }, analogies.map((item, index) => h('li', {
+                    key: `analogy-${index}`,
+                    className: 'tc-reframe-item',
+                  },
+                    h('strong', { className: 'tc-reframe-term' }, String(item?.field || '')),
+                    item?.carries ? h('span', { className: 'tc-reframe-desc' }, String(item.carries)) : null,
+                    item?.breaks ? h('span', { className: 'tc-reframe-desc' }, String(item.breaks)) : null)))));
+              }
+              if (blindSpots.length > 0) {
+                sections.push(h('div', { key: 'blindSpots', className: 'tc-reframe-section' },
+                  h('h4', { className: 'tc-reframe-section-title' }, text.reframeBlindSpots),
+                  h('ul', { className: 'tc-reframe-list' }, blindSpots.map((spot, index) => h('li', {
+                    key: `blindSpot-${index}`,
+                    className: 'tc-reframe-item',
+                  }, String(spot))))));
+              }
+              if (reframeResult.rewritten) {
+                sections.push(h('div', { key: 'rewritten', className: 'tc-reframe-section tc-reframe-rewritten' },
+                  h('h4', { className: 'tc-reframe-section-title' }, text.reframeRewritten),
+                  h('p', { className: 'tc-reframe-rewritten-text' }, reframeResult.rewritten),
+                  h('button', {
+                    type: 'button',
+                    className: 'tc-btn tc-btn-primary tc-reframe-adopt',
+                    disabled: clarifyBusy || creating,
+                    onClick: () => adoptReframe(reframeResult.rewritten),
+                  }, text.reframeAdopt)));
+              }
+            }
+            reframeBlock = h('div', { className: 'tc-reframe-block' },
+              h('button', {
+                id: 'tc-reframe-button',
+                type: 'button',
+                className: 'tc-btn tc-btn-ghost',
+                disabled: reframeLoading || clarifyBusy || creating,
+                'aria-busy': reframeLoading ? 'true' : undefined,
+                onClick: () => { void requestReframe(); },
+              }, reframeLoading ? text.reframing : text.reframe),
+              reframeError
+                ? h('div', { className: 'tc-inline-error', role: 'alert' }, `${text.reframeFailed}：${reframeError}`)
+                : null,
+              reframeResult
+                ? h('div', { className: 'tc-reframe-result', 'data-reframe-result': 'true' }, ...sections)
+                : null);
+          }
+
           let clarifyPanel = null;
           if (clarify) {
             if (clarify.stage === 'questions') {
@@ -7497,6 +7703,7 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'tc-label' }, roundText(clarify.round, clarify.autoRounds))),
                 h('p', { className: 'tc-clarify-intro' }, text.clarifyIntro),
                 research ? renderResearchBlock(research, true) : null,
+                reframeBlock,
                 h('ol', { className: 'tc-questions' }, items.map((item, itemIndex) => {
                   const selectedRaw = clarifyAnswers[item.id];
                   const selectedList = Array.isArray(selectedRaw) ? selectedRaw : (selectedRaw ? [String(selectedRaw)] : []);
@@ -7643,6 +7850,7 @@ window.__ModuleLoader__.load({
                 (clarify.summary && !clarify.skipped)
                   ? h('p', { className: 'tc-clarify-intro' }, clarify.summary)
                   : null,
+                reframeBlock,
                 renderIntentCard(clarify.intent, clarify.assumptions),
                 renderSkillPicker(),
                 renderDirectivePicker(),
@@ -8656,6 +8864,14 @@ window.__ModuleLoader__.load({
             const entry = RETRO_CATEGORY_KEYS.find(([key]) => key === category);
             return entry ? (text[entry[1]] || category) : category;
           };
+          const retroAreaLabel = area => {
+            if (area === 'navigation') return text.retroAreaNavigation;
+            if (area === 'checks') return text.retroAreaChecks;
+            if (area === 'standards') return text.retroAreaStandards;
+            if (area === 'info') return text.retroAreaInfo;
+            return String(area || '');
+          };
+          const recentRetroEntries = Array.isArray(evolutionState.recentRetro) ? evolutionState.recentRetro : [];
           const evolutionDialog = evolutionOpen
             ? h('div', {
                 className: 'tc-evo-overlay',
@@ -8685,6 +8901,27 @@ window.__ModuleLoader__.load({
                   evolutionActionError
                     ? h('p', { className: 'tc-evo-error', role: 'alert' }, evolutionActionError)
                     : null,
+                  h('div', { className: 'tc-evo-section', 'data-evolution-retros': 'true' },
+                    h('span', { className: 'tc-label' }, text.evolutionRecentRetro),
+                    recentRetroEntries.length === 0
+                      ? h('p', { className: 'tc-setting-hint' }, text.evolutionEmptyRetro)
+                      : h('ul', { className: 'tc-evo-list' }, recentRetroEntries.map(entry => {
+                          const items = Array.isArray(entry?.items) ? entry.items : [];
+                          const key = String(entry?.cardId || entry?.id || entry?.title || '');
+                          return h('li', {
+                            key,
+                            className: 'tc-evo-item',
+                            'data-retro-card-id': key,
+                          },
+                            h('div', { className: 'tc-evo-item-head' },
+                              h('span', { className: 'tc-evo-item-text' }, String(entry?.title || ''))),
+                            items.length > 0
+                              ? h('ul', { className: 'tc-evo-list tc-retro-items' }, items.map((item, index) => h('li', {
+                                  key: `${key}-${index}`,
+                                  className: 'tc-evo-meta',
+                                }, `${retroAreaLabel(item?.area)}：${String(item?.text || '')}`)))
+                              : null);
+                        }))),
                   h('div', { className: 'tc-evo-section' },
                     h('div', { className: 'tc-evo-section-head' },
                       h('span', { className: 'tc-label' }, text.evolutionProblems),

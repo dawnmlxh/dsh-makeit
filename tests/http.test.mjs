@@ -1266,6 +1266,85 @@ test('evolution HTTP actions forward arguments, preserve ok flags and handle mis
   assert.deepEqual(individualState.json.categories, []);
 });
 
+test('reframe HTTP action forwards requirement, dossier, language and sessionId and preserves ok flags', async t => {
+  const { ops } = await setup(t, async () => ({ sessionId: 'sess-reframe' }));
+  const calls = [];
+  const handler = createTaskCardsHandler(ops, {
+    reframe: async payload => {
+      calls.push(payload);
+      return {
+        ok: true,
+        framings: [{ label: '说法', problem: '问题', signal: '信号' }],
+        terms: [],
+        analogies: [],
+        blindSpots: [],
+        rewritten: '重写后的需求',
+      };
+    },
+  });
+  const dossier = { terms: [{ term: '幂等', plain: '重复结果一致', askFor: '重复提交不新增' }] };
+  const ok = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'reframe',
+      requirement: '做个保存功能',
+      dossier,
+      language: 'zh',
+      sessionId: 'sess-ctx',
+    },
+  });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.ok, true);
+  assert.deepEqual(ok.json.framings, [{ label: '说法', problem: '问题', signal: '信号' }]);
+  assert.equal(ok.json.rewritten, '重写后的需求');
+  assert.deepEqual(calls[0], {
+    requirement: '做个保存功能',
+    dossier,
+    language: 'zh',
+    sessionId: 'sess-ctx',
+  });
+
+  const arrayDossier = await request(handler, {
+    method: 'POST',
+    body: { action: 'reframe', requirement: '需求', dossier: [{ x: 1 }] },
+  });
+  assert.equal(arrayDossier.status, 200, arrayDossier.text);
+  assert.equal(arrayDossier.json.ok, true);
+  assert.equal(calls[1].dossier, null);
+  assert.equal(calls[1].sessionId, undefined);
+
+  const failing = createTaskCardsHandler(ops, {
+    reframe: async () => ({ ok: false, error: '当前默认模型不可用，请到设置里选择需求澄清模型' }),
+  });
+  const unavailable = await request(failing, {
+    method: 'POST',
+    body: { action: 'reframe', requirement: '需求' },
+  });
+  assert.equal(unavailable.status, 200, unavailable.text);
+  assert.deepEqual(unavailable.json, {
+    ok: false,
+    error: '当前默认模型不可用，请到设置里选择需求澄清模型',
+  });
+
+  const throwing = createTaskCardsHandler(ops, {
+    reframe: async () => { throw new Error('模型调用失败'); },
+  });
+  const thrown = await request(throwing, {
+    method: 'POST',
+    body: { action: 'reframe', requirement: '需求' },
+  });
+  assert.equal(thrown.status, 200, thrown.text);
+  assert.deepEqual(thrown.json, { ok: false, error: '模型调用失败' });
+
+  const missing = await request(createTaskCardsHandler(ops), {
+    method: 'POST',
+    body: { action: 'reframe', requirement: '需求' },
+  });
+  assert.equal(missing.status, 200, missing.text);
+  assert.equal(missing.json.ok, false);
+  assert.match(missing.json.error, /换个说法/);
+});
+
 test('create HTTP action forwards clarifyStats to the persisted card', async t => {
   const { store, handler } = await setup(t, async () => ({ sessionId: 'sess-clarify-stats' }));
   const created = await request(handler, {

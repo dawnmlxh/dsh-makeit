@@ -22,7 +22,10 @@ import {
   combineAnswersIntoRequirement,
   normalizeClarifyHistory,
   normalizeUiLanguage,
+  buildReframePrompt,
+  parseReframeResponse,
 } from './lib/clarify.js';
+import { buildRetroPrompt, parseRetroResponse } from './lib/retro.js';
 import { researchRequirement, normalizeResearch, researchCacheKey, runMultiRoundResearch } from './lib/research.js';
 import { createSttService } from './lib/stt.js';
 import { createAttachmentRegistry, readHostAttachmentLimits } from './lib/attachments.js';
@@ -216,6 +219,7 @@ const PUBLIC_CARD_SCHEMA = {
     research: { type: 'json', required: true },
     reworkBrief: { type: 'json', required: true },
     reworkCategoryCounts: { type: 'json' },
+    retroNote: { type: 'json' },
     acceptanceItems: { type: 'json' },
     acceptance: { type: 'json' },
     createdAt: { type: 'number', required: true },
@@ -1092,6 +1096,30 @@ export function apply(ctx, config = {}) {
         now: Date.now,
       });
     },
+    generateRetroNote: async ({ card, feedback = '', sessionId } = {}) => {
+      try {
+        const active = currentSettings();
+        const targetSessionId = (typeof sessionId === 'string' && sessionId.trim())
+          || (Array.isArray(card?.sessions) && card.sessions.length > 0 ? card.sessions[card.sessions.length - 1] : '');
+        if (typeof clarifyGenerate !== 'function' || !clarifyModel.available(targetSessionId)) return null;
+        const promptCard = card && typeof card === 'object'
+          ? { ...card, ...(feedback ? { lastFeedback: feedback } : {}) }
+          : { title: '', requirement: '', lastFeedback: feedback };
+        const language = normalizeUiLanguage(active.uiLanguage, 'zh');
+        const prompt = buildRetroPrompt({ card: promptCard, language });
+        const generated = await clarifyGenerate({
+          ...prompt,
+          maxTokens: 900,
+          timeoutMs: active.modelTimeoutMs,
+          purpose: 'retro',
+          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        });
+        const text = typeof generated === 'string' ? generated : generated?.text;
+        return parseRetroResponse(text);
+      } catch {
+        return null;
+      }
+    },
   });
 
   // 需求澄清与自动完成判断分别使用独立模型通道（都基于 agentDefaultModel + llm.stream）。
@@ -1156,6 +1184,43 @@ export function apply(ctx, config = {}) {
     return clarifyModel.generate({ ...args, ...(sessionId ? { sessionId } : {}) });
   };
   const judgeGenerate = args => judgeModel.generate(args);
+
+  const reframe = async ({ requirement, dossier, language, sessionId } = {}) => {
+    try {
+      const active = currentSettings();
+      const requirementText = cleanText(requirement, { field: '需求描述', max: MAX_REQUIREMENT_CHARS, required: true });
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available(sessionId)) {
+        throw new Error(sessionId
+          ? '当前会话模型和默认模型均不可用，请到设置里选择需求澄清模型'
+          : '当前默认模型不可用，请到设置里选择需求澄清模型');
+      }
+      const lang = normalizeUiLanguage(language, normalizeUiLanguage(active.uiLanguage, 'zh'));
+      const prompt = buildReframePrompt({
+        requirement: requirementText,
+        dossier: dossier && typeof dossier === 'object' && !Array.isArray(dossier) ? dossier : null,
+        language: lang,
+      });
+      const generated = await clarifyGenerate({
+        ...prompt,
+        maxTokens: 1800,
+        timeoutMs: active.modelTimeoutMs,
+        purpose: 'reframe',
+        ...(sessionId ? { sessionId } : {}),
+      });
+      const text = typeof generated === 'string' ? generated : generated?.text;
+      const parsed = parseReframeResponse(text);
+      if (parsed.framings.length === 0
+        && parsed.terms.length === 0
+        && parsed.analogies.length === 0
+        && parsed.blindSpots.length === 0
+        && !parsed.rewritten) {
+        throw new Error('换个说法没有拿到可用内容，请重试');
+      }
+      return { ok: true, ...parsed };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
 
   const EVOLUTION_CATEGORY_LABELS = {
     requirement: '需求理解错',
@@ -1897,7 +1962,18 @@ export function apply(ctx, config = {}) {
       const cards = await store.list({ includeDeleted: false });
       const categories = await evolution.aggregateCategories(cards);
       const state = await evolution.getState();
-      return { categories, proposals: state.proposals, rules: state.rules };
+      const recentRetro = (Array.isArray(cards) ? cards : [])
+        .filter(card => card && card.retroNote && Array.isArray(card.retroNote.items) && card.retroNote.items.length > 0)
+        .slice()
+        .sort((left, right) => (Number(right.retroNote.at) || 0) - (Number(left.retroNote.at) || 0))
+        .slice(0, 10)
+        .map(card => ({
+          cardId: card.id,
+          title: card.title,
+          at: Number.isFinite(card.retroNote.at) ? card.retroNote.at : 0,
+          items: card.retroNote.items.map(item => ({ area: item.area, text: item.text })),
+        }));
+      return { categories, proposals: state.proposals, rules: state.rules, recentRetro };
     },
     generateProposals: ({ sessionId } = {}) => evolutionGenerateProposals(sessionId),
     acceptProposal: async ({ id } = {}) => {
@@ -1953,6 +2029,7 @@ export function apply(ctx, config = {}) {
     skillCatalog: async () => ({ skills: await scanSkills() }),
     skillRanker,
     skillDetail,
+    reframe,
     stt: sttService,
     environmentCheck: () => environmentCheck({ settings: currentSettings(), sttService }),
     evolution: evolutionHandlers,
@@ -1993,7 +2070,8 @@ export function apply(ctx, config = {}) {
 export { buildInitialPrompt, buildRevisionPrompt, TaskCardStore } from './lib/store.js';
 export { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
 export { createTaskCardsHandler } from './lib/http.js';
-export { clarifyRequirement, buildClarifyPrompt, parseClarifyOutput } from './lib/clarify.js';
+export { clarifyRequirement, buildClarifyPrompt, parseClarifyOutput, buildReframePrompt, parseReframeResponse } from './lib/clarify.js';
+export { buildRetroPrompt, parseRetroResponse, normalizeRetroNote } from './lib/retro.js';
 export { judgeCompletion, analyzeSessionEvents, buildJudgePrompt, parseJudgeOutput, extractHumanPrompts, lastExplicitTaskAction } from './lib/judge.js';
 export { SessionPerceptor } from './lib/perception.js';
 export { EvolutionStore } from './lib/evolution.js';

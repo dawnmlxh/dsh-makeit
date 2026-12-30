@@ -2142,6 +2142,14 @@ test('final prompt asks for a demonstrable narrow path and small experiments', (
   assert.match(prompt, /2\. 能用小实验定下来的选择（选库、配色、布局等），自己先试一小下、按看到的结果选更好的并在完成说明里说明；纯偏好遵循已确认边界。/);
 });
 
+test('initial prompt includes TDD red-green checks and manual verification steps', () => {
+  const prompt = buildInitialPromptText({ id: 'tc-tdd', title: 'TDD 执行', requirement: '做一个页面' });
+  assert.match(prompt, /5\. 对能自动检查的验收点，先写一个会失败的检查（红），再做最小实现让它通过（绿），最后完整复跑所有改动相关检查并把输出写进验证记录；无法自动检查的验收点（文档、设计、图片等）写出可照着执行的核对步骤并记录实际结果。/);
+  assert.match(prompt, /6\. 完成前，对每条验收点调用 makeit 的 evidence 动作挂上可核对证据/);
+  assert.match(prompt, /7\. 调用 makeit complete 时，summary 里附「验证记录」/);
+  assert.match(prompt, /10\. 结束后向用户简要说明改动、验证结果和仍存在的限制。/);
+});
+
 test('initial and revision prompts require per-item evidence and verification records', async t => {
   const { store } = await makeStore(t);
   const card = await store.create({ title: '验证记录', requirement: '做一个页面' });

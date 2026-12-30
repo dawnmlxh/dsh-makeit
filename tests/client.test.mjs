@@ -5146,3 +5146,178 @@ test('zh and en dictionaries expose the same research reframing keys with matchi
     assert.deepEqual(placeholdersOf(enBlock, key), placeholdersOf(zhBlock, key), `placeholders match for ${key}`);
   }
 });
+
+test('clarify panel reframe posts dossier/session, shows loading, renders sections with safe source link and adopts rewritten text', async () => {
+  const requests = [];
+  const research = {
+    status: 'ok',
+    at: 1,
+    sources: [{ url: 'https://example.com/doc', title: '文档' }],
+    dossier: {
+      terms: [{ term: '幂等', plain: '重复执行结果一致', askFor: '重复提交不新增记录', sourceUrl: 'https://example.com/doc' }],
+    },
+  };
+  let mode = 'defer';
+  let resolveReframe = null;
+  const boot = bootClient({
+    cards: [],
+    services: {
+      sessions: { list: { getSnapshot: () => ({ current: 'sess-reframe' }) } },
+    },
+    onAction: body => {
+      requests.push(body);
+      if (body.action === 'clarify') {
+        return {
+          ok: true,
+          status: 'needs_clarification',
+          round: 1,
+          questions: ['保存冲突怎么处理？'],
+          questionItems: [{ id: 'q1', question: '保存冲突怎么处理？' }],
+          research,
+        };
+      }
+      if (body.action === 'reframe') {
+        if (mode === 'fail') return { ok: false, error: '模型不可用' };
+        if (mode === 'defer') {
+          return new Promise(resolve => { resolveReframe = resolve; });
+        }
+        return {
+          ok: true,
+          framings: [{ label: '候选说法', problem: '问题描述', signal: '出现信号' }],
+          terms: [{ term: '幂等', plain: '重复提交结果一致', askFor: '重复提交不新增记录', sourceUrl: 'https://example.com/doc' }],
+          analogies: [{ field: '收银台', carries: '先确认再写入', breaks: '并发不适用' }],
+          blindSpots: ['数据存在哪'],
+          rewritten: '第二次重写后的需求',
+        };
+      }
+      if (body.action === 'skillCatalog') return { skills: [] };
+      if (body.action === 'previewPrompt') {
+        return { ok: true, prompt_token_count: 10, prompt_token_approx: false, prompt_preview: 'P', prompt_preview_truncated: false };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.props?.id === 'tc-requirement-input')[0], '模糊需求');
+  boot.submit(composeForm(boot));
+  await boot.settle(4);
+  let tree = boot.tree();
+  assert.match(textOf(tree), /保存冲突怎么处理/);
+  let button = findAll(tree, node => node.props?.id === 'tc-reframe-button')[0];
+  assert.ok(button);
+  assert.equal(textOf(button), '换个说法');
+
+  boot.click(button);
+  await boot.settle(3);
+  const reframeCalls = requests.filter(call => call.action === 'reframe');
+  assert.equal(reframeCalls.length, 1);
+  assert.deepEqual(reframeCalls[0], {
+    action: 'reframe',
+    requirement: '模糊需求',
+    language: 'zh',
+    dossier: research.dossier,
+    sessionId: 'sess-reframe',
+  });
+  tree = boot.tree();
+  button = findAll(tree, node => node.props?.id === 'tc-reframe-button')[0];
+  assert.equal(textOf(button), '在想换个说法…');
+  assert.equal(button.props.disabled, true);
+
+  resolveReframe({
+    ok: true,
+    framings: [{ label: '候选说法', problem: '问题描述', signal: '出现信号' }],
+    terms: [{ term: '幂等', plain: '重复提交结果一致', askFor: '重复提交不新增记录', sourceUrl: 'https://example.com/doc' }],
+    analogies: [{ field: '收银台', carries: '先确认再写入', breaks: '并发不适用' }],
+    blindSpots: ['数据存在哪'],
+    rewritten: '第一次重写后的需求',
+  });
+  await boot.settle(5);
+  tree = boot.tree();
+  const result = findAll(tree, node => node.props?.['data-reframe-result'] === 'true')[0];
+  assert.ok(result, 'reframe result card renders');
+  const resultText = textOf(result);
+  assert.match(resultText, /候选说法/);
+  assert.match(resultText, /候选说法/);
+  assert.match(resultText, /问题描述/);
+  assert.match(resultText, /出现信号/);
+  assert.match(resultText, /幂等/);
+  assert.match(resultText, /重复提交结果一致/);
+  assert.match(resultText, /重复提交不新增记录/);
+  assert.match(resultText, /收银台/);
+  assert.match(resultText, /先确认再写入/);
+  assert.match(resultText, /并发不适用/);
+  assert.match(resultText, /数据存在哪/);
+  assert.match(resultText, /第一次重写后的需求/);
+  const sourceLink = findAll(result, node => node.type === 'a')[0];
+  assert.ok(sourceLink);
+  assert.equal(sourceLink.props.href, 'https://example.com/doc');
+  assert.equal(sourceLink.props.target, '_blank');
+  assert.equal(sourceLink.props.rel, 'noopener noreferrer');
+
+  const adopt = findAll(result, node => node.type === 'button' && textOf(node) === '采用这段描述')[0];
+  assert.ok(adopt);
+  boot.click(adopt);
+  await boot.settle(3);
+  assert.equal(findAll(boot.tree(), node => node.props?.id === 'tc-requirement-input')[0].props.value, '第一次重写后的需求');
+
+  // 失败显示错误且可重试；重试成功后结果刷新。
+  mode = 'fail';
+  button = findAll(boot.tree(), node => node.props?.id === 'tc-reframe-button')[0];
+  assert.equal(button.props.disabled, false);
+  boot.click(button);
+  await boot.settle(4);
+  tree = boot.tree();
+  assert.match(textOf(tree), /换个说法失败：模型不可用/);
+  assert.equal(findAll(tree, node => node.props?.['data-reframe-result'] === 'true').length, 0);
+  button = findAll(tree, node => node.props?.id === 'tc-reframe-button')[0];
+  assert.equal(button.props.disabled, false);
+  assert.equal(textOf(button), '换个说法');
+
+  mode = 'success';
+  boot.click(button);
+  await boot.settle(4);
+  tree = boot.tree();
+  const retried = findAll(tree, node => node.props?.['data-reframe-result'] === 'true')[0];
+  assert.ok(retried, 'retry renders result again');
+  assert.match(textOf(retried), /第二次重写后的需求/);
+  assert.equal(requests.filter(call => call.action === 'reframe').length, 3);
+  boot.unmount();
+});
+
+test('evolution dialog renders recent retrospectives with card titles and area labels', async () => {
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => {
+      if (body.action === 'evolutionState') {
+        return {
+          ok: true,
+          categories: [],
+          proposals: [],
+          rules: [],
+          recentRetro: [{
+            cardId: 'retro-card-1',
+            title: '保存页任务',
+            at: 1_700_000_000_000,
+            items: [
+              { area: 'checks', text: '先写失败测试再实现' },
+              { area: 'info', text: '先查项目约定文档' },
+            ],
+          }],
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '复盘与改进')[0]);
+  await boot.settle(5);
+  const dialog = findAll(boot.tree(), node => node.props?.['data-evolution-dialog'] === 'true')[0];
+  assert.ok(dialog);
+  const dialogText = textOf(dialog);
+  assert.match(dialogText, /最近回顾/);
+  assert.match(dialogText, /保存页任务/);
+  assert.match(dialogText, /自动检查：先写失败测试再实现/);
+  assert.match(dialogText, /信息获取：先查项目约定文档/);
+  assert.equal(findAll(dialog, node => node.props?.['data-retro-card-id'] === 'retro-card-1').length, 1);
+  boot.unmount();
+});

@@ -898,3 +898,151 @@ test('clarify reports both session and default unavailable when every model fail
   const store = new TaskCardStore({ file: join(dir, 'cards.json') });
   assert.deepEqual(await store.list({ includeDeleted: true }), []);
 });
+
+test('reframe follows the current session model, normalizes output and reports unavailable models', async t => {
+  const seen = [];
+  const llm = {
+    listProviders: () => [
+      { id: 'session-provider', name: 'Session Provider' },
+      { id: 'host-provider', name: 'Host Provider' },
+    ],
+    listModels: async provider => (provider === 'session-provider'
+      ? [{ id: 'session-model', name: 'Session Model' }]
+      : [{ id: 'host-model', name: 'Host Model' }]),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream(options) {
+      seen.push({ provider: options.provider, model: options.model, sessionId: options.sessionId });
+      return (async function* () {
+        yield {
+          type: 'text-delta',
+          index: 0,
+          text: JSON.stringify({
+            framings: [{ label: '重复提交问题', problem: '提交两次会多存一条', signal: '用户说「别重复保存」' }],
+            terms: [{ term: '幂等', plain: '重复操作结果一致', askFor: '重复提交不新增记录', sourceUrl: 'javascript:alert(1)' }],
+            analogies: [{ field: '收银台', carries: '先确认再写入', breaks: '并发场景不同' }],
+            blindSpots: ['失败时怎么提示'],
+            rewritten: '做一个幂等保存：重复点击保存不新增第二条记录。',
+          }),
+        };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const { handler } = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'host-provider', model: 'host-model' }) },
+      agents: {
+        get: id => (id === 'sess-reframe'
+          ? { model: { current: () => ({ provider: 'session-provider', model: 'session-model' }) } }
+          : undefined),
+      },
+    },
+  });
+  const res = await request(handler, {
+    action: 'reframe',
+    requirement: '做个保存功能',
+    dossier: { terms: [{ term: '幂等', plain: '重复操作结果一致', askFor: '重复提交不新增记录' }] },
+    language: 'zh',
+    sessionId: 'sess-reframe',
+  });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.deepEqual(res.json.framings, [{ label: '重复提交问题', problem: '提交两次会多存一条', signal: '用户说「别重复保存」' }]);
+  assert.deepEqual(res.json.terms, [{
+    term: '幂等',
+    plain: '重复操作结果一致',
+    askFor: '重复提交不新增记录',
+    sourceUrl: '',
+  }]);
+  assert.deepEqual(res.json.analogies, [{ field: '收银台', carries: '先确认再写入', breaks: '并发场景不同' }]);
+  assert.deepEqual(res.json.blindSpots, ['失败时怎么提示']);
+  assert.equal(res.json.rewritten, '做一个幂等保存：重复点击保存不新增第二条记录。');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].provider, 'session-provider');
+  assert.equal(seen[0].model, 'session-model');
+  assert.equal(seen[0].sessionId, 'sess-reframe');
+
+  const noModel = await bootPlugin(t, { config: { researchEnabled: false }, services: {} });
+  const unavailable = await request(noModel.handler, {
+    action: 'reframe',
+    requirement: '做一个页面',
+    language: 'zh',
+  });
+  assert.equal(unavailable.status, 200, unavailable.text);
+  assert.deepEqual(unavailable.json, {
+    ok: false,
+    error: '当前默认模型不可用，请到设置里选择需求澄清模型',
+  });
+  const sessionUnavailable = await request(noModel.handler, {
+    action: 'reframe',
+    requirement: '做一个页面',
+    language: 'zh',
+    sessionId: 'sess-missing',
+  });
+  assert.equal(sessionUnavailable.status, 200, sessionUnavailable.text);
+  assert.deepEqual(sessionUnavailable.json, {
+    ok: false,
+    error: '当前会话模型和默认模型均不可用，请到设置里选择需求澄清模型',
+  });
+});
+
+test('approve generates retroNote with the current model, persists it and returns recent retros in evolutionState', async t => {
+  const llm = {
+    listProviders: () => [{ id: 'host-provider', name: 'Host Provider' }],
+    listModels: async () => [{ id: 'host-model', name: 'Host Model' }],
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream() {
+      return (async function* () {
+        yield {
+          type: 'text-delta',
+          index: 0,
+          text: JSON.stringify({
+            items: [
+              { area: 'checks', text: '先写失败测试再实现' },
+              { area: 'invalid', text: '非法类别应丢弃' },
+            ],
+          }),
+        };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const booted = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'host-provider', model: 'host-model' }) },
+    },
+  });
+  const store = new TaskCardStore({ file: join(booted.dir, 'cards.json') });
+  const card = await store.create({ title: '保存页任务', requirement: '做一个保存页', sessionId: 'sess-work' });
+  const approved = await request(booted.handler, { action: 'approve', id: card.id, sessionId: 'sess-current' });
+  assert.equal(approved.status, 200, approved.text);
+  assert.equal(approved.json.ok, true);
+  assert.equal(approved.json.card.completed, true);
+  assert.equal(approved.json.card.retroNote.items.length, 1);
+  assert.deepEqual(approved.json.card.retroNote.items, [{ area: 'checks', text: '先写失败测试再实现' }]);
+  assert.equal(typeof approved.json.card.retroNote.at, 'number');
+
+  const reloaded = await store.get(card.id);
+  assert.deepEqual(reloaded.retroNote, approved.json.card.retroNote);
+  const state = await request(booted.handler, { action: 'evolutionState' });
+  assert.equal(state.status, 200, state.text);
+  assert.equal(state.json.ok, true);
+  assert.equal(state.json.recentRetro.length, 1);
+  assert.equal(state.json.recentRetro[0].cardId, card.id);
+  assert.equal(state.json.recentRetro[0].title, '保存页任务');
+  assert.deepEqual(state.json.recentRetro[0].items, [{ area: 'checks', text: '先写失败测试再实现' }]);
+
+  // 无可用模型时回顾生成失败，但人工终审主流程照常成功。
+  const noModel = await bootPlugin(t, { config: { researchEnabled: false }, services: {} });
+  const store2 = new TaskCardStore({ file: join(noModel.dir, 'cards.json') });
+  const card2 = await store2.create({ title: '无模型回顾', requirement: '做一个页面' });
+  const approved2 = await request(noModel.handler, { action: 'approve', id: card2.id });
+  assert.equal(approved2.status, 200, approved2.text);
+  assert.equal(approved2.json.ok, true);
+  assert.equal(approved2.json.card.completed, true);
+  assert.equal(approved2.json.card.retroNote, null);
+});
