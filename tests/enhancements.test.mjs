@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -169,6 +169,56 @@ test('work job manager enforces configurable concurrency (default 3), queues res
     assert.ok(maxSeen <= 3);
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('work job createCardFromJob passes clarifyStats computed from clarifyHistory', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-job-clarify-stats-'));
+  try {
+    const file = join(dir, 'work-jobs.json');
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      jobs: [{
+        id: 'job-clarify-stats',
+        title: '统计作业',
+        requirement: '原始需求',
+        status: 'review',
+        stage: 'awaiting_confirm',
+        progress: 100,
+        clarifyHistory: [
+          {
+            questions: [{ id: 'q1', question: '平台？' }, { id: 'q2', question: '离线？' }],
+            answers: { q1: '桌面', q2: '要离线' },
+          },
+          { questions: ['颜色？', '字体？', '布局？'], answer: '蓝色' },
+        ],
+        refinedRequirement: '确认后的需求',
+        recommendedSkills: [],
+        skillRecommendations: [],
+        intent: { goal: '', problem: '', deliverable: '', notDoing: [] },
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+    }), 'utf8');
+    const manager = new WorkJobManager({ file, getConcurrency: () => 1 });
+    await manager.load();
+    let captured = null;
+    const result = await manager.createCardFromJob('job-clarify-stats', {
+      requirement: '确认后的需求',
+      operations: {
+        create: async options => {
+          captured = options;
+          return { card: { id: 'card-job-stats' }, sessionId: null };
+        },
+      },
+    });
+    assert.ok(captured, 'operations.create called');
+    assert.deepEqual(captured.clarifyStats, { rounds: 2, questions: 5 });
+    assert.equal(captured.originalRequirement, '原始需求');
+    assert.equal(result.job.status, 'done');
+    manager.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

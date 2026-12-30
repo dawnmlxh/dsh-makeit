@@ -230,6 +230,7 @@ const PUBLIC_CARD_SCHEMA = {
     autoCheck: { type: 'json' },
     skills: { type: 'array', required: true, items: { type: 'string' } },
     notDoing: { type: 'json' },
+    clarifyStats: { type: 'json' },
     directiveMode: { type: 'string', required: true },
     directiveText: { type: 'string', required: true },
     directiveStatus: { type: 'string', required: true },

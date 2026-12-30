@@ -1195,6 +1195,7 @@ window.__ModuleLoader__.load({
         retroFirstPassRate: '一次通过率 {rate}%（{firstPass}/{done}）',
         retroAvgRework: '平均返工 {avg} 次',
         retroTopCategories: '常见返工：{categories}',
+        retroClarify: '澄清 平均 {rounds} 轮 / 每轮 {q} 题',
         retroCategoryRequirement: '需求理解错',
         retroCategoryVerification: '没验证或没说清怎么验',
         retroCategoryIncompleteFix: '返工没修全',
@@ -1863,6 +1864,7 @@ window.__ModuleLoader__.load({
         retroFirstPassRate: 'First-pass {rate}% ({firstPass}/{done})',
         retroAvgRework: 'Avg rework {avg}',
         retroTopCategories: 'Common rework: {categories}',
+        retroClarify: 'Clarify avg {rounds} rounds / {q} questions per round',
         retroCategoryRequirement: 'Requirement misunderstanding',
         retroCategoryVerification: 'No verification / unclear how to verify',
         retroCategoryIncompleteFix: 'Rework incomplete',
@@ -4571,6 +4573,13 @@ window.__ModuleLoader__.load({
             setNotice('');
             try {
               const attachmentResult = buildAttachmentResult(attachmentsDraftRef.current, attachmentLimitsRef.current);
+              const clarifyHistory = clarify && Array.isArray(clarify.history) ? clarify.history : [];
+              const clarifyStats = {
+                rounds: clarifyHistory.length,
+                questions: clarifyHistory.reduce((sum, round) => (
+                  sum + (round && typeof round === 'object' && Array.isArray(round.questions) ? round.questions.length : 0)
+                ), 0),
+              };
               const payload = {
                 action: 'create',
                 language: lang,
@@ -4580,6 +4589,7 @@ window.__ModuleLoader__.load({
                   : requirement,
                 clarified: options.clarified === true,
                 notDoing: Array.isArray(options.notDoing) ? options.notDoing : [],
+                clarifyStats,
                 start: form.start,
                 ...launchConfig,
                 ...(Array.isArray(skillDraft) && skillDraft.length > 0 ? { skills: skillDraft } : {}),
@@ -8068,6 +8078,25 @@ window.__ModuleLoader__.load({
             .filter(item => item.count >= 2)
             .sort((left, right) => right.count - left.count || left.index - right.index)
             .slice(0, 3);
+          // 澄清统计：只统计存在 clarifyStats.rounds > 0 的活动卡片；无此类卡片时整段不显示。
+          let retroClarifyCount = 0;
+          let retroClarifyRoundsSum = 0;
+          let retroClarifyQuestionsSum = 0;
+          for (const card of activeCards) {
+            const stats = card && card.clarifyStats && typeof card.clarifyStats === 'object' && !Array.isArray(card.clarifyStats)
+              ? card.clarifyStats
+              : null;
+            const rounds = stats ? Number(stats.rounds) : 0;
+            if (!Number.isFinite(rounds) || rounds <= 0) continue;
+            const questions = Number(stats.questions);
+            retroClarifyCount += 1;
+            retroClarifyRoundsSum += rounds;
+            retroClarifyQuestionsSum += Number.isFinite(questions) && questions > 0 ? questions : 0;
+          }
+          const retroClarifyAvgRounds = retroClarifyCount > 0 ? (retroClarifyRoundsSum / retroClarifyCount).toFixed(1) : null;
+          const retroClarifyAvgQuestions = retroClarifyCount > 0 && retroClarifyRoundsSum > 0
+            ? (retroClarifyQuestionsSum / retroClarifyRoundsSum).toFixed(1)
+            : null;
           const retroText = retroDone > 0
             ? `${text.retroSummary}${lang === 'en' ? ': ' : '：'}${fillTemplate(text.retroFirstPassRate, {
                 rate: retroRate,
@@ -8080,6 +8109,10 @@ window.__ModuleLoader__.load({
                         .map(item => `${text[item.labelKey]} ×${item.count}`)
                         .join(lang === 'en' ? ', ' : '、'),
                     })}`
+                  : ''
+              }${
+                retroClarifyAvgRounds !== null && retroClarifyAvgQuestions !== null
+                  ? `· ${fillTemplate(text.retroClarify, { rounds: retroClarifyAvgRounds, q: retroClarifyAvgQuestions })}`
                   : ''
               }`
             : '';

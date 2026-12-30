@@ -710,6 +710,64 @@ test('client top overview renders the retro summary for active cards', async () 
   boot.unmount();
 });
 
+test('client retro summary adds clarify rounds/questions averages only when rounds > 0 exist', async () => {
+  const cardA = summaryCard({
+    id: 'clarify-retro-1', title: '卡 A', requirement: '需求',
+    completed: true, humanApproved: true, machineVerified: true, rejectedCount: 0,
+    reworkCategoryCounts: { requirement: 2 },
+    clarifyStats: { rounds: 2, questions: 5 },
+  });
+  const cardB = summaryCard({
+    id: 'clarify-retro-2', title: '卡 B', requirement: '需求',
+    completed: true, humanApproved: true, machineVerified: true, rejectedCount: 1,
+    reworkCategoryCounts: { requirement: 1, verification: 2 },
+    clarifyStats: { rounds: 1, questions: 2 },
+  });
+  const archived = summaryCard({
+    id: 'clarify-retro-archived', title: '归档', requirement: '需求',
+    completed: true, archived: true, rejectedCount: 0,
+    reworkCategoryCounts: { requirement: 9 },
+    clarifyStats: { rounds: 10, questions: 100 },
+  });
+  const trashed = summaryCard({
+    id: 'clarify-retro-trashed', title: '回收站', requirement: '需求',
+    completed: true, deletedAt: 123, rejectedCount: 0,
+    clarifyStats: { rounds: 10, questions: 100 },
+  });
+  const zeroRounds = summaryCard({
+    id: 'clarify-retro-zero', title: '零轮', requirement: '需求',
+    completed: false, rejectedCount: 0,
+    clarifyStats: { rounds: 0, questions: 9 },
+  });
+  const boot = bootClient({ cards: [cardA, cardB, archived, trashed, zeroRounds] });
+  await boot.settle();
+  const line = findAll(boot.tree(), node => hasClass(node, 'tc-retro-summary'))[0];
+  assert.ok(line);
+  assert.equal(
+    textOf(line),
+    '复盘：一次通过率 50%（1/2）· 平均返工 0.5 次· 常见返工：需求理解错 ×3、没验证或没说清怎么验 ×2· 澄清 平均 1.5 轮 / 每轮 2.3 题',
+  );
+  const dicts = boot.dicts();
+  assert.equal(dicts.zh.retroClarify, '澄清 平均 {rounds} 轮 / 每轮 {q} 题');
+  assert.equal(dicts.en.retroClarify, 'Clarify avg {rounds} rounds / {q} questions per round');
+  boot.unmount();
+
+  const zeroBoot = bootClient({
+    cards: [summaryCard({
+      id: 'clarify-retro-only-zero', title: '只有零轮', requirement: '需求',
+      completed: true, humanApproved: true, machineVerified: true, rejectedCount: 0,
+      reworkCategoryCounts: { requirement: 2 },
+      clarifyStats: { rounds: 0, questions: 6 },
+    })],
+  });
+  await zeroBoot.settle();
+  const zeroLine = findAll(zeroBoot.tree(), node => hasClass(node, 'tc-retro-summary'))[0];
+  assert.ok(zeroLine);
+  assert.equal(textOf(zeroLine).includes('澄清 平均'), false);
+  assert.match(textOf(zeroLine), /复盘：一次通过率 100%（1\/1）· 平均返工 0.0 次· 常见返工：需求理解错 ×2/);
+  zeroBoot.unmount();
+});
+
 test('client hides the retro summary when no active card is completed', async () => {
   const boot = bootClient({
     cards: [summaryCard({
@@ -4182,6 +4240,98 @@ test('client confirm review previews prompt tokens with debounce and approx/fail
   boot.change(findAll(boot.tree(), node => node.type === 'textarea' && node.props.id === 'tc-clarified-input')[0], '失败需求');
   await boot.advanceTimers(400);
   assert.match(textOf(previewLine()), /预计提示词 Token：—/);
+  boot.unmount();
+});
+
+test('client confirm create sends clarifyStats for two clarification rounds (object and string questions)', async () => {
+  const calls = [];
+  let clarifyRound = 0;
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => {
+      calls.push(body);
+      if (body.action === 'clarify') {
+        clarifyRound += 1;
+        if (clarifyRound === 1) {
+          return {
+            status: 'needs_clarification', round: 1, maxRounds: 3,
+            questions: ['目标平台？', '要不要离线？'],
+            questionItems: [
+              { id: 'q1', question: '目标平台？' },
+              { id: 'q2', question: '要不要离线？' },
+            ],
+            skillRecommendations: [], recommendedSkills: [],
+          };
+        }
+        if (clarifyRound === 2) {
+          return {
+            status: 'needs_clarification', round: 2, maxRounds: 3,
+            questions: ['主色？', '字体？', '布局？'],
+            questionItems: [
+              { id: 'q3', question: '主色？' },
+              { id: 'q4', question: '字体？' },
+              { id: 'q5', question: '布局？' },
+            ],
+            skillRecommendations: [], recommendedSkills: [],
+          };
+        }
+        return {
+          status: 'clear',
+          refinedRequirement: '最终网页需求',
+          summary: '已对齐',
+          intent: { goal: '目标', problem: '问题', deliverable: '网页', notDoing: [] },
+          assumptions: [],
+          skillRecommendations: [],
+          recommendedSkills: [],
+        };
+      }
+      if (body.action === 'skillCatalog') return { ok: true, skills: [] };
+      if (body.action === 'rankSkills') {
+        return { ok: true, items: [], total: 0, count: 8, offset: 0, reranked: false, rerankError: '', skillRecommendations: [], recommendedSkills: [] };
+      }
+      if (body.action === 'previewPrompt') {
+        return { ok: true, prompt_token_count: 1, prompt_token_approx: false, prompt_preview: 'P', prompt_preview_truncated: false };
+      }
+      if (body.action === 'create') {
+        return {
+          ok: true,
+          card: summaryCard({ id: 'card-clarify-stats', title: '统计卡', requirement: body.requirement, clarifyStats: body.clarifyStats }),
+          sessionId: null,
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await boot.settle();
+  boot.change(findAll(boot.tree(), node => node.props?.id === 'tc-requirement-input')[0], '做个网页');
+  boot.submit(findAll(boot.tree(), node => node.type === 'form' && hasClass(node, 'tc-compose'))[0]);
+  await boot.settle(6);
+
+  // 第一轮：逐题填写（history[0].questions 为对象数组，共 2 题）。
+  let tree = boot.tree();
+  boot.change(findAll(tree, node => node.props?.id === 'tc-clarify-free-0')[0], '桌面');
+  boot.change(findAll(boot.tree(), node => node.props?.id === 'tc-clarify-free-1')[0], '要离线');
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '提交回答，继续澄清')[0]);
+  await boot.settle(6);
+
+  // 第二轮：只填整体回答（history[1].questions 为字符串数组，共 3 题）。
+  tree = boot.tree();
+  boot.change(findAll(tree, node => node.props?.id === 'tc-clarify-answer')[0], '1. 蓝色 2. 黑体 3. 单列');
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '提交回答，继续澄清')[0]);
+  await boot.settle(6);
+
+  const confirm = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '确认并创建任务卡片')[0];
+  assert.ok(confirm, 'review confirm button present');
+  boot.click(confirm);
+  await waitForBoot(boot, () => calls.some(call => call.action === 'create'));
+  const clarifyCalls = calls.filter(call => call.action === 'clarify');
+  assert.equal(clarifyCalls[1].history.length, 1);
+  assert.equal(clarifyCalls[2].history.length, 2);
+  assert.deepEqual(clarifyCalls[2].history.map(round => round.questions.length), [2, 3]);
+  assert.ok(clarifyCalls[2].history[0].questions.every(question => typeof question === 'object'));
+  assert.ok(clarifyCalls[2].history[1].questions.every(question => typeof question === 'string'));
+  const createCall = calls.find(call => call.action === 'create');
+  assert.deepEqual(createCall.clarifyStats, { rounds: 2, questions: 5 });
   boot.unmount();
 });
 

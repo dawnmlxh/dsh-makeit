@@ -1265,3 +1265,24 @@ test('evolution HTTP actions forward arguments, preserve ok flags and handle mis
   assert.equal(individualState.json.ok, true);
   assert.deepEqual(individualState.json.categories, []);
 });
+
+test('create HTTP action forwards clarifyStats to the persisted card', async t => {
+  const { store, handler } = await setup(t, async () => ({ sessionId: 'sess-clarify-stats' }));
+  const created = await request(handler, {
+    method: 'POST',
+    body: {
+      action: 'create',
+      title: '澄清统计卡',
+      requirement: '做一个页面',
+      clarifyStats: { rounds: 2, questions: 5 },
+    },
+  });
+  assert.equal(created.status, 200, created.text);
+  assert.equal(created.json.ok, true);
+  assert.deepEqual(created.json.card.clarifyStats, { rounds: 2, questions: 5 });
+  const stored = await store.get(created.json.card.id);
+  assert.deepEqual(stored.clarifyStats, { rounds: 2, questions: 5 });
+  const listed = await request(handler);
+  assert.equal(listed.status, 200, listed.text);
+  assert.deepEqual(listed.json.cards.find(card => card.id === created.json.card.id).clarifyStats, { rounds: 2, questions: 5 });
+});

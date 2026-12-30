@@ -36,13 +36,14 @@
 - **改进提案生成**：`index.js` 新增 `evolutionGenerateProposals()`，汇总未归档未删除卡片的 `reworkCategoryCounts`，仅对累计次数 ≥2 且无 pending 提案/active 规则的类别调用澄清模型（zh/en 系统提示）生成 `{ruleText, enforce, promptTargets, rationale}` JSON；解析 bad JSON 自动重试一次，ruleText ≤120 字、rationale ≤200 字、enforce 非法回落 `prompt`、promptTargets 过滤并默认 `['judge']`（验收点规则为空）；未配置模型返回 `{ok:false,error}`。
 - **规则生效**：`enforce='acceptance'` 的 active 硬规则在新建卡片与返工（含无 brief 退化路径）时自动追加 `source:'rule'` 验收点（`aN` 连续编号、按文本去重、总数 ≤20，仅新追加的规则 `hits+1`，停用规则跳过）；`syncAcceptanceItems` 在重算/重置勾选时保留已有规则来源条目（只清勾选与结论），避免 `attachSession`/重开覆盖。`enforce='prompt'` 的 active 软规则按 `promptTargets` 注入 `clarify`/`research`/`judge`/`rework` 提示词，system 末尾追加「【项目规则（用户确认，来自复盘，必须遵守）】」与 `- [rule-id] 文本`（支持字符串规则为 `- 文本`）；无规则时四个提示词逐字不变。
 - **6 个 HTTP 动作与面板「复盘与改进」弹窗**：`lib/http.js` 新增 `evolutionState` / `evolutionGenerateProposals` / `evolutionAcceptProposal` / `evolutionDismissProposal` / `evolutionUpdateRule` / `evolutionDeleteRule`（无 handler 返回 `{ok:false,error:'本地自进化不可用'}`，异常 HTTP 200 `ok:false`）；`client.js` 头部新增「复盘与改进」按钮和弹窗，打开只读 `evolutionState` 不自动生成，展示复盘行、类别及 ≥2「可生成建议」徽标、待处理提案（采纳/忽略）、规则（启停/删除、执行方式/生效次数/提示），处理空态与生成/操作错误；新增对应 zh/en 词典键与弹窗样式。
+- **卡片澄清统计 `clarifyStats` 与复盘行澄清指标**：卡片新增 `clarifyStats = { rounds: 0–50 非负整数, questions: 0–500 非负整数 }`（默认 `{rounds:0,questions:0}`；旧卡默认、非法/负值→0、超限截断）；`normalizeCard`、`TaskCardStore.create`、`TaskCardOperations.create` 与 HTTP `create` 清洗透传，`publicCard` / `listCard` / `PUBLIC_CARD_SCHEMA` 暴露。确认边界页确认创建时按 `clarify.history` 计算 `rounds=轮数`、`questions=各轮 questions 长度之和`（兼容对象题与字符串题，无 questions 字段计 0）写入 `clarifyStats`；后台做功课 `createCardFromJob` 按 `job.clarifyHistory` 同口径传入。面板复盘行在存在 `clarifyStats.rounds > 0` 的活动卡片时追加「· 澄清 平均 {avgRounds} 轮 / 每轮 {avgQ} 题」（平均轮数=这些卡 rounds 之和/这些卡数量，平均每轮题数=这些卡 questions 之和/这些卡 rounds 之和，均四舍五入到 1 位小数；无此类卡片不显示；原有一次通过率/平均返工/常见返工口径不变），新增 zh/en 词典键 `retroClarify`。
 
 ### Changed
 
 - **澄清规则**（zh/en）：题干与选项保持大白话、术语可括号标注；`blindSpots` 仅在真的影响成品面或验收时提问或写入 `assumptions`；能在执行阶段用最小试验定下来的选择（库、配色、布局、实现方式等）不问用户，留给执行会话自己试并推荐；`refinedRequirement` 与用户确认的说法一致。
 - **提示词与验收**：验收点只写用户可见的外部行为（`lib/research.js`、`lib/acceptance.js`）；初始/返工提示词加入【明确不做】段、先做可演示窄链路、能试的选择自己试、每条验收点 `makeit evidence`、`complete` 附验证记录；确认页预览 draft 携带 `notDoing` 并监听 `clarify.intent`。
 - 验收点来源枚举新增 `rule`；`acceptanceItems` 文档与公开/摘要投影保持原字段语义；判定提示词验收点清单携带 `agentEvidence` 并按证据预算压缩。
-- 文档同步：README / README.en / docs/DETAIL / CHANGELOG 更新全部新能力；测试总数 339 → 402。
+- 文档同步：README / README.en / docs/DETAIL / CHANGELOG 更新全部新能力；测试总数 339 → 407。
 
 ## [1.4.13] - 2026-12-29
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { TaskCardStore, buildInitialPrompt, buildInitialPromptText, buildRevisionPrompt, defaultDataFile, legacyDataFile, normalizeAcceptanceItems, normalizeNotDoing, normalizeRequirementAcceptance, normalizeReworkCategoryCounts, syncAcceptanceItems } from '../lib/store.js';
+import { TaskCardStore, buildInitialPrompt, buildInitialPromptText, buildRevisionPrompt, defaultDataFile, legacyDataFile, normalizeAcceptanceItems, normalizeClarifyStats, normalizeNotDoing, normalizeRequirementAcceptance, normalizeReworkCategoryCounts, syncAcceptanceItems } from '../lib/store.js';
 import { DELIVERY_RULES } from '../lib/store.js';
 import { TaskCardOperations, listCard, publicCard } from '../lib/operations.js';
 
@@ -1985,6 +1985,54 @@ test('setReworkBrief accumulates rework category counts across rounds and projec
   assert.equal(updated.reworkBrief.issues.length, 2, 'reworkBrief keeps the latest round only');
   assert.deepEqual(publicCard(updated).reworkCategoryCounts, { requirement: 2, verification: 1, data: 1, other: 1 });
   assert.deepEqual(listCard(updated).reworkCategoryCounts, { requirement: 2, verification: 1, data: 1, other: 1 });
+});
+
+test('clarifyStats normalizes bounds, persists on create and projects on public/list cards', async t => {
+  assert.deepEqual(normalizeClarifyStats(null), { rounds: 0, questions: 0 });
+  assert.deepEqual(normalizeClarifyStats('bad'), { rounds: 0, questions: 0 });
+  assert.deepEqual(normalizeClarifyStats({ rounds: -1, questions: -5 }), { rounds: 0, questions: 0 });
+  assert.deepEqual(normalizeClarifyStats({ rounds: 2.5, questions: '7' }), { rounds: 0, questions: 0 });
+  assert.deepEqual(normalizeClarifyStats({ rounds: Number.NaN, questions: Number.POSITIVE_INFINITY }), { rounds: 0, questions: 0 });
+  assert.deepEqual(normalizeClarifyStats({ rounds: 51, questions: 501 }), { rounds: 50, questions: 500 });
+  assert.deepEqual(normalizeClarifyStats({ rounds: 2, questions: 5 }), { rounds: 2, questions: 5 });
+
+  const { store, dir } = await makeStore(t);
+  const defaultCard = await store.create({ title: '默认统计', requirement: '需求' });
+  assert.deepEqual(defaultCard.clarifyStats, { rounds: 0, questions: 0 });
+  const card = await store.create({
+    title: '澄清统计',
+    requirement: '需求',
+    clarifyStats: { rounds: 2, questions: 5 },
+  });
+  assert.deepEqual(card.clarifyStats, { rounds: 2, questions: 5 });
+  assert.deepEqual(publicCard(card).clarifyStats, { rounds: 2, questions: 5 });
+  assert.deepEqual(listCard(card).clarifyStats, { rounds: 2, questions: 5 });
+  const clamped = await store.create({
+    title: '超限统计',
+    requirement: '需求',
+    clarifyStats: { rounds: 99, questions: 9999 },
+  });
+  assert.deepEqual(clamped.clarifyStats, { rounds: 50, questions: 500 });
+
+  const ops = new TaskCardOperations({ store, startSession: async () => ({ sessionId: 'sess-clarify-stats' }) });
+  const viaOps = await ops.create({
+    title: '操作层建卡',
+    requirement: '需求',
+    clarifyStats: { rounds: 3, questions: 7 },
+  });
+  assert.deepEqual(viaOps.card.clarifyStats, { rounds: 3, questions: 7 });
+  assert.deepEqual(publicCard(viaOps.card).clarifyStats, { rounds: 3, questions: 7 });
+  assert.deepEqual(listCard(viaOps.card).clarifyStats, { rounds: 3, questions: 7 });
+
+  // 旧卡缺字段读作默认；持久化的非法/负值/超限同样清洗。
+  const file = join(dir, 'cards.json');
+  const raw = JSON.parse(await readFile(file, 'utf8'));
+  delete raw.cards.find(item => item.id === defaultCard.id).clarifyStats;
+  raw.cards.find(item => item.id === card.id).clarifyStats = { rounds: -3, questions: 9999 };
+  await writeFile(file, JSON.stringify(raw), 'utf8');
+  const reloaded = new TaskCardStore({ file });
+  assert.deepEqual((await reloaded.get(defaultCard.id)).clarifyStats, { rounds: 0, questions: 0 });
+  assert.deepEqual((await reloaded.get(card.id)).clarifyStats, { rounds: 0, questions: 500 });
 });
 
 test('notDoing normalizes, persists on create, and appears in initial and revision prompts', async t => {
