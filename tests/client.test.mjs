@@ -500,8 +500,8 @@ function bootClient(options = {}) {
     effect(fn) {
       return fn();
     },
-    get() {
-      return undefined;
+    get(name) {
+      return options.services?.[name];
     },
     inject(names, callback) {
       assert.ok(Array.isArray(names) && names.includes('sidebarRightTabs'));
@@ -509,7 +509,8 @@ function bootClient(options = {}) {
         ...ctx,
         sidebarRightTabs: rightbarTabs,
         get(name) {
-          return name === 'sidebarRightTabs' ? rightbarTabs : undefined;
+          if (name === 'sidebarRightTabs') return rightbarTabs;
+          return options.services?.[name];
         },
       };
       return callback(scope);
@@ -4374,6 +4375,64 @@ test('client shows actionable default-model warning on clarify skip without part
   assert.equal(findAll(tree, node => hasClass(node, 'tc-question-item')).length, 0, 'no half-rendered clarification questions');
   assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === '确认并创建任务卡片').length, 1);
   assert.equal(calls.some(call => call.action === 'create'), false);
+  boot.unmount();
+});
+
+test('client settings model defaults follow the current session model and send sessionId in catalog requests', async () => {
+  const calls = [];
+  const catalog = {
+    providers: [
+      { id: 'sessp', name: 'Session Provider', models: [{ id: 'sessm', name: 'Session Model' }] },
+      { id: 'hostp', name: 'Host Provider', models: [{ id: 'hostm', name: 'Host Model' }] },
+    ],
+    errors: [],
+    defaultRoute: { provider: 'hostp', model: 'hostm' },
+    sessionRoute: { provider: 'sessp', model: 'sessm' },
+  };
+  const boot = bootClient({
+    cards: [],
+    services: {
+      sessions: { list: { getSnapshot: () => ({ current: 'sess-client' }) } },
+    },
+    onSettings: body => {
+      calls.push(body);
+      return {
+        ok: true,
+        settings: { clarifyMode: 'thorough' },
+        defaults: {},
+        writable: true,
+        modelCatalogPending: true,
+      };
+    },
+    onModelCatalog: body => {
+      calls.push(body);
+      return { ok: true, modelCatalog: catalog };
+    },
+  });
+  await boot.settle();
+  const open = findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '设置')[0];
+  assert.ok(open);
+  boot.click(open);
+  await boot.settle(6);
+  const select = findAll(boot.tree(), node => node.type === 'select' && node.props?.id === 'tc-setting-model')[0];
+  const judgeSelect = findAll(boot.tree(), node => node.type === 'select' && node.props?.id === 'tc-setting-judge-model')[0];
+  assert.ok(select && judgeSelect);
+  const expectedLabel = '跟随当前会话模型（当前：Session Provider (sessp) · Session Model (sessm)）';
+  assert.equal(textOf(findAll(select, node => node.type === 'option')[0]), expectedLabel);
+  assert.equal(textOf(findAll(judgeSelect, node => node.type === 'option')[0]), expectedLabel);
+  assert.equal(textOf(select).includes('跟随 DSH 默认模型'), false);
+  const dicts = boot.dicts();
+  assert.equal(dicts.zh.settingModelDefaultCurrent, '跟随当前会话模型（当前：{route}）');
+  assert.equal(dicts.zh.settingModelDefaultUnavailable, '跟随当前会话模型（当前不可用）');
+  assert.equal(dicts.en.settingModelDefaultCurrent, 'Follow current session model (current: {route})');
+  assert.equal(dicts.zh.launchModelDefaultCurrent, '跟随 DSH 默认模型（当前：{route}）');
+  assert.equal(dicts.en.launchModelDefaultCurrent, 'Follow DSH default model (current: {route})');
+  const settingsCalls = calls.filter(call => call.action === 'settings');
+  const catalogCalls = calls.filter(call => call.action === 'modelCatalog');
+  assert.ok(settingsCalls.length > 0);
+  assert.ok(settingsCalls.every(call => call.sessionId === 'sess-client'));
+  assert.ok(catalogCalls.length > 0);
+  assert.ok(catalogCalls.every(call => call.sessionId === 'sess-client'));
   boot.unmount();
 });
 

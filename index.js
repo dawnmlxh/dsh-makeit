@@ -13,7 +13,7 @@ import { countPromptTokensDetailed } from './lib/token-count.js';
 import { predictInput } from './lib/predict.js';
 import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
 import { createTaskCardsHandler } from './lib/http.js';
-import { createModelRunner, resolveDefaultRoute } from './lib/llm.js';
+import { createModelRunner, resolveDefaultRoute, resolveSessionModelRoute } from './lib/llm.js';
 import { configureAndPromptCreatedSession, waitForAgent, applyDirectiveMode } from './lib/session-start.js';
 import { scanSkills } from './lib/skills-scan.js';
 import { rankSkillsForPrompt, normalizeSkillRecommendationCount } from './lib/skill-rank.js';
@@ -1106,15 +1106,25 @@ export function apply(ctx, config = {}) {
     const catalog = await listModelCatalog(getLlm());
     return { ...catalog, defaultRoute: resolveDefaultRoute(ctx) };
   });
-  const loadModelCatalog = ({ refresh = false } = {}) => modelCatalogCache.get({ refresh });
-  const emptyModelCatalog = () => ({ providers: [], errors: [], defaultRoute: resolveDefaultRoute(ctx) });
+  const loadModelCatalog = async ({ refresh = false, sessionId } = {}) => {
+    const catalog = await modelCatalogCache.get({ refresh });
+    const sessionRoute = await resolveSessionModelRoute(ctx, sessionId);
+    return { ...catalog, defaultRoute: resolveDefaultRoute(ctx), sessionRoute };
+  };
+  const emptyModelCatalog = () => ({
+    providers: [],
+    errors: [],
+    defaultRoute: resolveDefaultRoute(ctx),
+    sessionRoute: null,
+  });
+  const configuredAuxRoute = purpose => selectedModelRoute(currentSettings(), null, purpose);
   const clarifyModel = createModelRunner(ctx, {
     purpose: 'clarify',
-    getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'clarify'),
+    getRoute: () => configuredAuxRoute('clarify'),
   });
   const judgeModel = createModelRunner(ctx, {
     purpose: 'judge',
-    getRoute: () => selectedModelRoute(currentSettings(), resolveDefaultRoute(ctx), 'judge'),
+    getRoute: () => configuredAuxRoute('judge'),
   });
   let cachedSessionHint = { id: '', at: 0 };
   const resolveSessionHint = async requested => {
@@ -1160,9 +1170,9 @@ export function apply(ctx, config = {}) {
   const EVOLUTION_PROMPT_TARGETS = ['clarify', 'research', 'judge', 'rework'];
 
   /** 复盘类别 ≥2 且没有 pending 提案/active 规则时，用澄清模型生成改进提案并落盘。 */
-  const evolutionGenerateProposals = async () => {
+  const evolutionGenerateProposals = async (sessionId) => {
     try {
-      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available()) {
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available(sessionId)) {
         return { ok: false, error: '未配置澄清模型，无法生成改进建议' };
       }
       const active = currentSettings();
@@ -1245,6 +1255,7 @@ export function apply(ctx, config = {}) {
               maxTokens: 500,
               timeoutMs: active.modelTimeoutMs,
               purpose: 'evolution_proposal',
+              sessionId,
             });
             const text = typeof generated === 'string' ? generated : generated?.text;
             const value = extractJsonObject(text);
@@ -1287,7 +1298,7 @@ export function apply(ctx, config = {}) {
     try {
       const active = currentSettings();
       if (active.inputPredictionEnabled === false) return '';
-      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available()) return '';
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available(sessionId)) return '';
       const lang = normalizeUiLanguage(language, active.uiLanguage);
       let card = null;
       if (field === 'feedback') {
@@ -1390,8 +1401,10 @@ export function apply(ctx, config = {}) {
     });
     const title = typeof input?.title === 'string' ? input.title.trim().slice(0, MAX_TITLE_CHARS) : '';
     const provider = typeof active.researchSearchProvider === 'string' ? active.researchSearchProvider.trim() : '';
+    const sessionId = typeof input?.sessionId === 'string' && input.sessionId ? input.sessionId : undefined;
     const runtimeRoute = resolveDefaultRoute(ctx);
-    const clarifyRoute = selectedModelRoute(active, runtimeRoute, 'clarify');
+    const sessionRoute = sessionId ? await resolveSessionModelRoute(ctx, sessionId) : null;
+    const clarifyRoute = selectedModelRoute(active, null, 'clarify') ?? sessionRoute ?? runtimeRoute;
     const key = researchCacheKey({ requirement, title, provider, clarifyRoute, ...limits });
     const cached = researchCache.get(key);
     if (cached && cached.expiresAt > Date.now()) {
@@ -1399,7 +1412,7 @@ export function apply(ctx, config = {}) {
     }
     if (cached) researchCache.delete(key);
     if (cacheOnly) return undefined;
-    const llmProvider = active.modelProvider || runtimeRoute?.provider;
+    const llmProvider = active.modelProvider || clarifyRoute?.provider;
     const rules = await activePromptRules('research');
     const result = await researchRequirement({
       requirement,
@@ -1412,7 +1425,7 @@ export function apply(ctx, config = {}) {
       llmProvider,
       language,
       rules,
-      sessionId: typeof input?.sessionId === 'string' && input.sessionId ? input.sessionId : undefined,
+      sessionId,
       now: Date.now,
     });
     const normalized = normalizeResearch(result, limits) ?? result;
@@ -1425,7 +1438,7 @@ export function apply(ctx, config = {}) {
   };
   const acceptanceDeriver = async ({ requirement, title, language, sessionId } = {}) => {
     try {
-      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available()) return [];
+      if (typeof clarifyGenerate !== 'function' || !clarifyModel.available(sessionId)) return [];
       const active = currentSettings();
       return await deriveAcceptanceItems({
         requirement,
@@ -1501,7 +1514,7 @@ export function apply(ctx, config = {}) {
    * 再由当前对话模型为候选生成理由与重排；模型失败时降级为本地评分。
    * 返回全量 items（全部保留）、当前展示窗口 window 与兼容旧前端的推荐字段。
    */
-  const skillRanker = async ({ requirement, language, offset, count } = {}) => {
+  const skillRanker = async ({ requirement, language, offset, count, sessionId } = {}) => {
     const active = currentSettings();
     const lang = normalizeUiLanguage(language, active.uiLanguage);
     let skills = [];
@@ -1522,10 +1535,11 @@ export function apply(ctx, config = {}) {
       requirement: String(requirement ?? ''),
       skills,
       language: lang,
-      generate: clarifyModel.available() ? clarifyGenerate : null,
+      generate: clarifyModel.available(sessionId) ? clarifyGenerate : null,
       count: visibleCount,
       offset,
       timeoutMs: active.modelTimeoutMs,
+      sessionId,
     });
     const skillRecommendations = result.window.map(item => ({
       name: item.name,
@@ -1651,27 +1665,29 @@ export function apply(ctx, config = {}) {
   });
 
   const settingsService = {
-    async get({ refresh = false } = {}) {
+    async get({ refresh = false, sessionId } = {}) {
       const entry = ctx.fiber?.entry;
       const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined;
       const writable = Boolean(entry && editor && typeof editor.edit === 'function');
       const cached = modelCatalogCache.peek();
       // 设置本身不等待模型目录：命中缓存就顺带返回，否则后台预取，目录由独立动作加载。
       if (!cached) {
-        void loadModelCatalog().catch(() => {});
+        void loadModelCatalog({ sessionId }).catch(() => {});
       }
+      const sessionRoute = await resolveSessionModelRoute(ctx, sessionId);
+      const catalogBase = cached || emptyModelCatalog();
       return {
         settings: currentSettings(),
         defaults: { ...SETTING_DEFAULTS },
         writable,
-        modelCatalog: cached || emptyModelCatalog(),
+        modelCatalog: { ...catalogBase, defaultRoute: resolveDefaultRoute(ctx), sessionRoute },
         searchProviders: listWebSearchProviders(ctx).providers,
         ...(!cached ? { modelCatalogPending: true } : {}),
         ...(writable ? {} : { reason: '当前 DSH 环境缺少配置编辑器或插件条目，无法在面板内保存设置。' }),
       };
     },
-    async modelCatalog({ refresh = false } = {}) {
-      return { modelCatalog: await loadModelCatalog({ refresh: refresh === true }) };
+    async modelCatalog({ refresh = false, sessionId } = {}) {
+      return { modelCatalog: await loadModelCatalog({ refresh: refresh === true, sessionId }) };
     },
     async save(patch) {
       const entry = ctx.fiber?.entry;
@@ -1719,22 +1735,21 @@ export function apply(ctx, config = {}) {
   const sttService = createSttService(ctx, () => currentSettings());
   const hostAttachments = getOptionalService(ctx, 'attachments');
   const visionRunner = createModelRunner(ctx, {
-    getRoute: () => {
-      const active = currentSettings();
-      return selectedModelRoute(active, resolveDefaultRoute(ctx), 'clarify');
-    },
+    getRoute: () => configuredAuxRoute('clarify'),
   });
   const attachmentRegistry = createAttachmentRegistry({
     hostAttachments,
     python: currentSettings().attachmentPython || undefined,
-    vision: async ({ buffer, mediaType, attachmentRef, signal }) => {
+    vision: async ({ buffer, mediaType, attachmentRef, signal, sessionId }) => {
       const active = currentSettings();
       const timeoutMs = Math.max(60000, active.modelTimeoutMs, 90000);
-      // 1) 若显式选择的澄清模型支持 image 输入，优先走宿主多模态 llm.stream
+      // 1) 若显式选择的澄清模型或当前会话模型支持 image 输入，优先走宿主多模态 llm.stream
       let hostVisionAvailable = false;
       try {
         const llm = getLlm();
-        const route = selectedModelRoute(active, resolveDefaultRoute(ctx), 'clarify');
+        const route = configuredAuxRoute('clarify')
+          ?? await resolveSessionModelRoute(ctx, sessionId)
+          ?? resolveDefaultRoute(ctx);
         if (route && typeof llm?.resolveModelInfo === 'function') {
           const info = await Promise.resolve(llm.resolveModelInfo(route.provider, route.model));
           hostVisionAvailable = Array.isArray(info?.inputModalities) && info.inputModalities.includes('image');
@@ -1749,6 +1764,7 @@ export function apply(ctx, config = {}) {
             maxTokens: 1200,
             timeoutMs: Math.min(timeoutMs, 60000),
             externalSignal: signal || null,
+            sessionId,
           });
           if (res?.text) return res.text;
         } catch { /* 宿主视觉失败时继续尝试配置的 OpenAI 兼容视觉引擎 */ }
@@ -1802,11 +1818,16 @@ export function apply(ctx, config = {}) {
     getConcurrency: () => currentSettings().maxConcurrentJobs,
   });
   workJobs.configureHooks({
-    processAttachments: async (items, { signal, onItemUpdate }) => {
+    processAttachments: async (items, { signal, onItemUpdate, sessionId }) => {
       const active = currentSettings();
-      return attachmentRegistry.processBatch(items, { signal, limits: attachmentLimits(active), onItemUpdate });
+      return attachmentRegistry.processBatch(items, {
+        signal,
+        limits: attachmentLimits(active),
+        onItemUpdate,
+        sessionId,
+      });
     },
-    runResearch: async ({ requirement, title, signal, language }) => {
+    runResearch: async ({ requirement, title, signal, language, sessionId }) => {
       const active = currentSettings();
       if (!active.researchEnabled) {
         return normalizeResearch({
@@ -1817,6 +1838,8 @@ export function apply(ctx, config = {}) {
       }
       const provider = active.researchSearchProvider || '';
       const runtimeRoute = resolveDefaultRoute(ctx);
+      const sessionRoute = sessionId ? await resolveSessionModelRoute(ctx, sessionId) : null;
+      const effectiveRoute = configuredAuxRoute('clarify') ?? sessionRoute ?? runtimeRoute;
       const rules = await activePromptRules('research');
       return runMultiRoundResearch({
         requirement,
@@ -1828,14 +1851,14 @@ export function apply(ctx, config = {}) {
         maxSources: active.researchMaxSources,
         maxRounds: active.researchMaxRounds,
         budgetTimeoutMs: Math.max(active.researchTimeoutMs, active.modelTimeoutMs * 2),
-        llmProvider: active.modelProvider || runtimeRoute?.provider,
+        llmProvider: active.modelProvider || effectiveRoute?.provider,
         language: normalizeUiLanguage(language, active.uiLanguage),
-        sessionId: undefined,
+        sessionId,
         signal,
         rules,
       });
     },
-    runClarify: async ({ requirement, title, history, research, attachmentContext, forceFinalize, signal, language }) => {
+    runClarify: async ({ requirement, title, history, research, attachmentContext, forceFinalize, signal, language, sessionId }) => {
       const active = currentSettings();
       let availableSkills = [];
       try {
@@ -1858,6 +1881,7 @@ export function apply(ctx, config = {}) {
         maxRounds: policy.maxRounds,
         maxQuestions: policy.maxQuestions,
         rules,
+        sessionId,
         timeoutMs: active.modelTimeoutMs,
         generate: (args) => clarifyGenerate(signal ? { ...args, signal } : args),
       });
@@ -1875,7 +1899,7 @@ export function apply(ctx, config = {}) {
       const state = await evolution.getState();
       return { categories, proposals: state.proposals, rules: state.rules };
     },
-    generateProposals: () => evolutionGenerateProposals(),
+    generateProposals: ({ sessionId } = {}) => evolutionGenerateProposals(sessionId),
     acceptProposal: async ({ id } = {}) => {
       const key = typeof id === 'string' ? id.trim() : '';
       const proposals = await evolution.listProposals();

@@ -310,7 +310,7 @@ window.__ModuleLoader__.load({
       ['performance', 'retroCategoryPerformance'],
       ['other', 'retroCategoryOther'],
     ];
-    const EMPTY_MODEL_CATALOG = { providers: [], errors: [], defaultRoute: null };
+    const EMPTY_MODEL_CATALOG = { providers: [], errors: [], defaultRoute: null, sessionRoute: null };
     const EMPTY_LAUNCH_OPTIONS = {
       agentPresets: [],
       permissionPresets: [],
@@ -525,11 +525,14 @@ window.__ModuleLoader__.load({
       const errors = (Array.isArray(source.errors) ? source.errors : [])
         .filter(item => item && typeof item.provider === 'string' && typeof item.message === 'string')
         .map(item => ({ provider: item.provider, message: item.message }));
-      const route = source.defaultRoute;
-      const defaultRoute = route && typeof route.provider === 'string' && route.provider && typeof route.model === 'string' && route.model
-        ? { provider: route.provider, model: route.model }
-        : null;
-      return { providers, errors, defaultRoute };
+      const normalizeRoute = route => (
+        route && typeof route.provider === 'string' && route.provider && typeof route.model === 'string' && route.model
+          ? { provider: route.provider, model: route.model }
+          : null
+      );
+      const defaultRoute = normalizeRoute(source.defaultRoute);
+      const sessionRoute = normalizeRoute(source.sessionRoute);
+      return { providers, errors, defaultRoute, sessionRoute };
     }
 
     /** 清洗宿主 web 搜索提供方目录，保留下拉渲染需要的 id/title/description。 */
@@ -1127,16 +1130,16 @@ window.__ModuleLoader__.load({
         settingDefaultStart: '新建时默认勾选「立即开新会话」',
         settingDefaultStartHint: '只决定填写新任务时复选框的初始状态。',
         settingModelLabel: '需求澄清使用的模型',
-        settingModelHint: '创建任务前的澄清追问调用该模型（需支持文本生成）；选择「跟随 DSH 默认模型」则使用宿主当前默认模型。',
+        settingModelHint: '创建任务前的澄清追问调用该模型（需支持文本生成）；选择「跟随当前会话模型」则使用当前对话正在使用的模型，取不到时回退 DSH 默认模型。',
         settingJudgeModelLabel: '完成判定使用的模型',
-        settingJudgeModelHint: '会话回合结束后的完成度判定调用该模型，可独立于澄清模型选择；留空跟随 DSH 默认模型。',
-        settingModelDefaultCurrent: '跟随 DSH 默认模型（当前：{route}）',
-        settingModelDefaultUnavailable: '跟随 DSH 默认模型（当前不可用）',
+        settingJudgeModelHint: '会话回合结束后的完成度判定调用该模型，可独立于澄清模型选择；留空跟随当前会话模型，取不到时回退 DSH 默认模型。',
+        settingModelDefaultCurrent: '跟随当前会话模型（当前：{route}）',
+        settingModelDefaultUnavailable: '跟随当前会话模型（当前不可用）',
         settingModelUnavailableOption: '{route}（当前目录中不可用）',
         settingModelCatalogLoading: '正在加载模型目录…',
         settingModelCatalogLoadingHint: '模型目录加载完成后才能选择模型；其他设置可以先保存。',
         settingModelCatalogError: '部分提供方的模型目录读取失败：',
-        settingModelNoOptions: '当前没有可选的模型目录；仍可跟随 DSH 默认模型。',
+        settingModelNoOptions: '当前没有可选的模型目录；仍可跟随当前会话模型（不可用时回退 DSH 默认模型）。',
         settingEntryLocation: '做出来入口显示位置',
         settingEntryLocationHint: '选择入口出现在侧边栏、DSH 设置页，或两边同时显示；原生右侧栏的「做出来」小卡片始终可用，不受此项影响。保存后立即迁移并持久化。',
         settingFloatCardEnabled: '在对话页右上角显示悬浮进度卡',
@@ -1171,6 +1174,8 @@ window.__ModuleLoader__.load({
         launchPermissionLabel: '会话权限',
         launchModelLabel: '模型',
         launchModelInherit: '模型沿用父会话',
+        launchModelDefaultCurrent: '跟随 DSH 默认模型（当前：{route}）',
+        launchModelDefaultUnavailable: '跟随 DSH 默认模型（当前不可用）',
         launchPermissionDefault: '跟随 DSH 默认',
         launchConfigSummaryPrefix: '启动配置',
         launchTargetSubagentBadge: '子智能体',
@@ -1796,16 +1801,16 @@ window.__ModuleLoader__.load({
         settingDefaultStart: 'Pre-check “start a new session” for new tasks',
         settingDefaultStartHint: 'Only controls the initial state of the checkbox when composing a task.',
         settingModelLabel: 'Model for requirement clarification',
-        settingModelHint: 'Clarification questions before creating a task call this model (choose a text-generation model). Choose the DSH default to follow the host selection.',
+        settingModelHint: 'Clarification questions before creating a task call this model (choose a text-generation model). Choose “Follow current session model” to use the model of the current conversation, falling back to the DSH default when unavailable.',
         settingJudgeModelLabel: 'Model for completion judgment',
-        settingJudgeModelHint: 'Turn-end completion checks call this model, independently of the clarification model. Leave empty to follow the DSH default model.',
-        settingModelDefaultCurrent: 'Follow DSH default model (current: {route})',
-        settingModelDefaultUnavailable: 'Follow DSH default model (currently unavailable)',
+        settingJudgeModelHint: 'Turn-end completion checks call this model, independently of the clarification model. Leave empty to follow the current session model, falling back to the DSH default when unavailable.',
+        settingModelDefaultCurrent: 'Follow current session model (current: {route})',
+        settingModelDefaultUnavailable: 'Follow current session model (currently unavailable)',
         settingModelUnavailableOption: '{route} (not in the current catalog)',
         settingModelCatalogLoading: 'Loading model catalog…',
         settingModelCatalogLoadingHint: 'Wait for the model catalog before choosing models; other settings can be saved now.',
         settingModelCatalogError: 'Some provider catalogs failed to load: ',
-        settingModelNoOptions: 'No selectable model catalog is available right now; you can still follow the DSH default model.',
+        settingModelNoOptions: 'No selectable model catalog is available right now; you can still follow the current session model (falling back to the DSH default when unavailable).',
         settingEntryLocation: 'MakeIt entry location',
         settingEntryLocationHint: 'Show the entry in the sidebar, the DSH Settings page, or both. The MakeIt card in the native right sidebar is always available regardless of this setting. The change applies immediately and persists.',
         settingFloatCardEnabled: 'Show the floating progress card in the conversation header',
@@ -1840,6 +1845,8 @@ window.__ModuleLoader__.load({
         launchPermissionLabel: 'Session permission',
         launchModelLabel: 'Model',
         launchModelInherit: 'Model inherited from the parent session',
+        launchModelDefaultCurrent: 'Follow DSH default model (current: {route})',
+        launchModelDefaultUnavailable: 'Follow DSH default model (currently unavailable)',
         launchPermissionDefault: 'Follow DSH default',
         launchConfigSummaryPrefix: 'Launch config',
         launchTargetSubagentBadge: 'Subagent',
@@ -2749,7 +2756,7 @@ window.__ModuleLoader__.load({
               return {};
             }
           };
-          const cacheKeyFor = (text, meta) => `${meta.field ?? ''}|${meta.cardId ?? ''}|${text}`;
+          const cacheKeyFor = (text, meta) => `${meta.field ?? ''}|${meta.cardId ?? ''}|${meta.sessionId ?? ''}|${text}`;
           const remember = (key, suggestion) => {
             if (!suggestion) return;
             const map = cacheRef.current;
@@ -3234,12 +3241,14 @@ window.__ModuleLoader__.load({
             const seq = ++skillRerankSeqRef.current;
             setSkillReranking(true);
             try {
+              const context = browserContext(ctx);
               const data = await apiRequest('POST', {
                 action: 'rankSkills',
                 requirement: String(requirement || '').slice(0, 20000),
                 offset: Number.isFinite(Number(offset)) ? Number(offset) : 0,
                 count: Number(settings.skillRecommendationCount) || 8,
                 language: effectiveLocaleId(locale).startsWith('en') ? 'en' : 'zh',
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
               });
               if (seq !== skillRerankSeqRef.current) return;
               if (data && Array.isArray(data.items)) {
@@ -3552,9 +3561,11 @@ window.__ModuleLoader__.load({
             pushAttachmentNotices(notices);
             if (payloadFiles.length === 0) return;
             try {
+              const context = browserContext(ctx);
               const res = await apiRequest('POST', {
                 action: 'processAttachments',
                 attachments: payloadFiles.map(file => ({ name: file.name, size: file.size, mediaType: file.mediaType, data: file.data })),
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
               });
               if (!aliveRef.current) return;
               const processed = res?.attachmentResult?.items || [];
@@ -3729,10 +3740,12 @@ window.__ModuleLoader__.load({
               // 直接提交已处理结果，后台作业不再重复解析；内容与当前附件队列、预览顺序一致
               const attachmentResult = buildAttachmentResult(attachmentsDraftRef.current, attachmentLimitsRef.current);
               const launchConfig = cleanLaunchForm(launchForm);
+              const context = browserContext(ctx);
               const data = await apiRequest('POST', {
                 action: 'createWorkJob',
                 title: form.title.trim(),
                 requirement,
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
                 attachments: [],
                 attachmentResult,
                 transcriptions: confirmedTranscriptions,
@@ -3791,9 +3804,11 @@ window.__ModuleLoader__.load({
             modelCatalogRequestRef.current = requestId;
             modelCatalogBusyRef.current = true;
             try {
+              const context = browserContext(ctx);
               const data = await apiRequest('POST', {
                 action: 'modelCatalog',
                 ...(refresh ? { refresh: true } : {}),
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
               });
               if (!aliveRef.current || modelCatalogRequestRef.current !== requestId) return null;
               const catalog = normalizeModelCatalog(data.modelCatalog);
@@ -3806,6 +3821,7 @@ window.__ModuleLoader__.load({
                 providers: [],
                 errors: [{ provider: 'llm', message: errorMessage(error) }],
                 defaultRoute: null,
+                sessionRoute: null,
               });
               setModelCatalogReady(true);
               return null;
@@ -3824,9 +3840,11 @@ window.__ModuleLoader__.load({
             if (!silent) setSettingsLoading(true);
             setSettingsLoadError('');
             try {
+              const context = browserContext(ctx);
               const data = await apiRequest('POST', {
                 action: 'settings',
                 ...(refresh ? { refresh: true } : {}),
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
               });
               if (!aliveRef.current || settingsRequestRef.current !== requestId) return null;
               const next = normalizeSettings(data.settings);
@@ -4346,7 +4364,11 @@ window.__ModuleLoader__.load({
             setEvolutionGenerating(true);
             setEvolutionActionError('');
             try {
-              const data = await apiRequest('POST', { action: 'evolutionGenerateProposals' });
+              const context = browserContext(ctx);
+              const data = await apiRequest('POST', {
+                action: 'evolutionGenerateProposals',
+                ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+              });
               if (!aliveRef.current) return;
               if (data && data.ok === true) {
                 setEvolutionState(previous => ({
@@ -5723,7 +5745,7 @@ window.__ModuleLoader__.load({
               const selectedModelValue = config.sessionModelProvider && config.sessionModelName
                 ? encodeModelRoute(config.sessionModelProvider, config.sessionModelName)
                 : '';
-              const modelOptions = [h('option', { key: 'default', value: '' }, defaultRouteLabel)];
+              const modelOptions = [h('option', { key: 'default', value: '' }, launchDefaultRouteLabel)];
               if (selectedModelValue && !findCatalogModel(config.sessionModelProvider, config.sessionModelName)) {
                 const provider = modelCatalog.providers.find(item => item.id === config.sessionModelProvider);
                 const route = `${provider ? providerTitle(provider) : config.sessionModelProvider} · ${config.sessionModelName}`;
@@ -6982,7 +7004,7 @@ window.__ModuleLoader__.load({
           const requirementGhost = useGhostText({
             value: form.requirement,
             onAccept: next => setForm(previous => ({ ...previous, requirement: next })),
-            request: text => ({ field: 'requirement', text, title: form.title, language: lang }),
+            request: text => ({ field: 'requirement', text, title: form.title, language: lang, ...(browserContext(ctx).sessionId ? { sessionId: browserContext(ctx).sessionId } : {}) }),
             enabled: settings.inputPredictionEnabled !== false && !inputsLocked && !creating,
             debounce: 600,
             minChars: 4,
@@ -6993,7 +7015,7 @@ window.__ModuleLoader__.load({
           const feedbackGhost = useGhostText({
             value: feedbackText,
             onAccept: next => setFeedbackText(next),
-            request: text => ({ field: 'feedback', cardId: feedbackCardId || '', text, language: lang }),
+            request: text => ({ field: 'feedback', cardId: feedbackCardId || '', text, language: lang, ...(browserContext(ctx).sessionId ? { sessionId: browserContext(ctx).sessionId } : {}) }),
             enabled: settings.inputPredictionEnabled !== false && Boolean(feedbackCardId) && busyCardId == null,
             debounce: 600,
             minChars: 1,
@@ -7657,11 +7679,21 @@ window.__ModuleLoader__.load({
           const defaultModel = modelCatalog.defaultRoute
             ? findCatalogModel(modelCatalog.defaultRoute.provider, modelCatalog.defaultRoute.model)
             : null;
-          const defaultRouteLabel = modelCatalog.defaultRoute
-            ? fillTemplate(text.settingModelDefaultCurrent, {
+          const launchDefaultRouteLabel = modelCatalog.defaultRoute
+            ? fillTemplate(text.launchModelDefaultCurrent, {
                 route: defaultModel
                   ? `${providerTitle(defaultModel.provider)} · ${modelTitle(defaultModel.model)}`
                   : `${modelCatalog.defaultRoute.provider} / ${modelCatalog.defaultRoute.model}`,
+              })
+            : text.launchModelDefaultUnavailable;
+          const sessionModel = modelCatalog.sessionRoute
+            ? findCatalogModel(modelCatalog.sessionRoute.provider, modelCatalog.sessionRoute.model)
+            : null;
+          const sessionRouteLabel = modelCatalog.sessionRoute
+            ? fillTemplate(text.settingModelDefaultCurrent, {
+                route: sessionModel
+                  ? `${providerTitle(sessionModel.provider)} · ${modelTitle(sessionModel.model)}`
+                  : `${modelCatalog.sessionRoute.provider} / ${modelCatalog.sessionRoute.model}`,
               })
             : text.settingModelDefaultUnavailable;
           /** 构造一个按用途独立的模型下拉；选项来自同一模型目录，选中值写回对应字段对。 */
@@ -7686,7 +7718,7 @@ window.__ModuleLoader__.load({
                 title: !modelCatalogReady ? text.settingModelCatalogLoading : undefined,
                 onChange: event => selectModelRoute(providerKey, modelKey, event.target.value),
               },
-                h('option', { value: '' }, defaultRouteLabel),
+                h('option', { value: '' }, sessionRouteLabel),
                 missingOption,
                 catalogProviders.map(provider => h('optgroup', {
                   key: provider.id,
@@ -9404,12 +9436,16 @@ window.__ModuleLoader__.load({
           // 首屏读一次持久化位置，避免必须打开面板后才知道入口该出现在哪里。
           void (async () => {
             try {
+              const startupContext = browserContext(ctx);
               const response = await fetch(API_URL, {
                 method: 'POST',
                 credentials: 'same-origin',
                 cache: 'no-store',
                 headers: { accept: 'application/json', 'content-type': 'application/json' },
-                body: JSON.stringify({ action: 'settings' }),
+                body: JSON.stringify({
+                  action: 'settings',
+                  ...(startupContext.sessionId ? { sessionId: startupContext.sessionId } : {}),
+                }),
               });
               if (!response.ok) return;
               const data = await response.json();

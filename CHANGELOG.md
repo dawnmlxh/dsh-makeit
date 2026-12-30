@@ -43,11 +43,12 @@
 - **澄清规则**（zh/en）：题干与选项保持大白话、术语可括号标注；`blindSpots` 仅在真的影响成品面或验收时提问或写入 `assumptions`；能在执行阶段用最小试验定下来的选择（库、配色、布局、实现方式等）不问用户，留给执行会话自己试并推荐；`refinedRequirement` 与用户确认的说法一致。
 - **提示词与验收**：验收点只写用户可见的外部行为（`lib/research.js`、`lib/acceptance.js`）；初始/返工提示词加入【明确不做】段、先做可演示窄链路、能试的选择自己试、每条验收点 `makeit evidence`、`complete` 附验证记录；确认页预览 draft 携带 `notDoing` 并监听 `clarify.intent`。
 - 验收点来源枚举新增 `rule`；`acceptanceItems` 文档与公开/摘要投影保持原字段语义；判定提示词验收点清单携带 `agentEvidence` 并按证据预算压缩。
-- 文档同步：README / README.en / docs/DETAIL / CHANGELOG 更新全部新能力；测试总数 339 → 414。
+- 文档同步：README / README.en / docs/DETAIL / CHANGELOG 更新全部新能力；测试总数 339 → 422。
 
 ### Fixed
 
 - **默认辅助模型 provider 未注册时澄清只报底层 `no adapter` 并静默降级**：`lib/llm.js` 的默认路由解析现在读取 `agentDefaultModel.currentSelection()` 后对照宿主 `llm.listProviders()` 校验 provider，并兼容 `dsh-opencode-go` ↔ `opencode-go`（精确 id、`dsh-` 前缀与 provider 名称）别名；默认 provider 未注册但宿主目录仍有可用模型时自动选用同名模型或首个可用 provider/model 兜底；若宿主无默认模型、默认 provider 无 adapter 或目录无可用模型，统一以可操作中文提示「当前默认模型不可用，请到设置里选择需求澄清模型（提供方 "…" 未注册适配器）」/「当前所选模型不可用，请到设置里重新选择…」降级，不再把底层 `no adapter registered for provider` 直接展示给用户。`clarifyRequirement` 对 `MODEL_UNAVAILABLE` 不再做无意义的格式重试，失败保留原需求、不写入卡片、不产生半截问题状态；设置页 `modelCatalog` 仍列出可用模型，选择并保存后下一次澄清立即恢复；澄清/完成判定/幽灵文本/技能重排/验收派生/进化提案共用同一 runner。
+- **辅助模型默认改为跟随当前会话模型（不跟宿主默认模型）**：客户端在 `clarify` / `create` / `modelCatalog` / `settings` / `rankSkills` / `predictInput` / `processAttachments` / `createWorkJob` / `evolutionGenerateProposals` 请求中携带当前会话 `sessionId`；`lib/llm.js` 新增 `resolveSessionModelRoute(ctx, sessionId)`，依次从宿主 live Agent 的 `agent.model.current()`、`sessionProjections` 的 `modelSelection` 投影、`sessionController.resolveAgent()` 以及 `sessionQuery.readSession()` 的 `model/selection` / `request/header` 事件读取当前会话 provider/model。辅助调用路由优先级改为 **显式设置模型 → 当前会话模型 → 宿主默认模型（保留 provider 校验/别名）→ 模型目录兜底 → 可操作中文提示**，调用失败时按该链回退；设置页「需求澄清使用的模型」「完成判定使用的模型」的默认选项文案改为「跟随当前会话模型（当前：…）」/「跟随当前会话模型（当前不可用）」，手选具体模型仍优先且保留；新会话启动模型选择仍跟随 DSH 默认模型。后台工作队列持久化建作业时的来源 `contextSessionId` 供后续研究/澄清/附件处理使用。
 
 ## [1.4.13] - 2026-12-29
 

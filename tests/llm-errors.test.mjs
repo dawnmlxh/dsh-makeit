@@ -195,6 +195,180 @@ test('llm runner maps missing default adapter failures to actionable Chinese gui
   );
 });
 
+test('resolveSessionModelRoute reads live agent, session projections, controller resume and session events', async () => {
+  const m = await loadLlmModule();
+  const llm = {
+    listProviders: () => [
+      { id: 'session-provider', name: 'Session Provider' },
+      { id: 'projection-provider', name: 'Projection Provider' },
+      { id: 'controller-provider', name: 'Controller Provider' },
+      { id: 'event-provider', name: 'Event Provider' },
+    ],
+  };
+  const makeCtx = services => ({ get: name => services[name] });
+
+  const fromAgent = await m.resolveSessionModelRoute(makeCtx({
+    llm,
+    agents: { get: id => (id === 's-agent' ? { model: { current: () => ({ provider: 'session-provider', model: 'session-model' }) } } : undefined) },
+  }), 's-agent');
+  assert.deepEqual(fromAgent, { provider: 'session-provider', model: 'session-model' });
+
+  const fromProjection = await m.resolveSessionModelRoute(makeCtx({
+    llm,
+    sessions: { get: id => (id === 's-projection' ? { id: 's-projection' } : undefined) },
+    sessionProjections: {
+      getProjections: (session, keys) => {
+        assert.deepEqual(keys, ['modelSelection']);
+        return {
+          values: {
+            modelSelection: {
+              lastUsed: { provider: 'old-provider', model: 'old-model' },
+              next: { provider: 'projection-provider', model: 'projection-model' },
+            },
+          },
+        };
+      },
+    },
+  }), 's-projection');
+  assert.deepEqual(fromProjection, { provider: 'projection-provider', model: 'projection-model' });
+
+  const fromController = await m.resolveSessionModelRoute(makeCtx({
+    llm,
+    sessionController: {
+      resolveAgent: async () => ({ agent: { model: { current: () => ({ provider: 'controller-provider', model: 'controller-model' }) } } }),
+    },
+  }), 's-controller');
+  assert.deepEqual(fromController, { provider: 'controller-provider', model: 'controller-model' });
+
+  const fromEvents = await m.resolveSessionModelRoute(makeCtx({
+    llm,
+    sessionQuery: {
+      readSession: async () => ({
+        events: [
+          { type: 'request/header', data: { header: { config: { provider: 'event-provider', model: 'first-model' } } } },
+          { type: 'model/selection', data: { provider: 'event-provider', model: 'second-model' } },
+        ],
+      }),
+    },
+  }), 's-events');
+  assert.deepEqual(fromEvents, { provider: 'event-provider', model: 'second-model' });
+
+  const unavailableProvider = await m.resolveSessionModelRoute(makeCtx({
+    llm,
+    agents: { get: () => ({ model: { current: () => ({ provider: 'missing-provider', model: 'missing-model' }) } }) },
+  }), 's-missing');
+  assert.equal(unavailableProvider, null);
+  assert.equal(await m.resolveSessionModelRoute(makeCtx({ llm }), ''), null);
+});
+
+test('llm runner tries current session model, then host default, then catalog fallback', async () => {
+  const m = await loadLlmModule();
+  const calls = [];
+  const makeCtx = (stream, { sessionSelection, defaultSelection } = {}) => ({
+    get(name) {
+      if (name === 'agentDefaultModel') {
+        return defaultSelection ? { currentSelection: () => defaultSelection } : undefined;
+      }
+      if (name === 'agents') {
+        return {
+          get: id => (id === 'sess-current' && sessionSelection
+            ? { model: { current: () => sessionSelection } }
+            : undefined),
+        };
+      }
+      if (name === 'llm') {
+        return {
+          listProviders: () => [
+            { id: 'session-provider', name: 'Session Provider' },
+            { id: 'default-provider', name: 'Default Provider' },
+            { id: 'fallback-provider', name: 'Fallback Provider' },
+          ],
+          listModels: async provider => ([
+            provider === 'session-provider' ? { id: 'session-model' } : null,
+            provider === 'default-provider' ? { id: 'default-model' } : null,
+            provider === 'fallback-provider' ? { id: 'fallback-model' } : null,
+          ].filter(Boolean)),
+          resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+          stream(options) {
+            calls.push(`${options.provider}/${options.model}`);
+            return stream(options);
+          },
+        };
+      }
+      return undefined;
+    },
+  });
+  const okStream = label => () => (async function* () {
+    yield { type: 'text-delta', index: 0, text: label };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  })();
+
+  const configuredFirst = m.createModelRunner(makeCtx(okStream('configured-ok'), {
+    sessionSelection: { provider: 'session-provider', model: 'session-model' },
+    defaultSelection: { provider: 'default-provider', model: 'default-model' },
+  }), { getRoute: () => ({ provider: 'default-provider', model: 'default-model' }) });
+  assert.equal((await configuredFirst.generate({ user: 'hi', sessionId: 'sess-current' })).text, 'configured-ok');
+  assert.deepEqual(calls, ['default-provider/default-model']);
+  calls.length = 0;
+
+  const sessionFirst = m.createModelRunner(makeCtx(okStream('session-ok'), {
+    sessionSelection: { provider: 'session-provider', model: 'session-model' },
+    defaultSelection: { provider: 'default-provider', model: 'default-model' },
+  }), { getRoute: () => null });
+  assert.equal((await sessionFirst.generate({ user: 'hi', sessionId: 'sess-current' })).text, 'session-ok');
+  assert.deepEqual(calls, ['session-provider/session-model']);
+  calls.length = 0;
+
+  const defaultFallback = m.createModelRunner(makeCtx(options => (async function* () {
+    if (options.provider === 'session-provider') {
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: '403 account unavailable' } } };
+      return;
+    }
+    yield { type: 'text-delta', index: 0, text: 'default-ok' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  })(), {
+    sessionSelection: { provider: 'session-provider', model: 'session-model' },
+    defaultSelection: { provider: 'default-provider', model: 'default-model' },
+  }), { getRoute: () => null });
+  assert.equal((await defaultFallback.generate({ user: 'hi', sessionId: 'sess-current' })).text, 'default-ok');
+  assert.deepEqual(calls, ['session-provider/session-model', 'default-provider/default-model']);
+  calls.length = 0;
+
+  const catalogFallback = m.createModelRunner(makeCtx(options => (async function* () {
+    if (options.provider !== 'fallback-provider') {
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: '403 account unavailable' } } };
+      return;
+    }
+    yield { type: 'text-delta', index: 0, text: 'catalog-ok' };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  })(), {
+    sessionSelection: { provider: 'session-provider', model: 'session-model' },
+    defaultSelection: { provider: 'default-provider', model: 'default-model' },
+  }), { getRoute: () => null });
+  assert.equal((await catalogFallback.generate({ user: 'hi', sessionId: 'sess-current' })).text, 'catalog-ok');
+  assert.deepEqual(calls, [
+    'session-provider/session-model',
+    'default-provider/default-model',
+    'fallback-provider/fallback-model',
+  ]);
+  calls.length = 0;
+
+  const allFail = m.createModelRunner(makeCtx(() => (async function* () {
+    yield { type: 'finish', reason: { kind: 'error', failure: { message: '403 account unavailable' } } };
+  })(), {
+    sessionSelection: { provider: 'session-provider', model: 'session-model' },
+    defaultSelection: { provider: 'default-provider', model: 'default-model' },
+  }), { getRoute: () => null });
+  await assert.rejects(
+    () => allFail.generate({ user: 'hi', sessionId: 'sess-current' }),
+    error => {
+      assert.match(error.message, /当前会话模型和默认模型均不可用，请到设置里选择需求澄清模型/);
+      assert.doesNotMatch(error.message, /403|account unavailable/i);
+      return true;
+    },
+  );
+});
+
 test('llm runner reports real usage through onUsage and returns it on success', async () => {
   const seen = [];
   const usage = { inputTokens: 7, outputTokens: 3, cacheReadTokens: 2, totalTokens: 12 };

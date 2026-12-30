@@ -222,6 +222,37 @@ test('work job createCardFromJob passes clarifyStats computed from clarifyHistor
   }
 });
 
+test('work job hooks keep the source sessionId captured at job creation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'makeit-job-session-'));
+  try {
+    const file = join(dir, 'work-jobs.json');
+    const manager = new WorkJobManager({ file, getConcurrency: () => 1 });
+    let researchSession = null;
+    let clarifySession = null;
+    let resolveClarify;
+    const clarified = new Promise(resolve => { resolveClarify = resolve; });
+    manager.configureHooks({
+      runResearch: async ({ sessionId }) => {
+        researchSession = sessionId;
+        return null;
+      },
+      runClarify: async ({ sessionId }) => {
+        clarifySession = sessionId;
+        resolveClarify();
+        return { status: 'clear', refinedRequirement: '确认需求', summary: 'ok' };
+      },
+    });
+    const created = await manager.create({ requirement: '后台需求', sessionId: 'sess-source' });
+    await clarified;
+    assert.equal(manager.get(created.id).contextSessionId, 'sess-source');
+    assert.equal(researchSession, 'sess-source');
+    assert.equal(clarifySession, 'sess-source');
+    manager.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('attachments handle corrupted docx/zip, empty PDF (scanned), nested zip limits and traversal safely', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'makeit-att-test-'));
   try {

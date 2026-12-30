@@ -594,7 +594,8 @@ test('clarify maps missing default adapter to actionable guidance and recovers a
     resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
     stream(options) {
       clarifyCalls += 1;
-      if (options.provider === 'fallback' && options.model === 'model-a') {
+      const explicitSaved = liveConfig?.modelProvider === 'fallback' && liveConfig?.modelName === 'model-a';
+      if (options.provider === 'fallback' && options.model === 'model-a' && explicitSaved) {
         return (async function* () {
           yield { type: 'text-delta', index: 0, text: JSON.stringify({ clear: true, refinedRequirement: '已澄清页面', summary: '已对齐' }) };
           yield { type: 'finish', reason: { kind: 'stop' } };
@@ -603,7 +604,7 @@ test('clarify maps missing default adapter to actionable guidance and recovers a
       return (async function* () {
         yield {
           type: 'finish',
-          reason: { kind: 'error', failure: { code: 'NO_ADAPTER', message: 'no adapter registered for provider "dsh-opencode-go"' } },
+          reason: { kind: 'error', failure: { code: 'NO_ADAPTER', message: `no adapter registered for provider "${options.provider}"` } },
         };
       })();
     },
@@ -629,7 +630,7 @@ test('clarify maps missing default adapter to actionable guidance and recovers a
   assert.doesNotMatch(failed.json.reason, /no adapter registered/i);
   assert.equal(Object.hasOwn(failed.json, 'questions'), false, 'no partial clarification state');
   assert.equal(Object.hasOwn(failed.json, 'questionItems'), false, 'no partial clarification questions');
-  assert.equal(clarifyCalls, 1);
+  assert.equal(clarifyCalls, 2, 'tries default and one catalog fallback before giving up');
 
   const store = new TaskCardStore({ file: join(booted.dir, 'cards.json') });
   assert.deepEqual(await store.list({ includeDeleted: true }), [], 'failed clarification writes no card');
@@ -660,7 +661,7 @@ test('clarify maps missing default adapter to actionable guidance and recovers a
   assert.equal(recovered.json.status, 'clear');
   assert.notEqual(recovered.json.skipped, true);
   assert.equal(recovered.json.refinedRequirement, '已澄清页面');
-  assert.equal(clarifyCalls, 2);
+  assert.equal(clarifyCalls, 3);
 });
 
 test('clarify falls back to an available catalog model when default provider is not registered', async t => {
@@ -693,11 +694,11 @@ test('clarify falls back to an available catalog model when default provider is 
   assert.deepEqual(seen, [{ provider: 'fallback', model: 'model-a' }]);
 });
 
-test('clarify gives actionable guidance when no DSH default model is configured', async t => {
+test('clarify gives actionable guidance when neither session, default nor catalog has a usable model', async t => {
   let streamCalled = false;
   const llm = {
-    listProviders: () => [{ id: 'fallback', name: 'Fallback' }],
-    listModels: async () => [{ id: 'model-a', name: 'Model A' }],
+    listProviders: () => [],
+    listModels: async () => [],
     resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
     stream() {
       streamCalled = true;
@@ -718,6 +719,182 @@ test('clarify gives actionable guidance when no DSH default model is configured'
   assert.equal(res.json.refinedRequirement, '做一个页面');
   assert.equal(res.json.reason, '当前默认模型不可用，请到设置里选择需求澄清模型');
   assert.equal(streamCalled, false);
+  const store = new TaskCardStore({ file: join(dir, 'cards.json') });
+  assert.deepEqual(await store.list({ includeDeleted: true }), []);
+});
+
+test('clarify follows the current session model instead of the host default', async t => {
+  const seen = [];
+  const llm = {
+    listProviders: () => [
+      { id: 'session-provider', name: 'Session Provider' },
+      { id: 'host-provider', name: 'Host Provider' },
+    ],
+    listModels: async provider => (provider === 'session-provider'
+      ? [{ id: 'session-model', name: 'Session Model' }]
+      : [{ id: 'host-model', name: 'Host Model' }]),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream(options) {
+      seen.push({ provider: options.provider, model: options.model, sessionId: options.sessionId });
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ clear: true, refinedRequirement: '会话模型结果', summary: 'ok' }) };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const { handler } = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'host-provider', model: 'host-model' }) },
+      agents: {
+        get: id => (id === 'sess-current'
+          ? { model: { current: () => ({ provider: 'session-provider', model: 'session-model' }) } }
+          : undefined),
+      },
+    },
+  });
+  const catalog = await request(handler, { action: 'modelCatalog', refresh: true, sessionId: 'sess-current' });
+  assert.equal(catalog.status, 200, catalog.text);
+  assert.equal(catalog.json.ok, true);
+  assert.deepEqual(catalog.json.modelCatalog.sessionRoute, { provider: 'session-provider', model: 'session-model' });
+  assert.deepEqual(catalog.json.modelCatalog.defaultRoute, { provider: 'host-provider', model: 'host-model' });
+
+  const res = await request(handler, { action: 'clarify', requirement: '做一个页面', language: 'zh', sessionId: 'sess-current' });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.notEqual(res.json.skipped, true);
+  assert.equal(res.json.refinedRequirement, '会话模型结果');
+  assert.deepEqual(seen, [{
+    provider: 'session-provider',
+    model: 'session-model',
+    sessionId: 'sess-current',
+  }]);
+});
+
+test('clarify falls back from a failing current session model to the host default', async t => {
+  const seen = [];
+  const llm = {
+    listProviders: () => [
+      { id: 'session-provider', name: 'Session Provider' },
+      { id: 'host-provider', name: 'Host Provider' },
+    ],
+    listModels: async provider => (provider === 'session-provider'
+      ? [{ id: 'session-model', name: 'Session Model' }]
+      : [{ id: 'host-model', name: 'Host Model' }]),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream(options) {
+      seen.push(`${options.provider}/${options.model}`);
+      if (options.provider === 'session-provider') {
+        return (async function* () {
+          yield {
+            type: 'finish',
+            reason: { kind: 'error', failure: { message: '403: WorkBuddy session account unavailable' } },
+          };
+        })();
+      }
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ clear: true, refinedRequirement: '默认回退结果', summary: 'ok' }) };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const { handler } = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'host-provider', model: 'host-model' }) },
+      agents: {
+        get: id => (id === 'sess-current'
+          ? { model: { current: () => ({ provider: 'session-provider', model: 'session-model' }) } }
+          : undefined),
+      },
+    },
+  });
+  const res = await request(handler, { action: 'clarify', requirement: '做一个页面', language: 'zh', sessionId: 'sess-current' });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.notEqual(res.json.skipped, true);
+  assert.equal(res.json.refinedRequirement, '默认回退结果');
+  assert.deepEqual(seen, ['session-provider/session-model', 'host-provider/host-model']);
+});
+
+test('clarify falls back to the host default when the session has no model or its provider is unavailable', async t => {
+  const seen = [];
+  const llm = {
+    listProviders: () => [{ id: 'host-provider', name: 'Host Provider' }],
+    listModels: async () => [{ id: 'host-model', name: 'Host Model' }],
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream(options) {
+      seen.push(`${options.provider}/${options.model}`);
+      return (async function* () {
+        yield { type: 'text-delta', index: 0, text: JSON.stringify({ clear: true, refinedRequirement: '会话无模型回退', summary: 'ok' }) };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const { handler } = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => ({ provider: 'host-provider', model: 'host-model' }) },
+      agents: {
+        get: id => (id === 'sess-unregistered'
+          ? { model: { current: () => ({ provider: 'missing-provider', model: 'missing-model' }) } }
+          : undefined),
+      },
+    },
+  });
+  const noModel = await request(handler, { action: 'clarify', requirement: '做一个页面', language: 'zh', sessionId: 'sess-empty' });
+  assert.equal(noModel.status, 200, noModel.text);
+  assert.equal(noModel.json.ok, true);
+  assert.notEqual(noModel.json.skipped, true);
+  assert.equal(noModel.json.refinedRequirement, '会话无模型回退');
+  assert.deepEqual(seen, ['host-provider/host-model']);
+
+  seen.length = 0;
+  const unregistered = await request(handler, { action: 'clarify', requirement: '做一个页面', language: 'zh', sessionId: 'sess-unregistered' });
+  assert.equal(unregistered.status, 200, unregistered.text);
+  assert.equal(unregistered.json.ok, true);
+  assert.notEqual(unregistered.json.skipped, true);
+  assert.deepEqual(seen, ['host-provider/host-model']);
+});
+
+test('clarify reports both session and default unavailable when every model fails', async t => {
+  const llm = {
+    listProviders: () => [{ id: 'session-provider', name: 'Session Provider' }],
+    listModels: async () => [{ id: 'session-model', name: 'Session Model' }],
+    resolveModelInfo: async () => ({ reasoning: { efforts: [] } }),
+    stream() {
+      return (async function* () {
+        yield {
+          type: 'finish',
+          reason: { kind: 'error', failure: { message: '403: WorkBuddy session account unavailable' } },
+        };
+      })();
+    },
+  };
+  const { handler, dir } = await bootPlugin(t, {
+    config: { researchEnabled: false },
+    services: {
+      llm,
+      agentDefaultModel: { currentSelection: () => null },
+      agents: {
+        get: id => (id === 'sess-current'
+          ? { model: { current: () => ({ provider: 'session-provider', model: 'session-model' }) } }
+          : undefined),
+      },
+    },
+  });
+  const res = await request(handler, { action: 'clarify', requirement: '做一个页面', language: 'zh', sessionId: 'sess-current' });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.skipped, true);
+  assert.equal(res.json.refinedRequirement, '做一个页面');
+  assert.equal(res.json.reason, '当前会话模型和默认模型均不可用，请到设置里选择需求澄清模型');
+  assert.doesNotMatch(res.json.reason, /403|WorkBuddy|no adapter/i);
+  assert.equal(Object.hasOwn(res.json, 'questions'), false);
+  assert.equal(Object.hasOwn(res.json, 'questionItems'), false);
   const store = new TaskCardStore({ file: join(dir, 'cards.json') });
   assert.deepEqual(await store.list({ includeDeleted: true }), []);
 });

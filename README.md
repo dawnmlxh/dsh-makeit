@@ -77,12 +77,12 @@ dsh plugin --profile web add dsh-makeit
 
 - **界面与入口**：入口位置（`both` / `sidebar` / `settings`）、界面语言、悬浮进度卡、输入框智能补全
 - **需求澄清与技能推荐**：澄清开关/模式/轮数/题数、技能推荐数量
-- **辅助模型与视觉理解**：独立的澄清模型与完成判定模型（可跟随 DSH 默认模型）、视觉接口
+- **辅助模型与视觉理解**：独立的澄清模型与完成判定模型（默认跟随当前会话模型，取不到时回退 DSH 默认模型）、视觉接口
 - **新会话默认值**：Agent 预设、权限预设、工作区
 - **自动感知、联网做功课、后台队列、语音与附件**：回合判定、搜索提供方与预算、并发上限、STT/附件参数；附件单文件正文上限 `attachmentMaxSingleChars`（默认 20000，范围 6000–100000）与总预算 `attachmentContextChars` 可分别调整
 - **任务与数据**：数据文件路径、模型超时、轮询间隔、分页大小等
 
-设置保存后立即生效并持久化到当前 DSH profile；模型下拉依赖模型目录按需加载，未就绪时仅模型下拉禁用。辅助模型默认路由读取宿主 `agentDefaultModel` 并用 `llm.listProviders()` 校验 provider（兼容 `dsh-opencode-go` / `opencode-go` 别名）：默认 provider 未注册但目录仍有可用模型时自动兜底；宿主没有默认模型或目录无可用模型时降级并提示「当前默认模型不可用，请到设置里选择需求澄清模型」，不再透出底层 adapter 报错；在设置里选择并保存可用模型后下一次调用恢复。
+设置保存后立即生效并持久化到当前 DSH profile；模型下拉依赖模型目录按需加载，未就绪时仅模型下拉禁用。辅助模型（需求澄清、完成判定、技能重排、功课整理、输入预测、附件视觉、自进化提案等）默认改为**跟随当前会话模型**：客户端在请求中携带当前会话 `sessionId`，服务端从宿主 live Agent 的 `agent.model.current()`、`sessionProjections` 的 `modelSelection` 投影、`sessionController.resolveAgent()` 或 `sessionQuery` 会话事件读取当前会话的 provider/model。回退链为「显式设置模型 → 当前会话模型 → 宿主默认模型（用 `llm.listProviders()` 校验并兼容 `dsh-opencode-go` / `opencode-go` 别名）→ 模型目录兜底 → 可操作中文提示」；全部不可用时提示「当前会话模型和默认模型均不可用，请到设置里选择需求澄清模型」（或判定模型），不再透出底层 403/adapter 报错。设置页两个辅助模型下拉默认选项显示「跟随当前会话模型（当前：…）」；手选具体模型仍优先，新会话启动模型选择仍跟随 DSH 默认模型。
 
 ## 环境与兼容性
 
@@ -96,7 +96,7 @@ dsh plugin --profile web add dsh-makeit
 ```sh
 npm install                                 # 或 npm ci
 python -m pip install python-docx pymupdf   # 生成附件测试样本
-node --test                                 # 运行全部测试（当前 414 条）
+node --test                                 # 运行全部测试（当前 422 条）
 ```
 
 - 测试不连接真实 DSH profile，也不需要模型 API Key。
