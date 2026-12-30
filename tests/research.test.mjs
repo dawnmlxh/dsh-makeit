@@ -463,6 +463,53 @@ test('research dossier prompt states expertExtras and primary-source rules in zh
   assert.match(en.system, /"expertExtras":\["nice-to-have extra an expert would add \(not acceptance\)"\]/);
 });
 
+test('research dossier prompt defines cross-check consensus and research normalizes crossCheck safely', async () => {
+  const zh = buildResearchDossierPrompt({
+    requirement: '做一个搜索页',
+    sources: [{ url: 'https://example.com/a', title: '参考', snippet: '示例' }],
+  });
+  assert.match(zh.system, /交叉验证要求/);
+  assert.match(zh.system, /被 2 个及以上独立来源印证/);
+  assert.match(zh.system, /「单一来源」或「存在分歧」/);
+  assert.match(zh.system, /crossCheck/);
+  assert.match(zh.system, /verified\/single-source\/conflicting\/unverified/);
+  const en = buildResearchDossierPrompt({ requirement: 'build a page', language: 'en', sources: [] });
+  assert.match(en.system, /Cross-check requirement/);
+  assert.match(en.system, /supportedBy URL array/);
+  assert.match(en.system, /verified\/single-source\/conflicting\/unverified/);
+
+  const result = await researchRequirement({
+    requirement: '做一个搜索页',
+    title: '搜索页',
+    web: {
+      searchReady: async () => true,
+      search: async () => ({
+        sources: [{ url: 'https://example.com/a', title: '参考 A', snippet: '摘要' }],
+        truncated: false,
+      }),
+    },
+    generate: async args => {
+      if (args.purpose === 'research_queries') return queryOutput(['搜索页 设计 参考']);
+      return dossierOutput({
+        crossCheck: [
+          { claim: '多源印证', url: 'https://example.com/a', supportedBy: ['https://example.com/b', 'ftp://bad.example/x'], consensus: 'verified' },
+          { claim: '非法枚举', url: 'https://example.com/a', supportedBy: [], consensus: 'nonsense' },
+          { claim: '无 URL 且非法枚举', url: 'ftp://bad.example/x', supportedBy: ['javascript:alert(1)'], consensus: 'nonsense' },
+          { claim: '冲突结论', url: 'https://example.com/a', supportedBy: [], consensus: 'conflicting' },
+          { claim: '', url: 'https://example.com/a', consensus: 'verified' },
+        ],
+      });
+    },
+  });
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.crossCheck, [
+    { claim: '多源印证', url: 'https://example.com/a', supportedBy: ['https://example.com/b'], consensus: 'verified' },
+    { claim: '非法枚举', url: 'https://example.com/a', supportedBy: [], consensus: 'single-source' },
+    { claim: '无 URL 且非法枚举', url: '', supportedBy: [], consensus: 'unverified' },
+    { claim: '冲突结论', url: 'https://example.com/a', supportedBy: [], consensus: 'conflicting' },
+  ]);
+});
+
 test('research query prompts prefer official docs, repositories, original papers and specifications', () => {
   const zh = buildResearchQueriesPrompt({ requirement: '做一个搜索页', maxQueries: 3 });
   assert.match(zh.system, /优先搜索官方文档、官方仓库、原始论文或规范/);

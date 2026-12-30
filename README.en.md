@@ -230,8 +230,10 @@ Current behavior, configuration, and limits are governed by this README, [docs/D
 ```sh
 npm install                                 # or npm ci; installs @huggingface/tokenizers and test devDependencies
 python -m pip install python-docx pymupdf   # tests/enhancements.test.mjs generates DOCX / PDF fixtures
-node --test                                 # run the whole test suite (455 tests currently)
+node --test                                 # run the whole test suite (460 tests currently)
 ```
+
+The prompt-clause no-prose audit lives in [docs/prompt-audit-1.4.14.md](docs/prompt-audit-1.4.14.md): each rule of the four prompt modules and the initial execution requirements is mapped to an existing test/validator or marked ownerless, one duplicate ownerless clause was deleted, and 5 pinning tests were added.
 
 - CI uses Node 24 + `npm ci` (dependencies pinned by `package-lock.json`) and Python 3.12 + `python-docx` / `pymupdf`; commit the lockfile when dependencies change.
 - Tests do not touch a real DSH profile and need no model API keys; STT/attachment tests rely on local `python` (override with `MAKEIT_TEST_PYTHON`) and generated standard WAV samples. `ffmpeg`, `faster-whisper` and a real vision model are only needed for manual verification of those optional features.

@@ -2150,6 +2150,25 @@ test('initial prompt includes TDD red-green checks and manual verification steps
   assert.match(prompt, /10\. 结束后向用户简要说明改动、验证结果和仍存在的限制。/);
 });
 
+test('initial prompt keeps read-and-verify clauses and work gates enforce feedback and archived guard', async t => {
+  const prompt = buildInitialPromptText({ id: 'tc-read-verify', title: '核对执行', requirement: '做一个页面' });
+  assert.match(prompt, /3\. 先阅读并核对上述原始需求，在工作区完成全部必要修改；不要只给方案或解释。/);
+  assert.match(prompt, /4\. 修改后运行与改动匹配的检查（测试、类型检查、构建或实际运行验证），确认原始需求逐项得到满足。/);
+  assert.match(prompt, /8\. 只有当你确认任务已完成并通过验证后，才调用 makeit 工具/);
+  assert.match(prompt, /9\. 如果检查没有通过，不要勾选完成；调用 makeit 的 reject 动作记录未通过原因/);
+
+  const { store } = await makeStore(t);
+  const ops = new TaskCardOperations({ store, startSession: fakeStarter().startSession });
+  const created = await ops.create({ title: '校验执行', requirement: '做一个页面' });
+  await assert.rejects(() => ops.reject({ id: created.card.id, feedback: '   ' }), /未通过原因不能为空/);
+  const rejected = await ops.reject({ id: created.card.id, feedback: '检查未通过：没有测试输出' });
+  assert.equal(rejected.card.completed, false);
+  assert.equal(rejected.card.rejectedCount, 1);
+  assert.equal(rejected.card.lastFeedback, '检查未通过：没有测试输出');
+  await store.archive(created.card.id, true);
+  await assert.rejects(() => ops.start(created.card.id), /已归档的任务卡片不能开始或返工/);
+});
+
 test('initial and revision prompts require per-item evidence and verification records', async t => {
   const { store } = await makeStore(t);
   const card = await store.create({ title: '验证记录', requirement: '做一个页面' });

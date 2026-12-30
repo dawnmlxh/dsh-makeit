@@ -170,6 +170,49 @@ test('normalizeReworkBrief keeps valid categories and falls back invalid or miss
   ]);
 });
 
+test('rework prompt keeps reproduce-before-fix rule and normalization preserves replayable acceptance', () => {
+  const prompt = buildReworkBriefPrompt({
+    card: { id: 'c1', title: 'T', requirement: 'R' },
+    feedback: '按钮点不动',
+    analysis: { prompts: [], trace: '' },
+  });
+  assert.match(prompt.system, /只抽取可执行、可验证的要求/);
+  assert.match(prompt.system, /把反馈中的同类点合并成完整清单/);
+  assert.match(prompt.system, /要求先复现问题再修复/);
+  assert.match(prompt.system, /给出可执行的复现步骤/);
+  assert.match(prompt.system, /验收点要能通过复跑同一验证确认/);
+  assert.match(prompt.system, /不编造用户没提出的新需求/);
+  assert.match(prompt.system, /scope 写清本轮范围/);
+  assert.match(prompt.system, /acceptance 写可复跑验证的验收点/);
+
+  const brief = normalizeReworkBrief({
+    issues: [{
+      title: '按钮没反应',
+      detail: '点击保存后页面无变化；复现步骤：打开首页点击保存；应弹出保存成功',
+      severity: 'blocker',
+    }],
+    acceptance: [
+      '  复跑：点击保存后出现保存成功提示  ',
+      '',
+      42,
+      '   ',
+      '验'.repeat(600),
+      ...Array.from({ length: 12 }, (_, index) => `补充验收 ${index}`),
+    ],
+  });
+  assert.equal(brief.issues.length, 1);
+  assert.match(brief.issues[0].detail, /复现步骤/);
+  assert.equal(brief.acceptance[0], '复跑：点击保存后出现保存成功提示');
+  assert.equal(brief.acceptance.includes(''), false);
+  assert.equal(brief.acceptance.length <= 10, true);
+  assert.ok(brief.acceptance.every(text => text.length <= 500));
+  assert.match(brief.acceptance[1], /…$/);
+  assert.throws(
+    () => parseReworkBrief(JSON.stringify({ issues: [], acceptance: ['复跑通过'] })),
+    /返工单缺少有效问题/,
+  );
+});
+
 test('buildReworkBriefPrompt includes the category enum, rule and JSON template', () => {
   const prompt = buildReworkBriefPrompt({
     card: { id: 'c1', title: 'T', requirement: 'R' },

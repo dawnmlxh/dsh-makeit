@@ -97,8 +97,10 @@ dsh plugin --profile web add dsh-makeit
 ```sh
 npm install                                 # 或 npm ci
 python -m pip install python-docx pymupdf   # 生成附件测试样本
-node --test                                 # 运行全部测试（当前 455 条）
+node --test                                 # 运行全部测试（当前 460 条）
 ```
+
+提示词条款 no-prose 审计见 [docs/prompt-audit-1.4.14.md](docs/prompt-audit-1.4.14.md)：逐条列出 4 个提示词模块与【执行要求】的现有测试/校验执行者，删除 1 条重复无主条款并新增 5 条钉住测试。
 
 - 测试不连接真实 DSH profile，也不需要模型 API Key。
 - CI 使用 Node 24 与 Python 3.12，覆盖依赖安装、测试与发布流程。

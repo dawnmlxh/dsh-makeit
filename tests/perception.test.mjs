@@ -1041,6 +1041,23 @@ test('parseJudgeOutput normalizes acceptance verdicts, IDs and evidence length',
   assert.deepEqual(parseJudgeOutput('{"verdict":"complete","reason":"x"}').acceptance, []);
 });
 
+test('judge prompt keeps complete conditions and summary rule; parser fills summary only for complete', () => {
+  const analysis = analyzeSessionEvents(completedTurn(1));
+  const prompt = buildJudgePrompt({ card: { id: 'c1', title: 'T', requirement: 'R' }, analysis });
+  assert.match(prompt.system, /只有当以下条件全部满足时才能判为 complete/);
+  assert.match(prompt.system, /需求中的全部明确要求都已在会话中被实现或完成/);
+  assert.match(prompt.system, /会话中有与任务相称的实际验证证据/);
+  assert.match(prompt.system, /最终回复没有声明任务仍未完成、失败、待办或被阻塞/);
+  assert.match(prompt.system, /判 complete 时，summary 要对应验收点写清“在哪看 \/ 看到什么 \/ 怎么验”/);
+
+  const withReasonOnly = parseJudgeOutput('{"verdict":"complete","reason":"测试通过并看到页面"}');
+  assert.equal(withReasonOnly.status, 'complete');
+  assert.equal(withReasonOnly.summary, '测试通过并看到页面');
+  const incomplete = parseJudgeOutput('{"verdict":"incomplete","reason":"缺少页面证据","summary":"不应保留的摘要"}');
+  assert.equal(incomplete.status, 'incomplete');
+  assert.equal(incomplete.summary, '');
+});
+
 test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and downgrades complete', async () => {
   const analysis = analyzeSessionEvents(completedTurn(1));
   const card = {
