@@ -2,6 +2,12 @@
 
 本项目的所有重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased]
+
+### Compatibility
+
+- 补齐 DSH `0.4.0-rc.1` 的宿主和 npm peer 依赖声明，修复使用该版本的 Desktop 跳过加载 MakeIt 的问题。保留 `0.4.0-rc.2` 和原有的 0.2、0.3 版本支持范围。
+
 ## [1.4.15] - 2026-12-31
 
 ### Fixed

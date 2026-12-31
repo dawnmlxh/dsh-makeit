@@ -5,11 +5,11 @@
   "description": "MakeIt (做出来): turn ideas into visible, finished deliverables with requirement clarification, web research, cross-session execution, human sign-off, and one-shot rework.",
   "license": "SEE LICENSE IN LICENSE",
   "engines": {
-    "dsh": "0.2.0-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.5 || >=0.3.0-rc.3 <0.4.0-0 || 0.4.0-rc.2"
+    "dsh": "0.2.0-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.5 || >=0.3.0-rc.3 <0.4.0-0 || 0.4.0-rc.1 || 0.4.0-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "0.2.0-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.5 || >=0.3.0-rc.3 <0.4.0-0 || 0.4.0-rc.2",
-    "@deepseek-ai/dsh-tools": "0.2.0-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.5 || >=0.3.0-rc.3 <0.4.0-0 || 0.4.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.2.0-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.5 || >=0.3.0-rc.3 <0.4.0-0 || 0.4.0-rc.1 || 0.4.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.2.0-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.5 || >=0.3.0-rc.3 <0.4.0-0 || 0.4.0-rc.1 || 0.4.0-rc.2",
     "@deepseek-ai/schemastery": "^3.18.4"
   },
   "devDependencies": {
