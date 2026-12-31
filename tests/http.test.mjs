@@ -94,6 +94,8 @@ test('list projection hides heavy fields and detail returns full cards including
     issues: [{ severity: 'blocker', title: '问题', detail: '详情' }],
     acceptance: ['验收点'],
   });
+  await store.setAcceptanceEvidence(created.id, 'a1', '已复核初版页面', 'sess-projection');
+  await store.setAcceptanceEvidence(created.id, 'a2', '返工后刷新页面已保留数据', 'sess-projection');
   await store.applyAutoCheck(created.id, { sessionId: 'sess-projection', seq: 1, status: 'evaluating' });
   await store.applyAutoCheck(created.id, {
     sessionId: 'sess-projection', seq: 1, status: 'complete', reason: '判定依据', summary: '自动摘要', model: 'judge/model-a',
@@ -1115,6 +1117,21 @@ test('environmentCheck action returns stub shape, and ok:false without stub or o
   assert.equal(failed.status, 200, failed.text);
   assert.equal(failed.json.ok, false);
   assert.match(failed.json.error, /检查脚本异常/);
+});
+
+test('parsed attachments have a separate bounded budget for create and preview only', async t => {
+  const { handler } = await setup(t);
+  const headers = { 'x-makeit-attachments': '1' };
+  const attachments = { items: Array.from('甲乙丙丁', ch => ({ name: ch + '.txt', text: ch.repeat(20000) })),
+    contextText: '正文'.repeat(12000) };
+  const draft = { requirement: '汇总附件', attachments };
+  const create = { action: 'create', ...draft };
+  const post = body => request(handler, { method: 'POST', headers, body });
+  assert.equal((await request(handler, { method: 'POST', body: create })).status, 413);
+  assert.ok((await post(create)).json.card.id);
+  assert.equal((await post({ action: 'previewPrompt', draft })).status, 200);
+  assert.equal((await post({ ...create, extra: 'a'.repeat(256 * 1024) })).status, 413);
+  assert.equal((await post({ ...create, action: 'delete' })).status, 400);
 });
 
 test('previewPrompt forwards draft and keeps failures as HTTP 200 ok:false', async t => {

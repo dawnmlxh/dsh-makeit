@@ -1137,6 +1137,7 @@ test('attach failure after prompt launch retries once then archives the session'
   const flakyStore = {
     file: store.file,
     get: id => store.get(id),
+    list: options => store.list(options),
     create: input => store.create(input),
     setLastPrompt: (id, prompt) => store.setLastPrompt(id, prompt),
     attachSession: async () => {
@@ -1168,6 +1169,7 @@ test('a transient attach failure succeeds on retry without archiving the new ses
   const flakyStore = {
     file: store.file,
     get: id => store.get(id),
+    list: options => store.list(options),
     create: input => store.create(input),
     setLastPrompt: (id, prompt) => store.setLastPrompt(id, prompt),
     attachSession: async (id, args) => {
@@ -1299,6 +1301,7 @@ test('failed attach after launching a rework session clears reworkPending when c
   const flakyStore = {
     file: store.file,
     get: id => store.get(id),
+    list: options => store.list(options),
     reopen: (id, args) => store.reopen(id, args),
     setReworkBrief: (id, brief) => store.setReworkBrief(id, brief),
     attachSession: async () => { throw new Error('关联暂时失败'); },
@@ -1736,6 +1739,8 @@ test('approve requires every acceptance item checked; unapprove keeps the checks
     requirement: '需求',
     research: { status: 'ok', dossier: { acceptance: ['页面能打开', '按钮可用'] } },
   });
+  await store.setAcceptanceEvidence(card.id, 'a1', '浏览器加载首页返回 HTTP 200', 'sess-1');
+  await store.setAcceptanceEvidence(card.id, 'a2', '点击保存后按钮切换成已保存', 'sess-1');
   await store.complete(card.id, { summary: '已实现', sessionId: 'sess-1' });
   await assert.rejects(() => store.approve(card.id), /还有 2 个验收点未勾选，请先逐条确认/);
   await store.setAcceptanceCheck(card.id, 'a1', true);
@@ -1901,6 +1906,7 @@ test('applyAutoCheck writes per-item verdict and evidence without touching human
     sessionId: 'sess-2',
     research: { status: 'ok', dossier: { acceptance: ['X'] } },
   });
+  await store.setAcceptanceEvidence(frozenCard.id, 'a1', '检查 X 的输出与快照一致', 'sess-2');
   await store.setAcceptanceCheck(frozenCard.id, 'a1', true);
   await store.complete(frozenCard.id, { summary: '已实现', sessionId: 'sess-2' });
   await store.approve(frozenCard.id);

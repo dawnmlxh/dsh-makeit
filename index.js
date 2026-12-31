@@ -8,7 +8,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { execFile } from 'node:child_process';
 import z from '@deepseek-ai/schemastery';
-import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText, buildInitialPromptText, normalizeNotDoing } from './lib/store.js';
+import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText, buildInitialPromptText, normalizeNotDoing, normalizeCardAttachments } from './lib/store.js';
 import { countPromptTokensDetailed } from './lib/token-count.js';
 import { predictInput } from './lib/predict.js';
 import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
@@ -29,9 +29,6 @@ import { buildRetroPrompt, parseRetroResponse } from './lib/retro.js';
 import {
   buildSplitPlanPrompt,
   parseSplitPlanResponse,
-  validateSplitSteps,
-  buildSplitChildTitle,
-  buildSplitChildRequirement,
 } from './lib/split.js';
 import { researchRequirement, normalizeResearch, researchCacheKey, runMultiRoundResearch } from './lib/research.js';
 import { createSttService } from './lib/stt.js';
@@ -1041,6 +1038,7 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
           id: args.id,
           itemId: args.itemId,
           evidence: args.evidence,
+          sessionId: execSessionId,
         });
         return { ok: true, card: publicCard(result.card), message: summarizeCard(result.card) };
       }
@@ -1271,26 +1269,8 @@ export function apply(ctx, config = {}) {
     try {
       const parentId = typeof id === 'string' ? id.trim() : '';
       if (!parentId) throw new Error('父卡 ID 不能为空');
-      const parent = await operations.getDetail(parentId);
-      if (typeof parent.deletedAt === 'number') throw new Error('回收站中的任务卡片不能拆分；请先恢复');
-      if (parent.archived === true) throw new Error('已归档的任务卡片不能拆分；请先恢复归档');
-      if (parent.completed === true) throw new Error('已完成的任务卡片不能拆分');
-      const normalizedSteps = validateSplitSteps(steps);
-      const total = normalizedSteps.length;
-      const cards = [];
-      for (let index = 0; index < normalizedSteps.length; index += 1) {
-        const step = normalizedSteps[index];
-        const stepIndex = index + 1;
-        const created = await operations.create({
-          title: buildSplitChildTitle(parent.title, step, stepIndex),
-          requirement: buildSplitChildRequirement(parent.requirement, step, stepIndex, total),
-          clarified: true,
-          parentId: parent.id,
-          stepIndex,
-        });
-        cards.push(listCard(created.card));
-      }
-      return { ok: true, cards };
+      const cards = await operations.split(parentId, steps);
+      return { ok: true, cards: cards.map(listCard) };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -1481,6 +1461,7 @@ export function apply(ctx, config = {}) {
         id: 'tc-preview-00000000-00000000',
         title,
         requirement,
+        attachments: normalizeCardAttachments(input.attachments),
         notDoing,
         research,
         skills,
