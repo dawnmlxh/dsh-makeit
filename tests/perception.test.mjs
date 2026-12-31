@@ -333,6 +333,95 @@ test('same-turn resubmission invalidates in-flight verdicts and errors even duri
   assert.equal((await ops.approve({ id })).card.overridden, true);
 });
 
+test('interruption closes only the pending submission, preserves its summary and permits a later review', async t => {
+  const store = await makeStore(t);
+  const ops = new TaskCardOperations({ store });
+  const { id } = await store.create({ requirement: '跑测试', sessionId: 's' });
+  const snapshots = { s: completedTurn(1, { complete: false }) };
+  const end = snapshots.s.at(-1);
+  end.data.reason.kind = 'cancelled';
+  const { perceptor, calls } = makePerceptor({
+    store, snapshots, judge: { status: 'complete', reason: '12 tests passed' },
+  });
+  await ops.complete({ id, sessionId: 's', summary: '打开 results/orders.csv' });
+  await perceptor.onSessionEvent({ id: 's' }, end);
+  const skipped = await store.get(id);
+  assert.equal(skipped.autoCheck.status, 'skipped');
+  assert.equal(skipped.autoCheck.seq, end.seq);
+  assert.match(skipped.autoCheck.reason, /中断.*重新报验/);
+  assert.equal(skipped.autoCheck.summary, '打开 results/orders.csv');
+  assert.equal(skipped.machineVerified, false);
+  assert.equal(skipped.completed, false);
+  await perceptor.onSessionEvent({ id: 's' }, end);
+  await perceptor.reconcile();
+  assert.deepEqual(await store.get(id), skipped);
+  assert.equal(calls.judge.length, 0);
+  snapshots.s = verifiedTurn();
+  await ops.complete({ id, sessionId: 's', summary: '已重新验证' });
+  await perceptor.onSessionEvent({ id: 's' }, snapshots.s.at(-1));
+  assert.equal(calls.judge.length, 1);
+  assert.equal((await store.get(id)).machineVerified, true);
+});
+
+test('reconcile recovers a missed abnormal end but never consumes a newer running submission', async t => {
+  const store = await makeStore(t);
+  const ops = new TaskCardOperations({ store });
+  const { id } = await store.create({ requirement: '跑测试', sessionId: 's' });
+  const snapshots = { s: completedTurn(1, { complete: false }) };
+  const { perceptor, calls } = makePerceptor({ store, snapshots });
+  await ops.complete({ id, sessionId: 's', summary: '第一次提交' });
+  await perceptor.reconcile();
+  assert.equal((await store.get(id)).autoCheck.status, 'skipped');
+  const oldEnd = snapshots.s.at(-1);
+  snapshots.s.push(...completedTurn(5).slice(0, 3));
+  await ops.complete({ id, sessionId: 's', summary: '最新提交' });
+  const pending = await store.get(id);
+  await perceptor.onSessionEvent({ id: 's' }, oldEnd);
+  await perceptor.reconcile();
+  assert.deepEqual(await store.get(id), pending);
+  assert.equal(pending.autoCheck.status, 'pending');
+  assert.equal(calls.judge.length, 0);
+});
+
+test('an unavailable session log does not strand a submission or overwrite a resubmission', async t => {
+  const store = await makeStore(t);
+  const ops = new TaskCardOperations({ store });
+  const { id } = await store.create({ requirement: '跑测试', sessionId: 's' });
+  const submit = summary => ops.complete({ id, sessionId: 's', summary });
+  await submit('第一次');
+  const perceptor = new SessionPerceptor({ store, readSession: async () => {
+    await submit('第二次');
+    throw new Error('session closed');
+  } });
+  const end = completedTurn(1, { complete: false }).at(-1);
+  await perceptor.onSessionEvent({ id: 's' }, end);
+  const pending = await store.get(id);
+  assert.equal(pending.autoCheck.status, 'pending');
+  assert.equal(pending.autoCheck.summary, '第二次');
+  const next = new SessionPerceptor({ store });
+  await next.onSessionEvent({ id: 's' }, completedTurn(5, { complete: false }).at(-1));
+  const skipped = await store.get(id);
+  assert.equal(skipped.autoCheck.status, 'skipped');
+  assert.equal(skipped.autoCheck.summary, '第二次');
+});
+
+test('new review never receives an earlier automatic pass as its starting verdict', async t => {
+  const store = await makeStore(t);
+  const { id } = await store.create({ requirement: '跑测试', sessionId: 's' });
+  const snapshots = { s: verifiedTurn() };
+  const { perceptor, calls } = makePerceptor({
+    store, snapshots, judge: { status: 'complete', reason: '12 tests passed' },
+  });
+  await perceptor.onSessionEvent({ id: 's' }, snapshots.s.at(-1));
+  assert.equal((await store.get(id)).machineVerified, true);
+  snapshots.s.push(...completedTurn(7));
+  await perceptor.onSessionEvent({ id: 's' }, snapshots.s.at(-1));
+  assert.equal(calls.judge[1].card.machineVerified, false);
+  assert.equal(calls.judge[1].card.completionSummary, '');
+  assert.equal(calls.judge[1].card.autoCheck.status, 'evaluating');
+  assert.equal((await store.get(id)).autoCheck.status, 'uncertain');
+});
+
 test('aborted turn does not trigger judgment; judge errors are recorded without ticking', async t => {
   const store = await makeStore(t);
   const created = await store.create({ title: '失败处理', requirement: '完成并测试' });

@@ -104,7 +104,7 @@ test('approve without machine verification freezes the override against late com
   assert.deepEqual(verified, overridden);
 });
 
-test('human-approved completion is frozen against later automatic incomplete or uncertain verdicts', async t => {
+test('approval during a new evaluation is a frozen override even after a prior automatic pass', async t => {
   const { store } = await makeStore(t);
   const card = await store.create({ title: '冻结人工确认', requirement: '完整实现', sessionId: 'sess-1' });
   await applyTerminalAutoCheck(store, card.id, {
@@ -113,16 +113,16 @@ test('human-approved completion is frozen against later automatic incomplete or 
   await store.applyAutoCheck(card.id, { sessionId: 'sess-1', seq: 8, status: 'evaluating' });
   const approved = await store.approve(card.id);
   assert.equal(approved.completed, true);
-  assert.equal(approved.overridden, false);
-  assert.equal(approved.history.at(-1).kind, 'human_approved');
+  assert.equal(approved.overridden, true);
+  assert.equal(approved.history.at(-1).kind, 'human_overridden');
 
   const afterDissent = await store.applyAutoCheck(card.id, {
     sessionId: 'sess-1', seq: 8, status: 'incomplete', reason: '空输入仍未处理',
   });
   assert.equal(afterDissent.completed, true);
   assert.equal(afterDissent.humanApproved, true);
-  assert.equal(afterDissent.machineVerified, true);
-  assert.equal(afterDissent.overridden, false);
+  assert.equal(afterDissent.machineVerified, false);
+  assert.equal(afterDissent.overridden, true);
   assert.deepEqual(afterDissent.autoCheck, approved.autoCheck);
   assert.equal(afterDissent.history.at(-1).note, '空输入仍未处理');
   assert.equal(afterDissent.history.filter(entry => entry.kind === 'auto_dissent').length, 1);
@@ -139,7 +139,100 @@ test('human-approved completion is frozen against later automatic incomplete or 
 
   const revoked = await store.unapprove(card.id);
   assert.equal(revoked.completed, false);
-  assert.equal(revoked.machineVerified, true);
+  assert.equal(revoked.machineVerified, false);
+});
+
+for (const status of ['error', 'skipped', 'waiting']) {
+  test(`new evaluation invalidates a prior pass before ${status}, then allows a fresh pass`, async t => {
+    const { store } = await makeStore(t);
+    const sessionId = 'sess-1';
+    const { id } = await store.create({ requirement: '导出', sessionId, requirementAcceptance: ['打开文件'] });
+    await store.setAcceptanceEvidence(id, 'a1', '导出了示例文件', sessionId);
+    await store.setAcceptanceCheck(id, 'a1', true);
+    const passed = await applyTerminalAutoCheck(store, id, {
+      sessionId, seq: 2, status: 'complete', summary: '上轮通过',
+      acceptance: [{ id: 'a1', verdict: 'met', evidence: '上轮文件可打开' }],
+    });
+    const current = { sessionId, seq: 4, evaluationId: 'second' };
+    const evaluating = await store.applyAutoCheck(id, {
+      ...current, status: 'evaluating', expectedRevision: passed.revision,
+    });
+    assert.equal(evaluating.machineVerified, false);
+    assert.equal(evaluating.revision, passed.revision + 1);
+    assert.equal(evaluating.acceptanceItems[0].machineVerdict, '');
+    await store.applyAutoCheck(id, { ...current, status, reason: '本轮未能复核' });
+    const stopped = await store.get(id);
+    assert.equal(stopped.autoCheck.status, status);
+    assert.equal(stopped.machineVerified, false);
+    assert.equal(stopped.machineVerifiedAt, null);
+    assert.equal(stopped.completionSource, '');
+    assert.equal(stopped.completedBySessionId, '');
+    assert.equal(stopped.completionSummary, '');
+    assert.equal(stopped.history.filter(entry => entry.kind === 'auto_unchecked').length, 1);
+    assert.equal(stopped.acceptanceItems[0].machineVerdict, '');
+    assert.equal(stopped.acceptanceItems[0].machineEvidence, '');
+    assert.equal(stopped.acceptanceItems[0].agentEvidence, '导出了示例文件');
+    assert.equal(stopped.acceptanceItems[0].humanChecked, true);
+    assert.equal((await store.approve(id)).overridden, true);
+    await store.unapprove(id);
+    const fresh = await applyTerminalAutoCheck(store, id, {
+      sessionId, seq: 6, status: 'complete', summary: '重新通过',
+      acceptance: [{ id: 'a1', verdict: 'met', evidence: '新文件可打开' }],
+    });
+    assert.equal(fresh.completionSummary, '重新通过');
+    assert.equal(fresh.acceptanceItems[0].machineEvidence, '新文件可打开');
+    assert.deepEqual(await store.applyAutoCheck(id, { ...current, status }), fresh);
+    const approved = await store.approve(id);
+    assert.equal(approved.overridden, false);
+    assert.deepEqual(await store.applyAutoCheck(id, { sessionId, seq: 8, status: 'evaluating' }), approved);
+  });
+}
+
+test('an uncertain review replaces old verdicts and can still confirm individual items', async t => {
+  const { store } = await makeStore(t);
+  const sessionId = 'sess-1';
+  const { id } = await store.create({ requirement: '导出', sessionId, requirementAcceptance: ['格式', '内容'] });
+  await applyTerminalAutoCheck(store, id, {
+    sessionId, seq: 2, status: 'complete', summary: '上轮通过',
+    acceptance: [{ id: 'a1', verdict: 'met' }, { id: 'a2', verdict: 'met' }],
+  });
+  await applyTerminalAutoCheck(store, id, {
+    sessionId, seq: 4, status: 'uncertain', reason: '内容未能核实',
+    acceptance: [
+      { id: 'a1', verdict: 'met', evidence: '新文件格式正确' },
+      { id: 'a2', verdict: 'uncertain', evidence: '缺少核对样本' },
+    ],
+  });
+  const reviewed = await store.get(id);
+  assert.equal(reviewed.machineVerified, false);
+  assert.deepEqual(reviewed.acceptanceItems.map(item => [item.machineVerdict, item.machineEvidence]), [
+    ['met', '新文件格式正确'], ['uncertain', '缺少核对样本'],
+  ]);
+  const next = await store.applyAutoCheck(id, {
+    sessionId, seq: 6, status: 'skipped', expectedRevision: reviewed.revision,
+  });
+  assert.equal(next.revision, reviewed.revision + 1);
+  assert.ok(next.acceptanceItems.every(item => !item.machineVerdict && !item.machineEvidence));
+});
+
+test('an old persisted pass contradicted by a later failed review cannot be signed off as verified', async t => {
+  const { store, dir } = await makeStore(t);
+  const sessionId = 'sess-1';
+  const { id } = await store.create({ requirement: '导出', sessionId, requirementAcceptance: ['打开文件'] });
+  await store.setAcceptanceCheck(id, 'a1', true);
+  await applyTerminalAutoCheck(store, id, {
+    sessionId, seq: 2, status: 'complete', summary: '上轮通过',
+    acceptance: [{ id: 'a1', verdict: 'met', evidence: '旧证据' }],
+  });
+  const file = join(dir, 'cards.json');
+  const data = JSON.parse(await readFile(file, 'utf8'));
+  data.cards[0].autoCheck = { sessionId, seq: 4, status: 'error', reason: '调用失败' };
+  await writeFile(file, JSON.stringify(data), 'utf8');
+  const loaded = await store.get(id);
+  assert.equal(loaded.machineVerified, false);
+  assert.equal(loaded.acceptanceItems[0].machineVerdict, '');
+  assert.equal(loaded.acceptanceItems[0].machineEvidence, '');
+  assert.equal((await store.approve(id)).overridden, true);
 });
 
 test('a later automatic uncertain verdict cannot revoke a human-override completion', async t => {
@@ -1882,6 +1975,7 @@ test('applyAutoCheck writes per-item verdict and evidence without touching human
     summary: '完成',
     acceptance: [
       { id: 'a1', verdict: 'met', evidence: '证据1' },
+      { id: 'a2', verdict: 'met', evidence: '证据2' },
       { id: 'unknown', verdict: 'met', evidence: '忽略' },
     ],
   });
@@ -1889,21 +1983,24 @@ test('applyAutoCheck writes per-item verdict and evidence without touching human
   assert.equal(current.acceptanceItems[0].machineVerdict, 'met');
   assert.equal(current.acceptanceItems[0].machineEvidence, '证据1');
   assert.equal(current.acceptanceItems[0].humanChecked, true);
-  assert.equal(current.acceptanceItems[1].machineVerdict, '');
+  assert.equal(current.acceptanceItems[1].machineVerdict, 'met');
   assert.equal(current.machineVerified, true);
 
-  // auto_unchecked 分支不改 items：同一会话后续 incomplete 不回写逐条结论。
+  // 新结论取代旧通过；本轮遗漏的条目也不能沿用旧证据。
   const unchecked = await applyTerminalAutoCheck(store, card.id, {
     sessionId: 'sess-1',
     seq: 3,
     status: 'incomplete',
     reason: '后来发现未完成',
     summary: '',
-    acceptance: [{ id: 'a1', verdict: 'unmet', evidence: '不应写入' }],
+    acceptance: [{ id: 'a1', verdict: 'unmet', evidence: '新发现的问题' }],
   });
   assert.equal(unchecked.machineVerified, false);
-  assert.equal(unchecked.acceptanceItems[0].machineVerdict, 'met');
-  assert.equal(unchecked.acceptanceItems[0].machineEvidence, '证据1');
+  assert.equal(unchecked.acceptanceItems[0].machineVerdict, 'unmet');
+  assert.equal(unchecked.acceptanceItems[0].machineEvidence, '新发现的问题');
+  assert.equal(unchecked.acceptanceItems[0].humanChecked, true);
+  assert.equal(unchecked.acceptanceItems[1].machineVerdict, '');
+  assert.equal(unchecked.acceptanceItems[1].machineEvidence, '');
 
   // humanApproved 冻结分支（auto_dissent）不改 items。
   const frozenCard = await store.create({

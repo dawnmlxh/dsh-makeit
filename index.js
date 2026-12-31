@@ -894,7 +894,7 @@ function summarizeCard(card) {
   const parts = [`任务卡片 ${card.id}：${card.title}（${statusLabel(card)}）`, `原始需求：${card.requirement}`];
   const check = card.autoCheck;
   if (card.completed && card.completionSummary) parts.push(`完成说明：${card.completionSummary}`);
-  else if (check?.summary) parts.push(`${check.status === 'pending' ? '报验摘要' : '复核摘要'}：${check.summary}`);
+  else if (check?.summary) parts.push(`${['pending', 'skipped'].includes(check.status) ? '报验摘要' : '复核摘要'}：${check.summary}`);
   if (!card.completed && check?.reason && check.status !== 'pending') parts.push(`复核说明：${check.reason}`);
   if (card.lastFeedback) parts.push(`最近反馈：${card.lastFeedback}`);
   if (card.sessions.length > 0) parts.push(`关联会话：${card.sessions.join(', ')}`);
