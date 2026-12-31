@@ -39,6 +39,8 @@ DSH Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`，或使用 `--pr
 
 MakeIt 1.4.15 支持 DSH `0.2.0-rc.2`、`0.2.1-rc.5`、`0.2.2-rc.5`、`>=0.3.0-rc.3 <0.4.0-0` 和 `0.4.0-rc.2`。推荐使用 Node.js 24 的最新维护版。
 
+仓库主分支还支持 DSH `0.4.0-rc.1`。使用该版本的 Desktop 用户可从源码目录加载插件。npm 上的 `dsh-makeit@1.4.15` 缺少这项声明，Desktop 会跳过加载。
+
 ### 从 npm 安装（推荐）
 
 ```sh

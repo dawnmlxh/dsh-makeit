@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import plugin from '../../package.json' with { type: 'json' };
 import { candidate, plan, successes } from './dsh-compat.mjs';
 
 const cli = '@deepseek-ai/dsh';
@@ -43,6 +44,14 @@ test('manual accepts exact versions and complete lines including alpha, deduplic
   assert.deepEqual(p.include.filter(r => r.kind === 'in-range').map(r => r.version), supported);
   assert.equal(p.include[0].schema, '3.19.1');
   assert.deepEqual(p.blocking, []);
+});
+
+test('the shipped manifest covers both Desktop RCs without rewriting peer ranges', () => {
+  const p = plan(plugin, registry(), {mode: 'release'});
+  assert.deepEqual(p.blocking, []);
+  for (const v of next) {
+    assert.equal(p.include.find(row => row.version === v)?.kind, 'in-range', v);
+  }
 });
 
 test('explicit probes cannot select unknown versions, ranges or arbitrary strings', () => {
