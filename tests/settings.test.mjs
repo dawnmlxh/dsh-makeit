@@ -257,11 +257,12 @@ test('float card setting defaults to true and rejects non-boolean values', () =>
   assert.equal(patched.entryLocation, SETTING_DEFAULTS.entryLocation);
 });
 
-test('input prediction setting defaults to true and rejects non-boolean values', () => {
-  assert.equal(SETTING_DEFAULTS.inputPredictionEnabled, true);
-  assert.equal(readSettings(undefined).inputPredictionEnabled, true);
-  assert.equal(readSettings({ inputPredictionEnabled: 'yes' }).inputPredictionEnabled, true);
-  assert.equal(validateSettingsPatch({ inputPredictionEnabled: false }, SETTING_DEFAULTS).inputPredictionEnabled, false);
+test('input prediction defaults off and respects explicit opt-in only', () => {
+  assert.equal(SETTING_DEFAULTS.inputPredictionEnabled, false);
+  assert.equal(readSettings(undefined).inputPredictionEnabled, false);
+  assert.equal(readSettings({ inputPredictionEnabled: 'yes' }).inputPredictionEnabled, false);
+  assert.equal(readSettings({ inputPredictionEnabled: true }).inputPredictionEnabled, true);
+  assert.equal(validateSettingsPatch({ inputPredictionEnabled: true }, SETTING_DEFAULTS).inputPredictionEnabled, true);
   assert.throws(() => validateSettingsPatch({ inputPredictionEnabled: 'yes' }, SETTING_DEFAULTS), /输入框智能补全.*布尔/);
   const patched = validateSettingsPatch({ inputPredictionEnabled: false }, SETTING_DEFAULTS);
   assert.equal(patched.inputPredictionEnabled, false);

@@ -88,7 +88,7 @@ test('machine verification plus human approval completes; summary is required', 
   assert.equal(second.completed, true);
 });
 
-test('approve without machine verification records a human override; later verification clears the override flag', async t => {
+test('approve without machine verification freezes the override against late completion', async t => {
   const { store } = await makeStore(t);
   const card = await store.create({ title: '模型未判', requirement: '人工确认完成' });
   const overridden = await store.approve(card.id);
@@ -101,13 +101,7 @@ test('approve without machine verification records a human override; later verif
   assert.equal(publicCard(overridden).overridden, true);
 
   const verified = await store.complete(card.id, { summary: '后来补跑测试通过', sessionId: 'sess-late' });
-  assert.equal(verified.completed, true);
-  assert.equal(verified.machineVerified, true);
-  assert.equal(verified.overridden, false);
-  assert.deepEqual(
-    verified.history.filter(entry => entry.kind === 'human_overridden' || entry.kind === 'machine_verified').map(entry => entry.kind),
-    ['human_overridden', 'machine_verified'],
-  );
+  assert.deepEqual(verified, overridden);
 });
 
 test('human-approved completion is frozen against later automatic incomplete or uncertain verdicts', async t => {
@@ -116,45 +110,46 @@ test('human-approved completion is frozen against later automatic incomplete or 
   await applyTerminalAutoCheck(store, card.id, {
     sessionId: 'sess-1', seq: 4, status: 'complete', reason: '测试通过', summary: '第一轮完成', model: 'test/model',
   });
+  await store.applyAutoCheck(card.id, { sessionId: 'sess-1', seq: 8, status: 'evaluating' });
   const approved = await store.approve(card.id);
   assert.equal(approved.completed, true);
   assert.equal(approved.overridden, false);
   assert.equal(approved.history.at(-1).kind, 'human_approved');
 
-  const afterDissent = await applyTerminalAutoCheck(store, card.id, {
+  const afterDissent = await store.applyAutoCheck(card.id, {
     sessionId: 'sess-1', seq: 8, status: 'incomplete', reason: '空输入仍未处理',
   });
   assert.equal(afterDissent.completed, true);
   assert.equal(afterDissent.humanApproved, true);
   assert.equal(afterDissent.machineVerified, true);
   assert.equal(afterDissent.overridden, false);
-  assert.equal(afterDissent.autoCheck.status, 'incomplete');
-  assert.equal(afterDissent.autoCheck.reason, '空输入仍未处理');
+  assert.deepEqual(afterDissent.autoCheck, approved.autoCheck);
+  assert.equal(afterDissent.history.at(-1).note, '空输入仍未处理');
   assert.equal(afterDissent.history.filter(entry => entry.kind === 'auto_dissent').length, 1);
   assert.equal(afterDissent.history.at(-1).kind, 'auto_dissent');
 
-  // 终判没有新的 evaluating 占位时直接被拒绝，不会重复追加异议历史。
+  // 同一轮迟到的异议不会重复追加。
   await store.applyAutoCheck(card.id, { sessionId: 'sess-1', seq: 8, status: 'incomplete', reason: '空输入仍未处理' });
   assert.equal((await store.get(card.id)).history.filter(entry => entry.kind === 'auto_dissent').length, 1);
 
-  const uncertain = await applyTerminalAutoCheck(store, card.id, {
-    sessionId: 'sess-1', seq: 9, status: 'uncertain', reason: '缺少运行证据',
+  const late = await applyTerminalAutoCheck(store, card.id, {
+    sessionId: 'sess-1', seq: 9, status: 'complete', summary: '试图覆盖人工签收',
   });
-  assert.equal(uncertain.completed, true);
-  assert.equal(uncertain.history.at(-1).kind, 'auto_dissent');
+  assert.deepEqual(late, afterDissent);
 
   const revoked = await store.unapprove(card.id);
   assert.equal(revoked.completed, false);
   assert.equal(revoked.machineVerified, true);
 });
 
-test('a later automatic incomplete verdict cannot revoke a human-override completion', async t => {
+test('a later automatic uncertain verdict cannot revoke a human-override completion', async t => {
   const { store } = await makeStore(t);
   const card = await store.create({ title: '覆写冻结', requirement: '人工完成', sessionId: 'sess-1' });
+  await store.applyAutoCheck(card.id, { sessionId: 'sess-1', seq: 4, status: 'evaluating' });
   const approved = await store.approve(card.id);
   assert.equal(approved.overridden, true);
-  const afterDissent = await applyTerminalAutoCheck(store, card.id, {
-    sessionId: 'sess-1', seq: 4, status: 'incomplete', reason: '模型认为未完成',
+  const afterDissent = await store.applyAutoCheck(card.id, {
+    sessionId: 'sess-1', seq: 4, status: 'uncertain', reason: '缺少运行证据',
   });
   assert.equal(afterDissent.completed, true);
   assert.equal(afterDissent.humanApproved, true);
@@ -207,17 +202,26 @@ test('operation complete and agent reject share the same store records', async t
 
   await assert.rejects(() => ops.complete({ id: created.card.id, summary: '' }), /完成说明不能为空/);
   const completed = await ops.complete({ id: created.card.id, summary: 'README 已补全', sessionId: 'sess-nav' });
-  assert.equal(completed.card.machineVerified, true);
+  assert.equal(completed.card.machineVerified, false);
+  assert.equal(completed.card.autoCheck.status, 'pending');
+  assert.equal(completed.card.autoCheck.summary, 'README 已补全');
+  assert.match(completed.message, /已提交报验，待核实/);
   assert.equal(completed.card.completed, false);
   assert.ok(completed.card.sessions.includes('sess-nav'));
   const approved = await ops.approve({ id: created.card.id });
   assert.equal(approved.card.completed, true);
 
   const rejected = await ops.reject({ id: created.card.id, feedback: '命令示例跑不通', sessionId: 'sess-nav' });
-  assert.equal(rejected.card.completed, false);
-  assert.equal(rejected.card.rejectedCount, 1);
-  assert.equal(rejected.card.lastFeedback, '命令示例跑不通');
-  assert.equal(publicCard(rejected.card).lastFeedback, '命令示例跑不通');
+  assert.equal(rejected.card.completed, true);
+  assert.equal(rejected.card.rejectedCount, 0);
+  assert.equal(rejected.card.history.at(-1).kind, 'agent_dissent');
+  assert.equal(rejected.card.history.at(-1).note, '命令示例跑不通');
+  assert.equal(rejected.card.lastFeedback, '');
+  await ops.unapprove({ id: created.card.id });
+  const reopened = await ops.reject({ id: created.card.id, feedback: '命令示例跑不通', sessionId: 'sess-nav' });
+  assert.equal(reopened.card.completed, false);
+  assert.equal(reopened.card.rejectedCount, 1);
+  assert.equal(publicCard(reopened.card).lastFeedback, '命令示例跑不通');
 });
 
 test('revise unchecks, regenerates the prompt from requirement + feedback, and starts a new session', async t => {
@@ -287,9 +291,10 @@ test('stale session cannot re-tick after a rework session starts', async t => {
   );
   assert.equal((await store.get(created.card.id)).completed, false);
   const fresh = await ops.complete({ id: created.card.id, summary: '新会话验收通过', sessionId: revised.sessionId });
-  assert.equal(fresh.card.machineVerified, true);
+  assert.equal(fresh.card.machineVerified, false);
   assert.equal(fresh.card.completed, false);
-  assert.equal(fresh.card.completionSummary, '新会话验收通过');
+  assert.equal(fresh.card.autoCheck.summary, '新会话验收通过');
+  assert.equal(fresh.card.completionSummary, '');
 });
 
 test('start refuses a completed card and saves lastPrompt when start fails', async t => {
@@ -540,6 +545,7 @@ test('update edits card fields, validates input, and keeps completed requirement
   await assert.rejects(() => store.update('missing', { title: 'x' }), /任务卡片不存在/);
   assert.equal((await store.get(card.id)).revision, 4);
 
+  await store.attachSession(card.id, { sessionId: 'sess-review' });
   await store.complete(card.id, { summary: '验收通过', sessionId: 'sess-review' });
   await store.approve(card.id);
   await assert.rejects(
@@ -1825,7 +1831,7 @@ test('reopen, attachSession and requirement update rebuild acceptance items as s
   let current = await store.get(card.id);
   assert.equal(current.acceptanceItems[0].humanChecked, true);
   assert.equal(current.acceptanceItems[0].machineVerdict, 'met');
-  await store.setAcceptanceEvidence(card.id, 'a1', '旧会话证据');
+  await store.setAcceptanceEvidence(card.id, 'a1', '旧会话证据', 'sess-1');
 
   const reopened = await store.reopen(card.id, { feedback: '不达标', sessionId: 'sess-1' });
   assert.deepEqual(reopened.acceptanceItems.map(item => item.text), ['A', 'B']);
@@ -1839,7 +1845,7 @@ test('reopen, attachSession and requirement update rebuild acceptance items as s
     acceptance: ['D'],
   });
   await store.setAcceptanceCheck(card.id, 'a3', true);
-  await store.setAcceptanceEvidence(card.id, 'a3', '复跑证据');
+  await store.setAcceptanceEvidence(card.id, 'a3', '复跑证据', 'sess-1');
   await applyTerminalAutoCheck(store, card.id, {
     sessionId: 'sess-1',
     seq: 3,
@@ -2119,9 +2125,8 @@ test('final prompt adds jargon and blind-spot sections only when the dossier car
     '怎么跑起来看 / 怎么验：npm run dev 后打开地址',
     '通常做法：',
     '- 做成单页应用',
-    '验收点：',
-    '- 能搜索',
   ].join('\n')));
+  assert.match(legacyPrompt, /\[a1\] 能搜索/);
   assert.doesNotMatch(legacyPrompt, /行话与参考/);
   assert.doesNotMatch(legacyPrompt, /^注意：$/m);
 

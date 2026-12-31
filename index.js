@@ -1,14 +1,18 @@
 /**
  * dsh-makeit（做出来 / MakeIt）Host half（深寻 Harness 插件）：
- * - 注册 makeit 工具，让 Agent 读取/创建任务卡片，并在验收通过后自动勾选完成；
- * - 监听宿主 session/event 与回合结束，由辅助模型按任务需求自动判断现有/关联会话的完成状态；
+ * - 注册 makeit 工具，让 Agent 读取/创建任务卡片、提供证据并报验；
+ * - 监听宿主 session/event，回合正常结束后独立复核，最终由用户签收；
  * - 提供 /makeit/api 给卡片 UI：现有会话列表/纳入感知、需求澄清、新建/返工；
  * - 「不满意 / 检查不通过」时取消勾选、按原始需求反馈生成新提示词，创建新会话并发送。
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { execFile } from 'node:child_process';
 import z from '@deepseek-ai/schemastery';
-import { TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, cleanText, buildInitialPromptText, normalizeNotDoing, normalizeCardAttachments } from './lib/store.js';
+import {
+  TaskCardStore, MAX_FEEDBACK_CHARS, MAX_REQUIREMENT_CHARS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS,
+  cleanText, buildInitialPromptText, normalizeNotDoing, normalizeCardAttachments,
+  normalizeAcceptanceItems, syncAcceptanceItems,
+} from './lib/store.js';
 import { countPromptTokensDetailed } from './lib/token-count.js';
 import { predictInput } from './lib/predict.js';
 import { TaskCardOperations, publicCard, listCard } from './lib/operations.js';
@@ -222,6 +226,7 @@ const PUBLIC_CARD_SCHEMA = {
     parentId: { type: 'string', required: true },
     stepIndex: { type: 'integer', required: true },
     sessions: { type: 'array', required: true, items: { type: 'string' } },
+    requiresNewSession: { type: 'boolean' },
     research: { type: 'json', required: true },
     reworkBrief: { type: 'json', required: true },
     reworkCategoryCounts: { type: 'json' },
@@ -257,7 +262,14 @@ const TOOL_OUTPUT_SCHEMA = {
     ok: { type: 'boolean', required: true },
     message: { type: 'string', required: true },
     card: PUBLIC_CARD_SCHEMA,
-    cards: { type: 'array', items: PUBLIC_CARD_SCHEMA },
+    // listCard 不携带执行模式正文，单卡仍须返回 directiveText。
+    cards: {
+      type: 'array',
+      items: {
+        ...PUBLIC_CARD_SCHEMA,
+        properties: { ...PUBLIC_CARD_SCHEMA.properties, directiveText: { type: 'string' } },
+      },
+    },
     sessionId: { type: 'string' },
     prompt: { type: 'string' },
     promptTokenMetadata: { type: 'json' },
@@ -267,7 +279,16 @@ const TOOL_OUTPUT_SCHEMA = {
 
 function statusLabel(card) {
   if (card.completed) return card.machineVerified ? '已完成' : '已完成（人工覆写）';
+  if (card.requiresNewSession) return '需求已修改，需开启新会话';
   if (card.machineVerified) return '待人工确认';
+  switch (card.autoCheck?.status) {
+    case 'pending': return '已报验，待独立复核';
+    case 'evaluating': return '复核中';
+    case 'incomplete': return '复核未通过';
+    case 'uncertain': return '待核实';
+    case 'skipped': return '已跳过自动判断';
+    case 'error': return '自动判断出错';
+  }
   return card.rejectedCount > 0 ? '待返工' : '进行中';
 }
 
@@ -871,7 +892,10 @@ function summarizeList(cards) {
 
 function summarizeCard(card) {
   const parts = [`任务卡片 ${card.id}：${card.title}（${statusLabel(card)}）`, `原始需求：${card.requirement}`];
+  const check = card.autoCheck;
   if (card.completed && card.completionSummary) parts.push(`完成说明：${card.completionSummary}`);
+  else if (check?.summary) parts.push(`${check.status === 'pending' ? '报验摘要' : '复核摘要'}：${check.summary}`);
+  if (!card.completed && check?.reason && check.status !== 'pending') parts.push(`复核说明：${check.reason}`);
   if (card.lastFeedback) parts.push(`最近反馈：${card.lastFeedback}`);
   if (card.sessions.length > 0) parts.push(`关联会话：${card.sessions.join(', ')}`);
   const acceptanceItems = Array.isArray(card.acceptanceItems) ? card.acceptanceItems : [];
@@ -899,19 +923,19 @@ function withPromptTokenMetadataLine(message, metadata) {
   }
 }
 
-/** 构建 makeit 工具：Agent 通过它读取状态并在验收后勾选完成 / 记录检查不通过。 */
+/** Agent 提交证据、报验或记录异议，机器复核和用户签收另行处理。 */
 export function createTaskCardsTool(operations, acceptanceDeriver) {
   return defineTool({
     name: 'makeit',
     description:
       '管理跨会话任务卡片（显示在 DSH 左侧栏「任务卡片」面板，跨会话持久保存）。'
       + 'action: list 列出全部卡片；get 查看一张卡片；create 新建卡片（可传 start=true 立即开启新会话）；'
-      + 'start 按卡片原始需求生成提示词并开启新会话；'
-      + 'evidence：为某条验收点挂上可核对证据（命令输出/截图路径/页面现象），complete 前应对每条验收点挂证据；'
-      + 'complete 只有在你已按原始需求逐项完成并验证通过后才调用，会记录机器验收（必须提供 summary：完成了什么、如何验证），卡片进入待人工确认；'
-      + '用户可在面板勾选完成人工终审；若模型尚未验收（如自动判断关闭或未触发），用户也可直接勾选为人工覆写完成并留痕；'
-      + 'reject 在检查不通过时调用，取消勾选并记录 feedback。'
-      + '插件也会监听关联会话的回合结束并自动判断完成状态（即使没有调用本工具）；用户不满意由面板负责取消勾选、重新生成提示词并开启返工会话。',
+      + 'start 按当前需求开启新会话。需求修改后（requiresNewSession=true）必须先 start，已关联的卡片只能在最新会话中提交证据、报验或提出异议。'
+      + 'evidence 按验收点 ID 逐项记录可核对的证据（命令输出、截图路径、页面现象）。'
+      + 'complete 只提交报验（autoCheck.status=pending）。逐项验证通过并补齐证据后再调用，summary 必须说明交付内容和实际验证结果。'
+      + '关联会话的回合正常结束后，自动判断器依据本轮实际工具输出独立复核。执行者自述和 makeit 回显不能作为独立证据。'
+      + '最终由用户在面板签收，缺少独立验证或自动判断关闭时可人工覆写并留痕。'
+      + 'reject 记录检查未通过的原因（feedback），用户签收后只追加异议，保留签收结果。',
     parameters: {
       action: {
         type: 'string',
@@ -940,7 +964,7 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
       },
       summary: {
         type: 'string',
-        description: `complete 必填：完成了什么、如何验证的简要说明（最多 ${MAX_SUMMARY_CHARS} 字符）。`,
+        description: `complete 必填：报验摘要，说明交付内容、验证步骤和实际结果（最多 ${MAX_SUMMARY_CHARS} 字符）。`,
       },
       feedback: {
         type: 'string',
@@ -964,8 +988,10 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
       render: (_args, value) => [{ type: 'text', text: String(value?.message ?? '') }],
     },
     async execute(args, exec) {
-      const sessionId = exec?.agent?.session?.id ?? exec?.agent?.id;
-      const execSessionId = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined;
+      // 会话身份只取宿主上下文。store 在写锁内校验最新绑定，兼容从未绑定的旧卡。
+      const agent = exec?.agent;
+      const sessionId = agent?.session?.id ?? agent?.session?.header?.id ?? agent?.id;
+      const execSessionId = typeof sessionId === 'string' ? sessionId.trim() || undefined : undefined;
       const action = args.action;
 
       if (action === 'list') {
@@ -986,7 +1012,7 @@ export function createTaskCardsTool(operations, acceptanceDeriver) {
         let requirementAcceptance = [];
         if (typeof acceptanceDeriver === 'function') {
           try {
-            const derived = await acceptanceDeriver({ requirement: args.requirement, title: args.title });
+            const derived = await acceptanceDeriver({ requirement: args.requirement, title: args.title, sessionId: execSessionId });
             requirementAcceptance = Array.isArray(derived) ? derived : [];
           } catch {
             requirementAcceptance = [];
@@ -1457,14 +1483,19 @@ export function apply(ctx, config = {}) {
       const sessionModelProvider = asText(input.sessionModelProvider).trim();
       const sessionModelName = asText(input.sessionModelName).trim();
       const launchTarget = input.launchTarget === 'subagent' ? 'subagent' : 'session';
+      // 草稿尚无验收点 ID 时，按建卡规则为已有的功课和需求验收点编号。
+      const acceptanceItems = normalizeAcceptanceItems(input.acceptanceItems);
       const prompt = buildInitialPromptText({
         id: 'tc-preview-00000000-00000000',
         title,
         requirement,
+        acceptanceItems: acceptanceItems.length ? acceptanceItems
+          : syncAcceptanceItems({ research, requirementAcceptance: input.requirementAcceptance }),
         attachments: normalizeCardAttachments(input.attachments),
         notDoing,
         research,
         skills,
+        skillRecommendations: input.skillRecommendations,
         directiveMode,
         directiveText,
       });
@@ -1713,7 +1744,7 @@ export function apply(ctx, config = {}) {
     if (!active.autoJudgeEnabled) {
       return {
         status: 'skipped',
-        reason: '自动判断已在设置中关闭；可由 Agent 调用 makeit 勾选，或重新开启后等待下一回合判断。',
+        reason: '自动判断已在设置中关闭。用户可在面板逐项确认后人工覆写完成，或重新开启自动判断，等待下一回合正常结束后复核。',
         summary: '',
       };
     }

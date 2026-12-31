@@ -29,6 +29,20 @@ function completedTurn(seqStart, { user = '原始需求', assistant = '已完成
   ];
 }
 
+function receipt(seq, callId, text) {
+  return { type: 'tool/result', seq, data: { message: { role: 'tool', toolCallId: callId, content: [{ type: 'text', text }] } } };
+}
+
+function verifiedTurn(output = '12 tests passed', options) {
+  const [start, user, assistant, end] = completedTurn(1, options);
+  return [
+    start, user,
+    { type: 'tool/call', seq: 3, data: { callId: 'run', name: 'shell', arguments: '{"command":"node --test"}' } },
+    receipt(4, 'run', output),
+    { ...assistant, seq: 5, time: 5 }, { ...end, seq: 6, time: 6 },
+  ];
+}
+
 function makePerceptor({ store, snapshots, judge, title = '会话标题', records = [], archived = [], pageSize }) {
   const calls = { judge: [], read: [], titles: [] };
   const perceptor = new SessionPerceptor({
@@ -60,15 +74,15 @@ test('turn/end event triggers automatic judgment and ticks the card when complet
   const ops = new TaskCardOperations({ store, startSession: async () => ({ sessionId: 'unused' }) });
   const created = await ops.create({ title: '自动验收', requirement: '实现需求并验证' });
   await store.attachSession(created.card.id, { sessionId: 'sess-1' });
-  const snapshots = { 'sess-1': completedTurn(1) };
+  const snapshots = { 'sess-1': verifiedTurn() };
   const { perceptor, calls } = makePerceptor({
     store,
     snapshots,
-    judge: async () => ({ status: 'complete', reason: '已完成并给出验证', summary: '已实现并运行测试通过', model: 'test/model' }),
+    judge: async () => ({ status: 'complete', reason: '12 tests passed', summary: '已实现并运行测试通过', model: 'test/model' }),
   });
   await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } });
   assert.equal(perceptor.decorateCards([await store.get(created.card.id)])[0].observation.phase, 'running');
-  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, snapshots['sess-1'].at(-1));
   const card = await store.get(created.card.id);
   assert.equal(calls.judge.length, 1);
   assert.equal(card.machineVerified, true);
@@ -79,7 +93,7 @@ test('turn/end event triggers automatic judgment and ticks the card when complet
   assert.equal(card.completedBySessionId, 'sess-1');
   assert.equal(card.completionSummary, '已实现并运行测试通过');
   assert.equal(card.autoCheck.status, 'complete');
-  assert.equal(card.autoCheck.seq, 4);
+  assert.equal(card.autoCheck.seq, 6);
   assert.equal(card.autoCheck.model, 'test/model');
   assert.equal(card.history.at(-1).by, 'auto_judge');
 });
@@ -105,10 +119,10 @@ test('human-approved card is frozen: a later turn is not judged again and does n
   const store = await makeStore(t);
   const created = await store.create({ title: '返工', requirement: '完整实现' });
   await store.attachSession(created.id, { sessionId: 'sess-1' });
-  const snapshots = { 'sess-1': completedTurn(1) };
-  let nextVerdict = { status: 'complete', reason: '第一轮通过', summary: '第一轮已完成' };
+  const snapshots = { 'sess-1': verifiedTurn() };
+  let nextVerdict = { status: 'complete', reason: '12 tests passed', summary: '第一轮已完成' };
   const { perceptor, calls } = makePerceptor({ store, snapshots, judge: async () => nextVerdict });
-  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, snapshots['sess-1'].at(-1));
   const pending = await store.get(created.id);
   assert.equal(pending.machineVerified, true);
   assert.equal(pending.completed, false);
@@ -116,14 +130,11 @@ test('human-approved card is frozen: a later turn is not judged again and does n
   assert.equal((await store.get(created.id)).completed, true);
 
   snapshots['sess-1'] = [
-    ...completedTurn(1),
-    { type: 'turn/start', seq: 5, time: 5, data: { turn: 2 } },
-    { type: 'user/message', seq: 6, time: 6, data: { content: [{ type: 'text', text: '还需要处理空输入，你没做完' }], source: { kind: 'user' } } },
-    { type: 'assistant/message', seq: 7, time: 7, data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '我会继续处理空输入' }] } } },
-    { type: 'turn/end', seq: 8, time: 8, data: { turn: 2, reason: { kind: 'completed' } } },
+    ...snapshots['sess-1'],
+    ...completedTurn(7, { user: '还需要处理空输入，你没做完', assistant: '我会继续处理空输入' }),
   ];
   nextVerdict = { status: 'incomplete', reason: '空输入仍未处理', summary: '' };
-  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 8, time: 8, data: { turn: 2, reason: { kind: 'completed' } } });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, snapshots['sess-1'].at(-1));
   const card = await store.get(created.id);
   assert.equal(calls.judge.length, 1);
   assert.equal(card.completed, true);
@@ -142,16 +153,17 @@ test('explicit makeit reject in the latest turn prevents automatic ticking', asy
   const events = [
     { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
     { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '原始需求' }], source: { kind: 'user' } } },
-    { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '测试失败' }) } },
-    { type: 'assistant/message', seq: 4, time: 4, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '测试失败，尚未完成' }] } } },
-    { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'tool/call', seq: 3, time: 3, data: { callId: 'r', name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '测试失败' }) } },
+    receipt(4, 'r', '已记录未通过原因'),
+    { type: 'assistant/message', seq: 5, time: 5, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '测试失败，尚未完成' }] } } },
+    { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
   ];
   const { perceptor, calls } = makePerceptor({
     store,
     snapshots: { 'sess-1': events },
     judge: { status: 'complete', reason: '不应被调用', summary: '不应被调用' },
   });
-  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, events.at(-1));
   assert.equal(calls.judge.length, 0);
   assert.equal((await store.get(created.id)).completed, false);
 });
@@ -164,42 +176,161 @@ test('an earlier makeit get does not shadow a later explicit reject in the same 
     { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
     { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '测试必须通过' }], source: { kind: 'user' } } },
     { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'get', id: created.id }) } },
-    { type: 'tool/call', seq: 4, time: 4, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '测试失败' }) } },
-    { type: 'assistant/message', seq: 5, time: 5, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '检查未通过，任务未完成' }] } } },
-    { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'tool/call', seq: 4, time: 4, data: { callId: 'r', name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '测试失败' }) } },
+    receipt(5, 'r', '已记录未通过原因'),
+    { type: 'assistant/message', seq: 6, time: 6, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '检查未通过，任务未完成' }] } } },
+    { type: 'turn/end', seq: 7, time: 7, data: { turn: 1, reason: { kind: 'completed' } } },
   ];
   const { perceptor, calls } = makePerceptor({
     store,
     snapshots: { 'sess-1': events },
     judge: { status: 'complete', reason: '不应被调用', summary: '不应被调用' },
   });
-  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, events.at(-1));
   assert.equal(calls.judge.length, 0);
   assert.equal((await store.get(created.id)).completed, false);
 });
 
-test('the last explicit makeit decision in a turn wins and skips automatic judgment', async t => {
+test('a successful complete after reject still requires independent judgment', async t => {
   const store = await makeStore(t);
   const created = await store.create({ title: '先拒后过', requirement: '有验证证据才通过' });
   await store.attachSession(created.id, { sessionId: 'sess-1' });
   const events = [
     { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
     { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '有验证证据才通过' }], source: { kind: 'user' } } },
-    { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '第一次检查失败' }) } },
-    { type: 'tool/call', seq: 4, time: 4, data: { name: 'makeit', arguments: JSON.stringify({ action: 'get', id: created.id }) } },
-    { type: 'tool/call', seq: 5, time: 5, data: { name: 'makeit', arguments: JSON.stringify({ action: 'complete', id: created.id, summary: '补跑测试并通过' }) } },
-    { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'tool/call', seq: 3, data: { callId: 'r', name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: created.id, feedback: '第一次检查失败' }) } },
+    receipt(4, 'r', '已记录未通过原因'),
+    { type: 'tool/call', seq: 5, data: { callId: 'c', name: 'makeit', arguments: JSON.stringify({ action: 'complete', id: created.id, summary: '补跑测试并通过' }) } },
+    receipt(6, 'c', '已提交报验'),
+    { type: 'turn/end', seq: 7, time: 7, data: { turn: 1, reason: { kind: 'completed' } } },
   ];
   const { perceptor, calls } = makePerceptor({
     store,
     snapshots: { 'sess-1': events },
-    judge: { status: 'incomplete', reason: '不应被调用', summary: '' },
+    judge: { status: 'incomplete', reason: '未见测试输出', summary: '' },
   });
-  await perceptor.onSessionEvent({ id: 'sess-1' }, { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } });
-  assert.equal(calls.judge.length, 0);
+  await perceptor.onSessionEvent({ id: 'sess-1' }, events.at(-1));
+  assert.equal(calls.judge.length, 1);
   const card = await store.get(created.id);
-  // 这里的会话日志包含显式工具调用，但不改写存储；感知器只应尊重最后一次显式动作而不调用模型。
+  assert.equal(card.autoCheck.status, 'incomplete');
+  assert.equal(card.machineVerified, false);
   assert.equal(card.completed, false);
+});
+
+test('explicit actions require a matching successful receipt, including after a successful reject', async () => {
+  const call = (callId, action) => ({ type: 'tool/call', data: { callId, name: 'makeit', arguments: { id: 'c', action } } });
+  const failed = receipt(4, 'c', '拒绝执行');
+  failed.data.message.isError = true;
+  for (const results of [[], [failed], [receipt(4, 'other', '已报验')]]) {
+    const events = [call('r', 'reject'), receipt(2, 'r', '已记录'), call('c', 'complete'), ...results, ...completedTurn(5).slice(-1)];
+    assert.deepEqual(analyzeSessionEvents(events).lastTurnExplicitActions.map(a => a.action), ['reject']);
+    const analysis = analyzeSessionEvents([call('c', 'reject'), ...results, ...completedTurn(5).slice(-1)]);
+    assert.deepEqual(analysis.lastTurnExplicitActions, []);
+    let calls = 0;
+    const verdict = await judgeCompletion({
+      card: { id: 'c', requirement: '测试' }, analysis,
+      generate: async () => { calls++; return '{"verdict":"complete","reason":"已完成"}'; },
+    });
+    assert.equal(calls, 1);
+    assert.equal(verdict.status, 'uncertain');
+  }
+});
+
+test('claims, makeit echoes, wrong receipts and unrelated outputs cannot ground a met item', async () => {
+  const evidence = '12 tests passed';
+  const card = { id: 'c', requirement: '跑测试', acceptanceItems: [{ id: 'a1', text: '测试全绿', agentEvidence: evidence }] };
+  const generate = async () => JSON.stringify({
+    verdict: 'complete', reason: evidence, acceptance: [{ id: 'a1', verdict: 'met', evidence }],
+  });
+  const [start, user, call, result, assistant, end] = verifiedTurn(evidence, { assistant: evidence });
+  const error = receipt(4, 'run', evidence);
+  error.data.error = { name: 'Failure', code: 'FAILED' };
+  for (const middle of [
+    [], [call], [result], [call, error], [call, receipt(4, 'other', evidence)], [call, result, result],
+    [call, receipt(4, 'run', 'README.md opened')], [result, call],
+    [{ type: 'tool/call', data: { callId: 'run', name: 'makeit', arguments: { action: 'evidence', id: 'c', evidence } } }, result],
+  ]) {
+    const events = [start, user, ...middle, assistant, end];
+    const verdict = await judgeCompletion({ card, events, generate });
+    assert.equal(verdict.status, 'incomplete');
+    assert.equal(verdict.acceptance[0].verdict, 'uncertain');
+    const noItems = await judgeCompletion({ card: { ...card, acceptanceItems: [] }, events, generate });
+    assert.equal(noItems.status, 'uncertain');
+  }
+  const previous = [...verifiedTurn(evidence), ...completedTurn(7)];
+  assert.deepEqual(analyzeSessionEvents(previous).verificationOutputs, []);
+  const claimed = await judgeCompletion({
+    card: { id: 'c', requirement: '跑测试' }, events: completedTurn(1),
+    generate: async () => '{"verdict":"complete","reason":"已完成"}',
+  });
+  assert.equal(claimed.status, 'uncertain');
+  assert.equal(claimed.summary, '');
+});
+
+test('a real submission waits for turn/end and only a cited tool result can pass independent review', async t => {
+  const store = await makeStore(t);
+  const ops = new TaskCardOperations({ store });
+  const sessionId = 's';
+  const { id } = await store.create({ requirement: '跑测试', sessionId, requirementAcceptance: ['测试全绿'] });
+  await ops.setAcceptanceEvidence({ id, sessionId, itemId: 'a1', evidence: '测试通过' });
+  const { card } = await ops.complete({ id, sessionId, summary: '已完成' });
+  assert.equal(card.autoCheck.status, 'pending');
+  assert.equal(card.machineVerified, false);
+  const events = verifiedTurn().slice(0, 4);
+  events.push(
+    { type: 'tool/call', seq: 5, data: { callId: 'c', name: 'makeit', arguments: { id, action: 'complete' } } },
+    receipt(6, 'c', '已提交报验'),
+    { type: 'turn/end', seq: 7, data: { reason: { kind: 'completed' } } },
+  );
+  const { perceptor, calls } = makePerceptor({
+    store, snapshots: { s: events },
+    judge: input => judgeCompletion({
+      ...input,
+      generate: async ({ user }) => {
+        assert.match(user, /TOOL_RESULT MATCHED: 12 tests passed/);
+        return JSON.stringify({ verdict: 'complete', summary: '测试 12 项通过', acceptance: [{ id: 'a1', verdict: 'met', evidence: '12 tests passed' }] });
+      },
+    }),
+  });
+  await perceptor.onSessionEvent({ id: sessionId }, events.at(-1));
+  await perceptor.reconcile();
+  assert.equal(calls.judge.length, 1);
+  const reviewed = await store.get(id);
+  assert.equal(reviewed.machineVerified, true);
+  assert.equal(reviewed.completionSource, 'auto_judge');
+  assert.equal(reviewed.acceptanceItems[0].machineEvidence, '12 tests passed');
+  assert.equal(reviewed.completed, false);
+});
+
+test('same-turn resubmission invalidates in-flight verdicts and errors even during a new evaluation', async t => {
+  const store = await makeStore(t);
+  const ops = new TaskCardOperations({ store });
+  const sessionId = 's';
+  const { id } = await store.create({ requirement: '跑测试', sessionId });
+  const snapshots = { s: verifiedTurn() };
+  const begin = async summary => {
+    await ops.complete({ id, sessionId, summary });
+    const ready = Promise.withResolvers();
+    const result = Promise.withResolvers();
+    const { perceptor } = makePerceptor({ store, snapshots, judge: () => { ready.resolve(); return result.promise; } });
+    const finished = perceptor.runEvaluation(id, sessionId);
+    await ready.promise;
+    return { result, finished };
+  };
+  const old = await begin('旧记录');
+  const failed = await begin('中间记录');
+  const fresh = await begin('新记录');
+  const before = await store.get(id);
+  old.result.resolve({ status: 'complete', reason: '12 tests passed', summary: '旧结论' });
+  await old.finished;
+  failed.result.reject(new Error('旧请求失败'));
+  await failed.finished;
+  assert.deepEqual(await store.get(id), before);
+  fresh.result.resolve({ status: 'skipped', reason: '已关闭自动复核' });
+  const after = await fresh.finished;
+  assert.equal(after.autoCheck.status, 'skipped');
+  assert.equal(after.machineVerified, false);
+  assert.equal((await ops.approve({ id })).card.overridden, true);
 });
 
 test('aborted turn does not trigger judgment; judge errors are recorded without ticking', async t => {
@@ -233,7 +364,7 @@ test('aborted turn does not trigger judgment; judge errors are recorded without 
 test('importSession creates a card from an existing session and judges its current state', async t => {
   const store = await makeStore(t);
   const events = [
-    ...completedTurn(1, { user: '给设置页加导出按钮', assistant: '已添加导出按钮并运行测试通过' }),
+    ...verifiedTurn('export.spec.js passed', { user: '给设置页加导出按钮', assistant: '已添加导出按钮并运行测试通过' }),
   ];
   const snapshots = { 'sess-old': events };
   const { perceptor, calls } = makePerceptor({
@@ -244,7 +375,7 @@ test('importSession creates a card from an existing session and judges its curre
       assert.equal(card.requirement, '给设置页加导出按钮');
       assert.equal(card.title, '设置页导出按钮');
       assert.equal(analysis.lastTurnEnd.reason, 'completed');
-      return { status: 'complete', reason: '已实现并测试', summary: '导出按钮已添加并通过测试' };
+      return { status: 'complete', reason: 'export.spec.js passed', summary: '导出按钮已添加并通过测试' };
     },
   });
   const card = await perceptor.importSession('sess-old');
@@ -270,7 +401,7 @@ test('importing a running session marks waiting, then turn/end triggers automati
     store,
     snapshots,
     title: '进行中任务',
-    judge: { status: 'complete', reason: '已完成并测试', summary: '接口和测试完成' },
+    judge: { status: 'complete', reason: '12 tests passed', summary: '接口和测试完成' },
   });
   let card = await perceptor.importSession('sess-run');
   assert.equal(card.completed, false);
@@ -278,12 +409,8 @@ test('importing a running session marks waiting, then turn/end triggers automati
   assert.equal(calls.judge.length, 0);
   assert.equal(perceptor.decorateCards([card])[0].observation.phase, 'running');
 
-  snapshots['sess-run'] = [
-    ...snapshots['sess-run'],
-    { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '接口和测试完成了' }] } } },
-    { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } },
-  ];
-  await perceptor.onSessionEvent({ id: 'sess-run' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } });
+  snapshots['sess-run'] = verifiedTurn('12 tests passed', { user: '实现接口并补测试', assistant: '接口和测试完成了' });
+  await perceptor.onSessionEvent({ id: 'sess-run' }, snapshots['sess-run'].at(-1));
   card = await store.get(card.id);
   assert.equal(calls.judge.length, 1);
   assert.equal(card.machineVerified, true);
@@ -496,16 +623,14 @@ test('archived cards skip automatic judgment until restored, and late auto check
   const created = await store.create({ title: '归档卡片不再自动判定', requirement: '归档后不再调用模型' });
   await store.attachSession(created.id, { sessionId: 'sess-archived-card' });
   await store.archive(created.id, true);
-  const snapshots = { 'sess-archived-card': completedTurn(1) };
+  const snapshots = { 'sess-archived-card': verifiedTurn() };
   const { perceptor, calls } = makePerceptor({
     store,
     snapshots,
-    judge: async () => ({ status: 'complete', reason: '完成了', summary: '完成', model: 'test/model' }),
+    judge: async () => ({ status: 'complete', reason: '12 tests passed', summary: '完成', model: 'test/model' }),
   });
 
-  await perceptor.onSessionEvent({ id: 'sess-archived-card' }, {
-    type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
-  });
+  await perceptor.onSessionEvent({ id: 'sess-archived-card' }, snapshots['sess-archived-card'].at(-1));
   await perceptor.reconcile();
   assert.equal(calls.read.length, 0);
   assert.equal(calls.judge.length, 0);
@@ -520,9 +645,7 @@ test('archived cards skip automatic judgment until restored, and late auto check
   assert.equal(late.machineVerified, false);
 
   await store.archive(created.id, false);
-  await perceptor.onSessionEvent({ id: 'sess-archived-card' }, {
-    type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
-  });
+  await perceptor.onSessionEvent({ id: 'sess-archived-card' }, snapshots['sess-archived-card'].at(-1));
   card = await store.get(created.id);
   assert.equal(calls.judge.length, 1);
   assert.equal(card.machineVerified, true);
@@ -673,7 +796,7 @@ test('judgeCompletion returns skipped for aborted turns and calls model for comp
   const skipped = await judgeCompletion({ card: { id: 'c1', title: 'T', requirement: 'R' }, analysis: aborted, generate: async () => { throw new Error('should not call'); } });
   assert.equal(skipped.status, 'skipped');
 
-  const completed = analyzeSessionEvents(completedTurn(1));
+  const completed = analyzeSessionEvents(verifiedTurn());
   let calls = 0;
   const verdict = await judgeCompletion({
     card: { id: 'c1', title: 'T', requirement: 'R' },
@@ -683,7 +806,7 @@ test('judgeCompletion returns skipped for aborted turns and calls model for comp
       calls += 1;
       assert.equal(args.purpose, 'judge');
       assert.equal(args.maxTokens, 800);
-      return { text: JSON.stringify({ verdict: 'complete', reason: '测试通过', summary: '完成并验证' }), route: 'test/model' };
+      return { text: JSON.stringify({ verdict: 'complete', reason: '12 tests passed', summary: '完成并验证' }), route: 'test/model' };
     },
   });
   assert.equal(calls, 1);
@@ -695,8 +818,9 @@ test('judgeCompletion honors the last explicit complete/reject action after earl
     { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
     { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: '任务' }], source: { kind: 'user' } } },
     { type: 'tool/call', seq: 3, time: 3, data: { name: 'makeit', arguments: JSON.stringify({ action: 'get', id: 'c1' }) } },
-    { type: 'tool/call', seq: 4, time: 4, data: { name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: 'c1', feedback: '测试失败' }) } },
-    { type: 'turn/end', seq: 5, time: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'tool/call', seq: 4, time: 4, data: { callId: 'r', name: 'makeit', arguments: JSON.stringify({ action: 'reject', id: 'c1', feedback: '测试失败' }) } },
+    receipt(5, 'r', '已记录未通过原因'),
+    { type: 'turn/end', seq: 6, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
   ];
   const analysis = analyzeSessionEvents(events);
   assert.deepEqual(analysis.lastTurnExplicitActions.map(action => action.action), ['reject']);
@@ -718,12 +842,12 @@ test('rework-pending card ignores old session events until a new session attache
   await store.reopen(created.id, { feedback: '仍未完成', sessionId: 's-old', markReworkPending: true });
   const snapshots = {
     's-old': completedTurn(1, { assistant: '旧会话声称完成' }),
-    's-new': completedTurn(1, { assistant: '新会话完成并通过验证' }),
+    's-new': verifiedTurn('12 tests passed', { assistant: '新会话完成并通过验证' }),
   };
   const { perceptor, calls } = makePerceptor({
     store,
     snapshots,
-    judge: async () => ({ status: 'complete', reason: '旧会话迟到通过', summary: '旧会话说明' }),
+    judge: async () => ({ status: 'complete', reason: '12 tests passed', summary: '旧会话说明' }),
   });
   await perceptor.onSessionEvent({ id: 's-old' }, {
     type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
@@ -947,7 +1071,7 @@ test('judge rejects met verdicts without concrete evidence', async () => {
     { id: 'a2', verdict: 'met', evidence: '截图 shot.png' },
   ]);
 
-  const analysis = analyzeSessionEvents(completedTurn(1));
+  const analysis = analyzeSessionEvents(verifiedTurn('截图 shot.png'));
   const card = {
     id: 'c1',
     title: 'T',
@@ -979,7 +1103,7 @@ test('judge rejects met verdicts without concrete evidence', async () => {
 });
 
 test('judgeCompletion still returns complete when all 20 acceptance items are met', async () => {
-  const analysis = analyzeSessionEvents(completedTurn(1));
+  const analysis = analyzeSessionEvents(verifiedTurn(Array.from({ length: 20 }, (_, i) => `ok - case a${i + 1}`).join('\n')));
   const items = Array.from({ length: 20 }, (_, index) => ({
     id: `a${index + 1}`,
     text: `验收点${index}-${'字'.repeat(247)}`,
@@ -1001,7 +1125,7 @@ test('judgeCompletion still returns complete when all 20 acceptance items are me
           verdict: 'complete',
           reason: '逐条核对都满足',
           summary: '20 条验收点均有可见证据',
-          acceptance: items.map(item => ({ id: item.id, verdict: 'met', evidence: '已核对' })),
+          acceptance: items.map(item => ({ id: item.id, verdict: 'met', evidence: `ok - case ${item.id}` })),
         }),
         route: 'test/model',
       };
@@ -1059,7 +1183,7 @@ test('judge prompt keeps complete conditions and summary rule; parser fills summ
 });
 
 test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and downgrades complete', async () => {
-  const analysis = analyzeSessionEvents(completedTurn(1));
+  const analysis = analyzeSessionEvents(verifiedTurn('首页 HTTP 200\n保存按钮 enabled'));
   const card = {
     id: 'c1',
     title: 'T',
@@ -1079,7 +1203,7 @@ test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and d
       reason: '都完成了',
       summary: '可以直接交付',
       acceptance: [
-        { id: 'a1', verdict: 'met', evidence: '截图' },
+        { id: 'a1', verdict: 'met', evidence: '首页 HTTP 200' },
         { id: 'a2', verdict: 'unmet', evidence: '按钮没反应' },
       ],
     }),
@@ -1090,7 +1214,7 @@ test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and d
   assert.match(partial.reason, /a2/);
   assert.match(partial.reason, /按钮可用/);
   assert.deepEqual(partial.acceptance, [
-    { id: 'a1', verdict: 'met', evidence: '截图' },
+    { id: 'a1', verdict: 'met', evidence: '首页 HTTP 200' },
     { id: 'a2', verdict: 'unmet', evidence: '按钮没反应' },
   ]);
 
@@ -1101,7 +1225,7 @@ test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and d
       verdict: 'complete',
       reason: '完成',
       summary: 'done',
-      acceptance: [{ id: 'a1', verdict: 'met', evidence: 'ok' }],
+      acceptance: [{ id: 'a1', verdict: 'met', evidence: '首页 HTTP 200' }],
     }),
   });
   assert.equal(missing.status, 'incomplete');
@@ -1120,8 +1244,8 @@ test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and d
       reason: '完成',
       summary: '都验证了',
       acceptance: [
-        { id: 'a1', verdict: 'met', evidence: 'a' },
-        { id: 'a2', verdict: 'met', evidence: 'b' },
+        { id: 'a1', verdict: 'met', evidence: '首页 HTTP 200' },
+        { id: 'a2', verdict: 'met', evidence: '保存按钮 enabled' },
       ],
     }),
   });
@@ -1132,7 +1256,7 @@ test('judgeCompletion aligns per-item verdicts, fills missing as uncertain and d
   const withoutItems = await judgeCompletion({
     card: { id: 'c1', title: 'T', requirement: 'R' },
     analysis,
-    generate: generate({ verdict: 'complete', reason: '完成', summary: 'done' }),
+    generate: generate({ verdict: 'complete', reason: '首页 HTTP 200', summary: 'done' }),
   });
   assert.equal(withoutItems.status, 'complete');
   assert.equal(Object.hasOwn(withoutItems, 'acceptance'), false);
@@ -1146,7 +1270,7 @@ test('perceiver forwards per-item acceptance verdicts into the store', async t =
     research: { status: 'ok', dossier: { acceptance: ['A', 'B'] } },
   });
   await store.attachSession(created.id, { sessionId: 'sess-1' });
-  const snapshots = { 'sess-1': completedTurn(1) };
+  const snapshots = { 'sess-1': verifiedTurn('ok - case A') };
   const { perceptor } = makePerceptor({
     store,
     snapshots,
@@ -1155,17 +1279,15 @@ test('perceiver forwards per-item acceptance verdicts into the store', async t =
       reason: '缺一条',
       summary: '',
       acceptance: [
-        { id: 'a1', verdict: 'met', evidence: '证据A' },
+        { id: 'a1', verdict: 'met', evidence: 'ok - case A' },
         { id: 'a2', verdict: 'unmet', evidence: '证据B' },
       ],
     }),
   });
-  await perceptor.onSessionEvent({ id: 'sess-1' }, {
-    type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } },
-  });
+  await perceptor.onSessionEvent({ id: 'sess-1' }, snapshots['sess-1'].at(-1));
   const card = await store.get(created.id);
   assert.equal(card.acceptanceItems[0].machineVerdict, 'met');
-  assert.equal(card.acceptanceItems[0].machineEvidence, '证据A');
+  assert.equal(card.acceptanceItems[0].machineEvidence, 'ok - case A');
   assert.equal(card.acceptanceItems[1].machineVerdict, 'unmet');
   assert.equal(card.acceptanceItems[1].machineEvidence, '证据B');
   assert.equal(card.acceptanceItems[0].humanChecked, false);

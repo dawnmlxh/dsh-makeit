@@ -392,7 +392,7 @@ test('light clarification prompt enforces research-first one round and at most t
 
   const thorough = buildClarifyPrompt({ requirement: '做个页面', round: 1, mustFinalize: false });
   assert.doesNotMatch(thorough.system, /这是轻量澄清/);
-  assert.match(thorough.system, /本轮最多提 6 个问题（上限 6）/);
+  assert.match(thorough.system, /本轮最多提 3 个问题（上限 3）/);
   assert.match(thorough.system, /impact/);
   assert.doesNotMatch(thorough.system, /建议提出 4–/);
 });

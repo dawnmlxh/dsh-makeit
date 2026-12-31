@@ -39,6 +39,50 @@ function makeStarter() {
   };
 }
 
+test('split preserves execution boundaries and binds the same acceptance IDs in both prompts', async t => {
+  const { store } = await makeStore(t);
+  const starter = makeStarter();
+  const ops = new TaskCardOperations({
+    store, startSession: starter.startSession,
+    evolution: {
+      listRules: async () => [{ id: 'r', status: 'active', enforce: 'acceptance', text: '检查空文件' }],
+      recordRuleHit: async () => {},
+    },
+    generateReworkBrief: async () => ({
+      issues: [{ title: '中文乱码', detail: '核对编码', severity: 'major' }],
+      acceptance: ['中文列名完整'],
+    }),
+  });
+  const parent = await store.create({
+    requirement: '导出报表', workspaceId: 'reports', permissionPreset: 'read-only',
+    notDoing: ['禁止上传原始数据'],
+  });
+  const [child] = await ops.split(parent.id, [{ title: '导出', deliverable: '样本', acceptance: 'CSV 行数一致' }]);
+  assert.deepEqual(child.requirementAcceptance, ['CSV 行数一致']);
+  assert.deepEqual(child.notDoing, parent.notDoing);
+  const first = await ops.start(child.id);
+  await store.applyAutoCheck(child.id, { sessionId: first.sessionId, seq: 5, status: 'evaluating' });
+  await store.applyAutoCheck(child.id, {
+    sessionId: first.sessionId, seq: 5, status: 'incomplete', reason: '导出后姓名列变成问号',
+  });
+  const revised = await ops.revise({ id: child.id, feedback: '中文乱码' });
+  for (const [index, run] of [first, revised].entries()) {
+    assert.equal(starter.calls[index].workspaceId, 'reports');
+    assert.equal(starter.calls[index].permissionPreset, 'read-only');
+    assert.match(run.prompt, /禁止上传原始数据/);
+    assert.match(run.prompt, /\[a1\] CSV 行数一致/);
+    assert.match(run.prompt, /\[a2\] 检查空文件/);
+    assert.match(run.prompt, /可逆决策.*改变范围.*付费.*授权.*不可逆/);
+    assert.match(run.prompt, /在哪打开.*如何核对.*未验证/);
+    assert.match(run.prompt, /报验.*独立复核/);
+    assert.doesNotMatch(run.prompt, /记录 Agent 验收通过|工具勾选完成/);
+    for (const item of run.card.acceptanceItems) assert.ok(run.prompt.includes(`[${item.id}] ${item.text}`));
+  }
+  assert.match(revised.prompt, /\[a3\] 中文列名完整/);
+  assert.match(revised.prompt, /失败差异.*复跑/);
+  assert.match(revised.prompt, /导出后姓名列变成问号/);
+});
+
 test('buildSplitPlanPrompt requires 2-5 ordered steps with deliverable and acceptance in zh and en', () => {
   const zh = buildSplitPlanPrompt({ requirement: '做一个带登录的记账网页', title: '记账网页', language: 'zh' });
   assert.match(zh.system, /2–5/);

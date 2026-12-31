@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskCardStore } from '../lib/store.js';
 import { TaskCardOperations } from '../lib/operations.js';
+import { SessionPerceptor } from '../lib/perception.js';
 import { createTaskCardsTool } from '../index.js';
 
 async function fixture(t, options = {}) {
@@ -63,6 +64,63 @@ test('direct verification needs evidence for every item, manual override remains
   assert.equal(manual.machineVerified, false);
 });
 
+test('a requirement edit invalidates all writers until a genuinely new session attaches', async t => {
+  const { store, ops } = await fixture(t);
+  const { card: { id }, sessionId } = await ops.create({ requirement: '旧版', start: true });
+  await store.applyAcceptanceRules(id, [{ id: 'rule', text: '核对行数' }]);
+  await ops.reject({ id, sessionId, feedback: '只针对旧版的反馈' });
+  await ops.setAcceptanceEvidence({ id, sessionId, itemId: 'a1', evidence: '旧版有 3 行' });
+  await ops.complete({ id, sessionId, summary: '旧报验' });
+  await store.applyAutoCheck(id, { sessionId, seq: 8, status: 'evaluating' });
+  await ops.update({ id, requirement: '新版' });
+  const reloaded = new TaskCardStore({ file: store.file });
+  const edited = await reloaded.get(id);
+  assert.equal(edited.requiresNewSession, true);
+  assert.deepEqual(edited.sessions, [sessionId]);
+  assert.ok(edited.history.some(e => e.kind === 'submitted' && e.note === '旧报验'));
+  assert.equal(edited.acceptanceItems[0].agentEvidence, '');
+  for (const sid of [sessionId, undefined, 'another']) {
+    await assert.rejects(ops.setAcceptanceEvidence({ id, sessionId: sid, itemId: 'a1', evidence: '4 行' }), /新会话/);
+    await assert.rejects(ops.complete({ id, sessionId: sid, summary: '迟到' }), /新会话/);
+    await assert.rejects(ops.reject({ id, sessionId: sid, feedback: '迟到' }), /新会话/);
+  }
+  await assert.rejects(reloaded.attachSession(id, { sessionId }), /新会话/);
+  for (const status of ['complete', 'evaluating', 'error', 'skipped']) {
+    assert.deepEqual(await reloaded.applyAutoCheck(id, { sessionId, seq: 8, status }), edited);
+  }
+  let reads = 0;
+  await new SessionPerceptor({ store: reloaded, readSession: () => { reads++; } }).reconcile();
+  assert.equal(reads, 0);
+  const failed = new TaskCardOperations({ store, startSession: async () => { throw new Error('启动失败'); } });
+  assert.equal((await failed.start(id)).card.requiresNewSession, true);
+  const fresh = await ops.start(id);
+  assert.equal(fresh.card.requiresNewSession, false);
+  assert.doesNotMatch(fresh.prompt, /只针对旧版的反馈/);
+  assert.deepEqual(fresh.card.sessions, [sessionId, fresh.sessionId]);
+  await assert.rejects(ops.reject({ id, feedback: '无会话' }), /最新关联会话/);
+  await ops.setAcceptanceEvidence({ id, sessionId: fresh.sessionId, itemId: 'a1', evidence: '4 行' });
+  const result = await ops.complete({ id, sessionId: fresh.sessionId, summary: '新版报验' });
+  assert.equal(result.card.autoCheck.status, 'pending');
+  assert.equal(result.card.machineVerified, false);
+});
+
+test('signed summary and evidence survive current-session dissent and a late positive verdict', async t => {
+  const { store, ops } = await fixture(t);
+  const { id } = await store.create({ requirement: '核对', sessionId: 's', requirementAcceptance: ['行数'] });
+  const input = { id, sessionId: 's' };
+  await ops.setAcceptanceEvidence({ ...input, itemId: 'a1', evidence: '共 4 行' });
+  await store.complete(id, { sessionId: 's', summary: '签收摘要' });
+  await ops.setAcceptance({ id, itemId: 'a1', checked: true });
+  await store.applyAutoCheck(id, { sessionId: 's', seq: 4, status: 'evaluating' });
+  const { card: signed } = await ops.approve({ id });
+  assert.deepEqual((await ops.complete({ ...input, summary: '新摘要' })).card, signed);
+  assert.deepEqual(await store.applyAutoCheck(id, { sessionId: 's', seq: 4, status: 'complete', summary: '迟到' }), signed);
+  const { card: dissent } = await ops.reject({ ...input, feedback: '应有 5 行' });
+  assert.equal(dissent.history.at(-1).kind, 'agent_dissent');
+  assert.deepEqual(dissent.history.slice(0, -1), signed.history);
+  assert.deepEqual({ ...dissent, history: signed.history, revision: signed.revision, updatedAt: signed.updatedAt }, signed);
+});
+
 test('a changed requirement updates the default goal but preserves a customized goal', async t => {
   const { ops, calls } = await fixture(t);
   for (const directiveText of ['', '导出 CSV', '保留已有格式']) {
@@ -98,7 +156,11 @@ test('two instances confirm one split, retrying reuses IDs and does not count ru
   const [left, right] = await Promise.all([a.split(id, plan), b.split(id, plan)]);
   assert.deepEqual(left, right);
   assert.deepEqual(left.map(c => c.stepIndex), [1, 2]);
-  assert.ok(left.every(c => c.acceptanceItems[0].text === '验收部署'));
+  for (const [index, card] of left.entries()) {
+    assert.deepEqual(card.requirementAcceptance, [plan[index].acceptance]);
+    assert.deepEqual(card.acceptanceItems.map(item => [item.source, item.text]),
+      [['requirement', plan[index].acceptance], ['rule', '验收部署']]);
+  }
   assert.deepEqual(hits, ['r1', 'r1']);
   assert.equal((await store.list()).length, 3);
   await assert.rejects(a.split(id, plan.slice(1)), /已经拆分/);
@@ -114,6 +176,8 @@ test('nested start and rework obey ancestors even when an earlier step is reopen
   const [nested] = await ops.split(second.id, plan);
   await assert.rejects(ops.start(nested.id), /第 1 步还没完成/);
   assert.equal(calls.length, 0);
+  await assert.rejects(ops.approve({ id: first.id }), /验收点未勾选/);
+  await ops.setAcceptance({ id: first.id, itemId: 'a1', checked: true });
   await ops.approve({ id: first.id });
   await ops.start(nested.id);
   await ops.unapprove({ id: first.id });

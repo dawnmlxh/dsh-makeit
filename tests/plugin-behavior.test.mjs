@@ -262,6 +262,27 @@ test('acceptance checklist blocks approve until every item is checked through re
   assert.ok(approved.json.card.acceptanceItems.every(item => item.humanChecked === true));
 });
 
+test('disabled auto judgment explains manual override after a normal turn', async t => {
+  const events = [
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '生成报表' }] } },
+    { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  const { handler } = await bootPlugin(t, {
+    config: { autoJudgeEnabled: false },
+    services: { sessionQuery: { readSession: async () => ({ events }) } },
+  });
+  const imported = await request(handler, { action: 'importSession', sessionId: 'sess-disabled' });
+  assert.equal(imported.status, 200, imported.text);
+  const { card } = imported.json;
+  assert.equal(card.autoCheck.status, 'skipped');
+  assert.match(card.autoCheck.reason, /关闭.*人工覆写/);
+  assert.equal(card.machineVerified, false);
+  const approved = await request(handler, { action: 'approve', id: card.id });
+  assert.equal(approved.json.card.overridden, true);
+  assert.equal(approved.json.card.history.at(-1).kind, 'human_overridden');
+});
+
 test('previewPrompt uses selected session model tokenizer and returns exact/approx previews through real apply()', async t => {
   const { handler } = await bootPlugin(t, {});
   const draft = {
@@ -270,6 +291,7 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
     requirement: '做一个可拖入 Excel 的报销表网页',
     research: { status: 'ok', dossier: { deliverable: '网页', acceptance: ['能汇总'] } },
     skills: ['skill-a'],
+    skillRecommendations: [{ name: 'skill-a', score: 95, reason: '能解析表格' }],
     directiveMode: 'goal',
     directiveText: '完成页面',
     sessionModelProvider: 'deepseek',
@@ -283,7 +305,9 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
       attachments: routeDraft.attachments,
       requirement: routeDraft.requirement,
       research: routeDraft.research,
+      acceptanceItems: [{ id: 'a1', text: '能汇总' }],
       skills: routeDraft.skills,
+      skillRecommendations: routeDraft.skillRecommendations,
       directiveMode: routeDraft.directiveMode,
       directiveText: routeDraft.directiveText,
     });
@@ -300,6 +324,8 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
   assert.equal(exact.json.prompt_token_count, exactExpected.detailed.count);
   assert.equal(exact.json.prompt_token_approx, false);
   assert.equal(exact.json.prompt_preview, exactExpected.prompt.slice(0, 8000));
+  assert.match(exact.json.prompt_preview, /\[a1\] 能汇总/);
+  assert.match(exact.json.prompt_preview, /能解析表格/);
   assert.equal(exact.json.prompt_preview_truncated, exactExpected.prompt.length > 8000);
 
   const approxDraft = { ...draft, sessionModelProvider: 'anthropic', sessionModelName: 'claude-3-7-sonnet' };
@@ -309,6 +335,13 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
   assert.equal(approx.json.ok, true);
   assert.equal(approx.json.prompt_token_approx, true);
   assert.equal(approx.json.prompt_token_count, approxExpected.detailed.count);
+
+  const explicit = await request(handler, {
+    action: 'previewPrompt',
+    draft: { ...draft, acceptanceItems: [{ id: 'a7', text: '按部门汇总' }] },
+  });
+  assert.match(explicit.json.prompt_preview, /\[a7\] 按部门汇总/);
+  assert.doesNotMatch(explicit.json.prompt_preview, /\[a1\] 能汇总/);
 
   const empty = await request(handler, { action: 'previewPrompt' });
   assert.equal(empty.status, 200, empty.text);

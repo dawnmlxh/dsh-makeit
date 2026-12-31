@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
       judgeModelProvider: '',
       judgeModelName: '',
       researchEnabled: true,
-      inputPredictionEnabled: true,
+      inputPredictionEnabled: false,
       researchMaxQueries: 3,
       researchMaxSources: 5,
       researchSearchProvider: '',
@@ -244,10 +244,12 @@ window.__ModuleLoader__.load({
     const CLARIFY_MODES = ['light', 'thorough'];
     const UI_LANGUAGE_VALUES = ['auto', 'zh', 'en'];
     let sharedUiLanguageOverride = ''; // '' means follow DSH locale
-    const sharedLanguageListeners = new Set();
-    function setSharedUiLanguage(value) {
-      sharedUiLanguageOverride = value || '';
-      for (const fn of [...sharedLanguageListeners]) { try { fn(); } catch {} }
+    let sharedAutoJudgeEnabled = DEFAULT_SETTINGS.autoJudgeEnabled;
+    const sharedUiListeners = new Set();
+    function setSharedUiSettings({ uiLanguage, autoJudgeEnabled }) {
+      sharedUiLanguageOverride = uiLanguage === 'auto' ? '' : uiLanguage;
+      sharedAutoJudgeEnabled = autoJudgeEnabled;
+      for (const fn of [...sharedUiListeners]) { try { fn(); } catch {} }
     }
     const LAUNCH_TARGETS = ['session', 'subagent'];
     const LAUNCH_TARGET_SUBAGENT = 'subagent';
@@ -264,6 +266,8 @@ window.__ModuleLoader__.load({
     const PRIORITY_VALUES = ['high', 'normal', 'low'];
     const HISTORY_KIND_KEYS = {
       created: 'historyCreated',
+      submitted: 'historySubmitted',
+      agent_dissent: 'historyAgentDissent',
       completed: 'historyCompleted',
       rejected: 'historyRejected',
       session: 'historySession',
@@ -368,6 +372,7 @@ window.__ModuleLoader__.load({
         parentId: typeof card.parentId === 'string' ? card.parentId : '',
         stepIndex: Number.isInteger(card.stepIndex) && card.stepIndex >= 0 ? card.stepIndex : 0,
         sessions: Array.isArray(card.sessions) ? card.sessions : [],
+        requiresNewSession: card.requiresNewSession === true,
         completionSummary: typeof card.completionSummary === 'string' ? card.completionSummary : '',
         completionSource: typeof card.completionSource === 'string' ? card.completionSource : '',
         lastFeedback: typeof card.lastFeedback === 'string' ? card.lastFeedback : '',
@@ -415,6 +420,25 @@ window.__ModuleLoader__.load({
         total: items.length,
         checked: items.filter(item => item && item.humanChecked === true).length,
       };
+    }
+
+    // 历史卡片也可能有 machineVerified，只有明确的复核记录才显示独立通过。
+    function deliveryInfo(card, text, autoJudgeEnabled) {
+      const passed = card.machineVerified === true && card.autoCheck?.status === 'complete';
+      const checkSummary = typeof card.autoCheck?.summary === 'string' ? card.autoCheck.summary.trim() : '';
+      const pending = card.autoCheck?.status === 'pending';
+      const completion = typeof card.completionSummary === 'string' ? card.completionSummary.trim() : '';
+      const summary = pending ? checkSummary || completion : completion;
+      const summaryLabel = pending || card.completionSource === 'agent_tool' ? text.agentSummaryLabel
+        : card.completionSource === 'auto_judge' ? text.autoJudgeSummaryLabel : text.floatSummaryLabel;
+      const hasVerdict = ['complete', 'incomplete', 'uncertain'].includes(card.autoCheck?.status);
+      const checkLabel = hasVerdict ? text.autoJudgeSummaryLabel : text.unverifiedNote;
+      let hint = '';
+      if (!card.completed && !card.archived && typeof card.deletedAt !== 'number') {
+        if (card.requiresNewSession) hint = text.newSessionRequired;
+        else if (pending) hint = autoJudgeEnabled ? text.reviewPending : text.submissionUnverified;
+      }
+      return { passed, summary, summaryLabel, hint, checkLabel, checkSummary: checkSummary === summary ? '' : checkSummary };
     }
 
     /** 把服务端返回的设置补全为已知字段，忽略非法类型以免表单渲染出 NaN。 */
@@ -691,7 +715,7 @@ window.__ModuleLoader__.load({
         actionFailed: '操作失败',
         closeNotice: '关闭',
         composeTitle: '说说你想做的东西',
-        composeHint: '先查资料、问清边界，你确认之后才开始做；过程中随时可以改。',
+        composeHint: '说说你想拿到什么。需求清楚就直接确认，有关键取舍才提问。',
         composeShow: '展开',
         composeHide: '收起',
         composeShowAria: '展开新建任务表单',
@@ -711,27 +735,34 @@ window.__ModuleLoader__.load({
         statusDoing: '进行中',
         statusDeleted: '已删除',
         statusPendingConfirm: '待确认',
-        approveHint: '模型/Agent 已验收通过，点击勾选完成人工终审',
-        awaitMachineHint: '模型/Agent 尚未验收；点击勾选需确认人工覆写完成',
+        approveHint: '查看成品并核对验收点，满意后勾选签收',
+        awaitMachineHint: '尚未通过独立复核，勾选后需确认人工覆写',
         archivedCheckboxHint: '请先恢复归档，再勾选完成',
         deletedCheckboxHint: '卡片在回收站，请先恢复后再操作',
         unapproveHint: '取消人工完成确认（不启动返工会话）',
-        dualSignHint: '常规流程：模型/Agent 验收 + 你的人工终审；模型未验收时可直接勾选，记为人工覆写并留痕',
-        machineVerifiedPending: '模型/Agent 已确认完成；请核对完成说明与判定依据，再勾选完成人工终审。',
-        machineVerifiedLabel: '模型/Agent 验收',
+        dualSignHint: '回合结束后独立复核。请查看成品并逐项核对，满意后勾选签收。未通过复核时可确认人工覆写。',
+        machineVerifiedPending: '请查看成品，逐项核对后勾选签收。',
+        machineVerifiedLabel: '独立复核通过',
+        reviewUnavailable: '未核实 · 尚无通过记录',
+        reviewPending: '执行者已报验，待复核。',
+        submissionUnverified: '未核实。自动复核已关闭。核对成品和验收点后，可勾选签收并确认人工覆写。',
+        newSessionRequired: '需求已修改，旧会话不能报验。请开启新会话继续。',
+        unverifiedNote: '未核实的说明',
+        reviewDisabled: '独立复核已关闭。请自行核对成品和验收点，满意后可勾选并确认人工覆写。',
+        signOffLabel: '你已签收',
         judgeReasonLabel: '判定依据',
         judgeModelLabel: '判定模型',
         overriddenBadge: '人工覆写',
         overriddenLabel: '人工覆写完成',
-        overriddenHint: '模型/Agent 尚未验收；此卡由你人工确认完成并留痕。如需返工，请先取消勾选并填写反馈。',
+        overriddenHint: '你已手动签收。如需返工，请先取消勾选并填写反馈。',
         overrideConfirmLabel: '确认人工覆写完成？',
-        overrideConfirmPrompt: '模型/Agent 尚未验收。确认后这张卡会标记为已完成，并记录为人工覆写（可再次点击复选框取消确认）。',
+        overrideConfirmPrompt: '尚未通过独立复核。确认后将记录为人工覆写完成。再次点击复选框可取消签收。',
         confirmOverride: '确认人工覆写完成',
         confirmingOverride: '正在记录…',
         dissentLabel: '模型后续异议（仅供参考）',
         dissentFrozenNote: '你的人工确认已冻结完成状态，不会被自动撤销；如需返工，请先取消勾选并填写反馈。',
-        noticeApproved: '已通过人工终审，任务已完成。',
-        noticeOverridden: '模型/Agent 未验收，已记录人工覆写完成（留痕）。',
+        noticeApproved: '已签收，任务已完成。',
+        noticeOverridden: '已记录人工覆写签收。',
         noticeUnapproved: '已取消完成确认，未启动返工。',
         noticeAcceptanceChecked: '已确认验收点：{text}',
         noticeAcceptanceUnchecked: '已取消验收点：{text}',
@@ -740,34 +771,37 @@ window.__ModuleLoader__.load({
         acceptanceSourceResearch: '功课',
         acceptanceSourceRequirement: '需求',
         acceptanceSourceRework: '返工单',
-        acceptanceAgentEvidence: '证据',
-        acceptanceVerdictMet: '已满足',
-        acceptanceVerdictUnmet: '未满足',
-        acceptanceVerdictUncertain: '未确认',
-        acceptanceVerdictNone: '未核对',
+        acceptanceAgentEvidence: '执行方提交的证据',
+        acceptanceReviewEvidence: '复核依据',
+        acceptanceVerdictMet: '复核已满足',
+        acceptanceVerdictUnmet: '复核未满足',
+        acceptanceVerdictUncertain: '复核未确定',
+        acceptanceVerdictNone: '未核实',
         acceptanceGatePrompt: '还有 {count} 个验收点未勾选，请先逐条确认',
         acceptanceDisabledCompleted: '已完成，取消完成确认后才能修改验收点',
         acceptanceDisabledArchived: '已归档，恢复后才能修改验收点',
         acceptanceDisabledDeleted: '卡片在回收站，恢复后才能修改验收点',
-        acceptanceHowToDeliverable: '成品面',
-        acceptanceHowToRun: '怎么跑起来看',
+        acceptanceHowToDeliverable: '预期交付物与入口',
+        acceptanceHowToRun: '如何打开和验证（建议）',
         acceptanceHowToCopy: '复制',
         acceptanceHowToCopied: '已复制',
         acceptanceHowToCopyFailed: '复制失败，请手动选择文本复制',
         historyAcceptanceChecked: '确认验收点',
         historyAcceptanceUnchecked: '取消确认验收点',
         historyEvidenceAdded: '挂上验收证据',
-        historyMachineVerified: '模型/Agent 验收通过',
-        historyHumanApproved: '人工终审通过',
-        historyHumanOverridden: '人工覆写完成（模型未验收）',
+        historyMachineVerified: '机器验收记录',
+        historySubmitted: '执行者报验',
+        historyAgentDissent: '执行者提出异议（保留人工签收）',
+        historyHumanApproved: '用户签收',
+        historyHumanOverridden: '人工覆写签收',
         historyHumanUnapproved: '人工取消完成',
         historyAutoDissent: '模型后续异议（未撤销人工确认）',
         historyDeleted: '移入回收站',
         historyRestored: '从回收站恢复',
-        checkboxHint: '完成状态（人工终审勾选；模型未验收时为人工覆写）',
+        checkboxHint: '勾选签收，未通过复核时需确认人工覆写',
         requirementHeading: '原始需求',
         lastFeedbackLabel: '最近反馈',
-        agentSummaryLabel: 'Agent 完成说明',
+        agentSummaryLabel: '执行自述 · 完成说明',
         createdAtLabel: '创建于',
         reworkCountLabel: '返工次数',
         sessionsLabel: '关联会话',
@@ -828,9 +862,9 @@ window.__ModuleLoader__.load({
         emptyTitle: '还没有想做的事',
         emptyBody: '把想做的事写下来：AI 会先查资料、问清边界，再开始做；做出来你看成品决定行不行。也可以直接点下面的模板开始。',
         guideStep1: '① 说一个想法，或点下面的模板',
-        guideStep2: '② AI 先做功课、只问关键的边界',
-        guideStep3: '③ 看成品：满意就签收，不满意写反馈一次修完',
-        guideNote: '所有卡片与数据都保存在本机',
+        guideStep2: '② 确认理解和验收点，启动后等待交付',
+        guideStep3: '③ 查看成品，满意就签收，有问题写反馈',
+        guideNote: '卡片保存在本机。模型和联网功能会按设置处理相关内容。',
         templatesHeading: '从模板开始',
         templateExpenseTitle: '个人记账网页',
         templateExpenseRequirement: '做一个个人记账网页：能记一笔支出（金额、分类、备注、日期），按月显示明细并自动合计；数据保存在浏览器本地，刷新不丢失；告诉我怎么打开和验证。',
@@ -857,7 +891,7 @@ window.__ModuleLoader__.load({
         noticeOpenUnavailable: '未能自动跳转到新会话，请在左侧会话列表手动打开：',
         analyzing: '分析需求中…',
         clarifyHeading: '需求澄清',
-        clarifyIntro: '这个需求还有会影响实现与验收的边界没确定。回答下面的问题后，我会补全需求；如仍有关键歧义，会再问一轮。',
+        clarifyIntro: '只需回答影响交付、重要偏好或权限的问题。可以删除无关问题，也可以保留已填答案并按推荐补齐。',
         clarifyOptionsLabel: '回答选项（点击选择）',
         clarifyOtherLabel: '其他',
         clarifyOtherPlaceholder: '以上选项不合适时，可在这里自行填写回答',
@@ -875,14 +909,17 @@ window.__ModuleLoader__.load({
         clarifyGenerateFinal: '直接生成需求',
         clarifyContinueHint: '请先完成上方需求澄清',
         clarifyReviewHeading: '确认需求边界',
-        clarifyReviewIntro: '请确认下面的完整需求；确认后才会创建任务卡片。你可以直接修改文字。',
+        clarifyReviewIntro: '请核对目标、交付物和验收方式。可在下方正文中修改默认选择，确认后才会创建卡片。',
         clarifyReviewLabel: '确认后的需求（可继续修改）',
         clarifyIntentTitle: '我理解的是',
         clarifyIntentGoal: '目标',
         clarifyIntentProblem: '要解决的问题',
-        clarifyIntentDeliverable: '最终交付物（最终要做出什么）',
+        clarifyIntentDeliverable: '交付物与入口',
         clarifyIntentNotDoing: '明确不做',
-        clarifyIntentAssumptions: '默认采用的假设',
+        clarifyIntentAssumptions: '默认选择（可改）',
+        clarifyChecks: '验收点预览',
+        clarifyHowTo: '建议验证方式',
+        clarifyExpected: '预期交付物（参考）',
         clarifyConfirm: '确认并创建任务卡片',
         reframe: '换个说法',
         reframing: '在想换个说法…',
@@ -952,14 +989,18 @@ window.__ModuleLoader__.load({
         researchStatusOk: '已完成联网功课',
         researchStatusSkipped: '未执行联网功课',
         researchStatusError: '联网功课失败，已降级继续',
-        researchingBadge: '做功课中…',
+        researchingBadge: '正在整理需求…',
         researchHow: '通常怎么做',
         researchRefs: '参考设计与来源',
-        researchDeliverable: '成品面',
-        researchHowToRun: '怎么跑起来看 / 怎么验',
-        researchAcceptance: '验收点',
+        researchDeliverable: '预期交付物',
+        researchFindings: '来源核对',
+        researchSingle: '单一来源',
+        researchConflicting: '存在分歧',
+        researchMultiple: '多来源',
+        researchHowToRun: '建议验证方式',
+        researchAcceptance: '验收参考',
         researchOpenQuestions: '资料留下的问题',
-        researchExpertExtras: '专家会顺手做（非验收）',
+        researchExpertExtras: '可选建议（不计入验收）',
         researchSources: '来源',
         researchFramings: '可能是',
         researchTerms: '行话',
@@ -1072,16 +1113,16 @@ window.__ModuleLoader__.load({
         noticeImportedCompleted: '已把现有会话纳入任务卡片，并判断任务已完成。',
         noticeImportedWaiting: '已把现有会话纳入任务卡片；会话仍在运行，回合结束后会自动判断。',
         noticeImportedObserving: '已把现有会话纳入任务卡片，正在监听后续回合自动判断。',
-        autoJudgeSummaryLabel: '自动感知 · 完成说明',
-        perceiveLabel: '自动感知判断',
-        perceiveResultLabel: '自动感知评估',
-        perceiveEvaluating: '正在判断这个会话是否完成了任务…',
-        perceiveWaiting: '会话仍在运行，等这一回合结束后会自动判断完成情况。',
-        perceiveSkipped: '当前没有可判断的新结果。',
-        perceiveError: '自动判断失败：',
-        perceiveIncomplete: '会话还没有完成任务：',
-        perceiveUncertain: '还无法确定任务是否完成：',
-        perceiveRunning: '关联会话运行中，回合结束后自动判断完成情况',
+        autoJudgeSummaryLabel: '复核结论',
+        perceiveLabel: '独立复核',
+        perceiveResultLabel: '复核结论',
+        perceiveEvaluating: '正在复核本轮结果…',
+        perceiveWaiting: '会话仍在运行，等待本轮结束。',
+        perceiveSkipped: '本轮没有可复核的新结果。',
+        perceiveError: '复核失败，未核实。',
+        perceiveIncomplete: '未通过。',
+        perceiveUncertain: '未核实。',
+        perceiveRunning: '关联会话运行中',
         clarifyDisabled: '自动需求澄清已在设置中关闭，已直接使用你填写的原始需求；可以修改后确认创建。',
         settings: '设置',
         settingsTitle: '做出来设置',
@@ -1147,12 +1188,12 @@ window.__ModuleLoader__.load({
         settingClarifyEnabled: '创建前自动澄清需求',
         settingClarifyEnabledHint: '关闭后点击创建会直接进入需求确认，不调用模型追问。',
         settingInputPrediction: '输入框智能补全',
-        settingInputPredictionHint: '在需求与返工反馈输入框里用灰字预测下一句；Tab 接受、Esc 取消；关闭后不发送任何预测请求。',
+        settingInputPredictionHint: '默认关闭。开启后，未提交的需求和返工反馈草稿可能发送至辅助模型。Tab 接受补全，Esc 取消。关闭后不发送预测请求。',
         ghostAcceptHint: 'Tab 接受 · Esc 取消',
         settingClarifyMode: '需求澄清方式',
         clarifyModeLight: '快速模式（功课优先）：最多 1 轮、每轮 ≤3 题，只问影响成品面的取舍',
-        clarifyModeThorough: '多轮问答：自动选择轮数（安全上限 8 轮），每轮最多 6 题，可只问功课查不到的取舍（默认）',
-        settingClarifyModeHint: '功课查得到的不再问；用户明显不耐烦时直接收敛',
+        clarifyModeThorough: '多轮问答（默认）· 首轮最多 3 题，按需追问',
+        settingClarifyModeHint: '需求清楚时不提问。容易调整的细节采用可修改的默认选择。',
         settingClarifyLightHint: '当前为快速模式（功课优先）：最多 1 轮、每轮 ≤3 题；切到「多轮问答」可调自动轮数、最多轮数与每轮问题数。',
         settingClarifyAutoRounds: '自动选择澄清轮数',
         settingClarifyAutoRoundsHint: '开启后由模型按需求复杂度决定问几轮（安全上限 8 轮），不会在固定第 3 轮强行结束；关闭后严格按下方最多轮数。',
@@ -1167,11 +1208,11 @@ window.__ModuleLoader__.load({
         skillShowAll: '展开全部 {count} 个相关候选',
         skillCollapse: '收起候选列表',
         settingClarifyRounds: '手动最多澄清轮数（1–15）',
-        settingClarifyQuestions: '每轮最多问题数（1–12，建议 4–8）',
+        settingClarifyQuestions: '每轮最多问题数（1–12，首轮不超过 3）',
         settingSkillRecommendationCount: '技能推荐默认展示数量（1–50）',
         settingSkillRecommendationCountHint: '确认页一次展示多少个本机技能候选；换一批会轮换到下一组，其余候选仍可搜索或在「全部」中查看。',
         settingAutoJudge: '回合结束后自动判断完成度',
-        settingAutoJudgeHint: '关闭后不调用模型自动判断；Agent 仍可调用 makeit complete 验收，用户也可直接勾选为人工覆写完成并留痕。',
+        settingAutoJudgeHint: '执行方调用 makeit complete 只提交结果。开启后在回合结束时独立复核。关闭或复核失败时仍可人工覆写签收。',
         settingPageSize: '现有会话每页数量（1–50）',
         settingPollMs: '任务列表刷新间隔（毫秒，1000–60000）',
         settingTimeoutMs: '辅助模型调用超时（毫秒，5000–300000）',
@@ -1383,9 +1424,9 @@ window.__ModuleLoader__.load({
         floatPhaseIdle: '空闲',
         floatPhaseFailed: '失败',
         floatCompletedBy: '完成方式',
-        floatCompletedAuto: '模型验收 + 你已确认',
-        floatCompletedAgent: 'Agent 验收 + 你已确认',
-        floatCompletedOverride: '人工覆写（模型未验收）',
+        floatCompletedAuto: '独立复核通过，已签收',
+        floatCompletedAgent: '已签收，缺少独立复核通过记录',
+        floatCompletedOverride: '人工覆写签收',
         floatCompletedAt: '完成时间：{time}',
         floatCompletedAtShort: '完成于 {time}',
         floatUpdatedAt: '更新于 {time}',
@@ -1427,7 +1468,7 @@ window.__ModuleLoader__.load({
         actionFailed: 'Action failed',
         closeNotice: 'Dismiss',
         composeTitle: 'Describe what you want built',
-        composeHint: 'It researches and asks about the boundaries first, and only starts after you confirm. You can change things along the way.',
+        composeHint: 'Describe the result you want. Clear requests go straight to confirmation. Only key decisions need answers.',
         composeShow: 'Expand',
         composeHide: 'Collapse',
         composeShowAria: 'Expand new task form',
@@ -1447,27 +1488,34 @@ window.__ModuleLoader__.load({
         statusDoing: 'In progress',
         statusDeleted: 'Deleted',
         statusPendingConfirm: 'Awaiting your confirmation',
-        approveHint: 'Model/agent verified completion — click to complete human sign-off',
-        awaitMachineHint: 'No model/agent verification yet; ticking requires confirming a human override',
+        approveHint: 'Inspect the result and check each item, then tick to sign off',
+        awaitMachineHint: 'No independent pass recorded. Tick to confirm a manual override',
         archivedCheckboxHint: 'Restore from archive before ticking completion',
         deletedCheckboxHint: 'This card is in the trash; restore it before acting on it',
         unapproveHint: 'Revoke human completion sign-off (no rework session)',
-        dualSignHint: 'Normal flow: model/agent verification + your human sign-off. Without verification you can still tick to record a human override.',
-        machineVerifiedPending: 'The model/agent confirmed completion. Review the completion note and judgment reason, then tick to finish human sign-off.',
-        machineVerifiedLabel: 'Model/agent verification',
+        dualSignHint: 'Independent review runs at the end of the turn. Inspect the result and check each item before signing off. You can confirm a manual override without a pass.',
+        machineVerifiedPending: 'Inspect the result and check each item before signing off.',
+        machineVerifiedLabel: 'Independent review passed',
+        reviewUnavailable: 'Unverified · No independent pass recorded',
+        reviewPending: 'Submitted by the agent. Pending independent review.',
+        submissionUnverified: 'Unverified. Automatic review is off. Check the result and acceptance items, then confirm a manual override.',
+        newSessionRequired: 'The requirements changed. Previous sessions can no longer submit for review. Start a new session to continue.',
+        unverifiedNote: 'Unverified note',
+        reviewDisabled: 'Independent review is off. Check the result and each item, then tick and confirm a manual override if satisfied.',
+        signOffLabel: 'You signed off',
         judgeReasonLabel: 'Judgment reason',
         judgeModelLabel: 'Judged by',
         overriddenBadge: 'Human override',
         overriddenLabel: 'Human override completion',
-        overriddenHint: 'No model/agent verification; you confirmed completion manually and this is recorded. To request rework, first untick and add feedback.',
+        overriddenHint: 'You signed off manually. To request rework, untick the card and add feedback.',
         overrideConfirmLabel: 'Confirm human override completion?',
-        overrideConfirmPrompt: 'The model/agent has not verified this card. Confirming marks it completed and records a human override (click the checkbox again to revoke it).',
+        overrideConfirmPrompt: 'No independent pass is recorded. Confirm to sign off with a manual override. Untick the card to revoke it.',
         confirmOverride: 'Confirm human override',
         confirmingOverride: 'Recording…',
         dissentLabel: 'Later model dissent (for reference only)',
         dissentFrozenNote: 'Your human sign-off is frozen and will not be revoked automatically. To request rework, untick first and add feedback.',
-        noticeApproved: 'Human sign-off recorded; task completed.',
-        noticeOverridden: 'No model/agent verification; human override completion recorded.',
+        noticeApproved: 'Signed off. Task complete.',
+        noticeOverridden: 'Manual sign-off recorded.',
         noticeUnapproved: 'Human sign-off revoked without starting rework.',
         noticeAcceptanceChecked: 'Acceptance point checked: {text}',
         noticeAcceptanceUnchecked: 'Acceptance point unchecked: {text}',
@@ -1476,26 +1524,29 @@ window.__ModuleLoader__.load({
         acceptanceSourceResearch: 'Research',
         acceptanceSourceRequirement: 'Requirement',
         acceptanceSourceRework: 'Rework brief',
-        acceptanceAgentEvidence: 'Evidence',
-        acceptanceVerdictMet: 'Met',
-        acceptanceVerdictUnmet: 'Unmet',
-        acceptanceVerdictUncertain: 'Uncertain',
-        acceptanceVerdictNone: 'Not checked by model',
+        acceptanceAgentEvidence: 'Evidence submitted by the agent',
+        acceptanceReviewEvidence: 'Review evidence',
+        acceptanceVerdictMet: 'Met in review',
+        acceptanceVerdictUnmet: 'Unmet in review',
+        acceptanceVerdictUncertain: 'Review inconclusive',
+        acceptanceVerdictNone: 'Unverified',
         acceptanceGatePrompt: '{count} acceptance point(s) are still unchecked; confirm each one first',
         acceptanceDisabledCompleted: 'Completed; revoke completion sign-off before changing acceptance points',
         acceptanceDisabledArchived: 'Archived; restore before changing acceptance points',
         acceptanceDisabledDeleted: 'In Trash; restore before changing acceptance points',
-        acceptanceHowToDeliverable: 'Deliverable',
-        acceptanceHowToRun: 'How to run it',
+        acceptanceHowToDeliverable: 'Expected deliverable and entry point',
+        acceptanceHowToRun: 'Suggested steps to open and verify',
         acceptanceHowToCopy: 'Copy',
         acceptanceHowToCopied: 'Copied',
         acceptanceHowToCopyFailed: 'Copy failed — select the text and copy manually',
         historyAcceptanceChecked: 'Acceptance point checked',
         historyAcceptanceUnchecked: 'Acceptance point unchecked',
         historyEvidenceAdded: 'Acceptance evidence added',
-        historyMachineVerified: 'Model/agent verified',
-        historyHumanApproved: 'Human approved',
-        historyHumanOverridden: 'Human override approved (not machine-verified)',
+        historyMachineVerified: 'Machine check recorded',
+        historySubmitted: 'Agent submitted for review',
+        historyAgentDissent: 'Agent raised an objection (human sign-off kept)',
+        historyHumanApproved: 'User signed off',
+        historyHumanOverridden: 'Manual override sign-off',
         historyHumanUnapproved: 'Human revoked',
         historyAutoDissent: 'Later model dissent (human sign-off kept)',
         historyDeleted: 'Moved to Trash',
@@ -1503,7 +1554,7 @@ window.__ModuleLoader__.load({
         checkboxHint: 'Completion state (human sign-off; a tick without model verification records a human override)',
         requirementHeading: 'Original requirement',
         lastFeedbackLabel: 'Latest feedback',
-        agentSummaryLabel: 'Agent completion note',
+        agentSummaryLabel: 'Agent report',
         createdAtLabel: 'Created',
         reworkCountLabel: 'Rework rounds',
         sessionsLabel: 'Sessions',
@@ -1564,9 +1615,9 @@ window.__ModuleLoader__.load({
         emptyTitle: 'Nothing on your list yet',
         emptyBody: 'Write down what you want built: the AI researches it first, asks about the boundaries, then builds it; you look at the result and decide whether it is good enough. Or start from a template below.',
         guideStep1: '① Describe an idea, or pick a template below',
-        guideStep2: '② The AI researches first and asks only the critical boundaries',
-        guideStep3: '③ Review the result: accept it, or give feedback for a one-pass fix',
-        guideNote: 'All cards and data are stored on this machine',
+        guideStep2: '② Confirm the scope and checks, then start and wait for delivery',
+        guideStep3: '③ Inspect the result, then sign off or give feedback',
+        guideNote: 'Cards are saved locally. Models and web search process relevant content according to your settings.',
         templatesHeading: 'Start from a template',
         templateExpenseTitle: 'Personal expense page',
         templateExpenseRequirement: 'Build a personal expense web page: add an expense (amount, category, note, date), list details by month with an automatic total, keep data in the browser so it survives refresh, and tell me how to open and verify it.',
@@ -1593,7 +1644,7 @@ window.__ModuleLoader__.load({
         noticeOpenUnavailable: 'Could not switch to the new session automatically; open it from the session list: ',
         analyzing: 'Analyzing request…',
         clarifyHeading: 'Requirement clarification',
-        clarifyIntro: 'Some boundaries that affect implementation and acceptance are still open. Answer the questions below and I will complete the requirement; if key ambiguity remains, I will ask one more round.',
+        clarifyIntro: 'Answer only what affects the outcome, important preferences or permissions. Remove irrelevant questions or keep your answers and use recommendations for the rest.',
         clarifyOptionsLabel: 'Answer options (click to choose)',
         clarifyOtherLabel: 'Other',
         clarifyOtherPlaceholder: 'If the options above do not fit, write your own answer here',
@@ -1611,14 +1662,17 @@ window.__ModuleLoader__.load({
         clarifyGenerateFinal: 'Generate requirement',
         clarifyContinueHint: 'Finish the clarification above first',
         clarifyReviewHeading: 'Confirm the requirement boundary',
-        clarifyReviewIntro: 'Review the complete requirement below. The task card is created only after you confirm; you can edit the text directly.',
+        clarifyReviewIntro: 'Check the goal, deliverable and verification steps. Edit the requirement below to change defaults. Confirm to create the card.',
         clarifyReviewLabel: 'Confirmed requirement (editable)',
         clarifyIntentTitle: 'What I understand',
         clarifyIntentGoal: 'Goal',
         clarifyIntentProblem: 'Problem to solve',
-        clarifyIntentDeliverable: 'Deliverable',
+        clarifyIntentDeliverable: 'Deliverable and entry point',
         clarifyIntentNotDoing: 'Explicitly not doing',
-        clarifyIntentAssumptions: 'Assumptions I defaulted to',
+        clarifyIntentAssumptions: 'Defaults you can change',
+        clarifyChecks: 'Acceptance preview',
+        clarifyHowTo: 'Suggested verification',
+        clarifyExpected: 'Suggested deliverable',
         clarifyConfirm: 'Confirm and create task card',
         reframe: 'Say it differently',
         reframing: 'Thinking of another way to say it…',
@@ -1688,14 +1742,18 @@ window.__ModuleLoader__.load({
         researchStatusOk: 'Web research complete',
         researchStatusSkipped: 'Web research skipped',
         researchStatusError: 'Web research failed; continued with fallback',
-        researchingBadge: 'Researching…',
+        researchingBadge: 'Preparing your requirement…',
         researchHow: 'Common approach',
         researchRefs: 'Reference designs and sources',
         researchDeliverable: 'Deliverable',
-        researchHowToRun: 'How to run and verify',
-        researchAcceptance: 'Acceptance points',
+        researchFindings: 'Source checks',
+        researchSingle: 'Single source',
+        researchConflicting: 'Conflicting sources',
+        researchMultiple: 'Multiple sources',
+        researchHowToRun: 'Suggested verification',
+        researchAcceptance: 'Suggested checks',
         researchOpenQuestions: 'Open questions from sources',
-        researchExpertExtras: 'Nice-to-have extras experts would add (not acceptance)',
+        researchExpertExtras: 'Optional suggestions (outside acceptance)',
         researchSources: 'Sources',
         researchFramings: 'Possibly',
         researchTerms: 'Jargon',
@@ -1808,16 +1866,16 @@ window.__ModuleLoader__.load({
         noticeImportedCompleted: 'Existing session linked to a new task card and judged complete.',
         noticeImportedWaiting: 'Existing session linked to a task card; it is still running and will be judged when the turn ends.',
         noticeImportedObserving: 'Existing session linked to a task card; watching subsequent turns for automatic judgment.',
-        autoJudgeSummaryLabel: 'Auto-perception · completion note',
-        perceiveLabel: 'Auto-perception',
-        perceiveResultLabel: 'Auto-perception check',
-        perceiveEvaluating: 'Judging whether this session completed the task…',
-        perceiveWaiting: 'The session is still running; completion will be judged when this turn ends.',
-        perceiveSkipped: 'No new result to judge yet.',
-        perceiveError: 'Automatic judgment failed: ',
-        perceiveIncomplete: 'The session has not completed the task: ',
-        perceiveUncertain: 'Could not yet confirm completion: ',
-        perceiveRunning: 'Linked session is running; completion will be judged after this turn ends',
+        autoJudgeSummaryLabel: 'Review conclusion',
+        perceiveLabel: 'Independent review',
+        perceiveResultLabel: 'Review conclusion',
+        perceiveEvaluating: 'Reviewing the result…',
+        perceiveWaiting: 'Waiting for this turn to end.',
+        perceiveSkipped: 'No new result to review.',
+        perceiveError: 'Review failed. Unverified. ',
+        perceiveIncomplete: 'Did not pass. ',
+        perceiveUncertain: 'Unverified. ',
+        perceiveRunning: 'Linked session in progress',
         clarifyDisabled: 'Automatic clarification is off in Settings; the original requirement is used directly. Edit it if needed, then confirm creation.',
         settings: 'Settings',
         settingsTitle: 'MakeIt settings',
@@ -1883,12 +1941,12 @@ window.__ModuleLoader__.load({
         settingClarifyEnabled: 'Clarify requirements before creating',
         settingClarifyEnabledHint: 'When off, Create goes straight to requirement confirmation without model questions.',
         settingInputPrediction: 'Input autocomplete',
-        settingInputPredictionHint: 'Predicts the next phrase in gray in the requirement and rework feedback inputs; Tab accepts, Esc cancels; when off, no prediction requests are sent.',
+        settingInputPredictionHint: 'Off by default. When enabled, unsent requirement and rework feedback drafts may be sent to the auxiliary model. Tab accepts, Esc dismisses. No prediction requests are sent when off.',
         ghostAcceptHint: 'Tab to accept · Esc to cancel',
         settingClarifyMode: 'Clarification mode',
         clarifyModeLight: 'Quick mode (research-first): at most 1 round and up to 3 questions, only trade-offs affecting the deliverable',
-        clarifyModeThorough: 'Multi-round Q&A: auto-select rounds (hard cap 8), up to 6 questions per round, research-only trade-offs (default)',
-        settingClarifyModeHint: 'Never ask what research already answers; converge immediately when the user is clearly impatient',
+        clarifyModeThorough: 'Multi-round (default) · Up to 3 initial questions, then only essential follow-ups',
+        settingClarifyModeHint: 'No questions for clear requests. Reversible details use defaults you can change.',
         settingClarifyLightHint: 'Currently quick mode (research-first): at most 1 round and up to 3 questions. Switch to "Multi-round Q&A" to tune auto rounds, max rounds, and questions per round.',
         settingClarifyAutoRounds: 'Auto-select clarification rounds',
         settingClarifyAutoRoundsHint: 'The model decides how many rounds are needed (safety cap 8) and never stops just because round 3 arrived. Turn off to use the fixed max below.',
@@ -1903,11 +1961,11 @@ window.__ModuleLoader__.load({
         skillShowAll: 'Show all {count} candidates',
         skillCollapse: 'Collapse candidate list',
         settingClarifyRounds: 'Manual maximum clarification rounds (1–15)',
-        settingClarifyQuestions: 'Maximum questions per round (1–12, suggested 4–8)',
+        settingClarifyQuestions: 'Questions per round (1–12, first round capped at 3)',
         settingSkillRecommendationCount: 'Default number of skill candidates (1–50)',
         settingSkillRecommendationCountHint: 'How many local skill candidates the review step shows at once; “Next batch” rotates to the next group, and every candidate remains searchable under All.',
         settingAutoJudge: 'Judge completion when a turn ends',
-        settingAutoJudgeHint: 'When off, no model judgment runs; agents can still accept via makeit complete, and you can tick a card directly to record a human override.',
+        settingAutoJudgeHint: 'makeit complete only submits a result. When enabled, independent review runs at turn end. Manual sign-off remains available if review is off or fails.',
         settingPageSize: 'Existing sessions per page (1–50)',
         settingPollMs: 'Task list refresh interval (ms, 1000–60000)',
         settingTimeoutMs: 'Assistant model timeout (ms, 5000–300000)',
@@ -2119,9 +2177,9 @@ window.__ModuleLoader__.load({
         floatPhaseIdle: 'Idle',
         floatPhaseFailed: 'Failed',
         floatCompletedBy: 'Completed by',
-        floatCompletedAuto: 'Model verified + you confirmed',
-        floatCompletedAgent: 'Agent verified + you confirmed',
-        floatCompletedOverride: 'Human override (not machine-verified)',
+        floatCompletedAuto: 'Review passed, signed off',
+        floatCompletedAgent: 'Signed off, no independent pass recorded',
+        floatCompletedOverride: 'Manual override sign-off',
         floatCompletedAt: 'Completed {time}',
         floatCompletedAtShort: 'completed {time}',
         floatUpdatedAt: 'Updated {time}',
@@ -3114,9 +3172,9 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             const bump = () => setLocaleTick(tick => tick + 1);
             const off = locale && typeof locale.subscribe === 'function' ? locale.subscribe(bump) : undefined;
-            sharedLanguageListeners.add(bump);
+            sharedUiListeners.add(bump);
             return () => {
-              sharedLanguageListeners.delete(bump);
+              sharedUiListeners.delete(bump);
               if (typeof off === 'function') off();
             };
           }, []);
@@ -4053,7 +4111,7 @@ window.__ModuleLoader__.load({
               });
               if (!aliveRef.current || settingsRequestRef.current !== requestId) return null;
               const next = normalizeSettings(data.settings);
-              setSharedUiLanguage(next.uiLanguage === 'auto' ? '' : next.uiLanguage);
+              setSharedUiSettings(next);
               const defaults = normalizeSettings(data.defaults);
               setSettings(next);
               setSettingsDefaults(defaults);
@@ -4702,7 +4760,7 @@ window.__ModuleLoader__.load({
               if (!aliveRef.current) return;
               settingsRequestRef.current += 1;
               const next = normalizeSettings(data.settings);
-              if (typeof next.uiLanguage === 'string') setSharedUiLanguage(next.uiLanguage === 'auto' ? '' : next.uiLanguage);
+              setSharedUiSettings(next);
               const defaults = normalizeSettings(data.defaults);
               setSettings(next);
               setSettingsDefaults(defaults);
@@ -5165,16 +5223,7 @@ window.__ModuleLoader__.load({
               const chosenText = Array.isArray(chosenRaw) ? chosenRaw.filter(Boolean).join('、') : String(chosenRaw || '').trim();
               const custom = String(clarifyOtherAnswers[item.id] ?? '').trim();
               let value = chosenText && custom ? `${chosenText}；补充：${custom}` : (custom || chosenText);
-              if (recommendedOnly && !value) {
-                const options = Array.isArray(item.options) ? item.options : [];
-                const recommendedIndex = Number.isInteger(item.recommended) && item.recommended >= 0 && item.recommended < options.length
-                  ? item.recommended
-                  : -1;
-                const label = recommendedIndex >= 0 && options[recommendedIndex] && typeof options[recommendedIndex].label === 'string'
-                  ? options[recommendedIndex].label.trim()
-                  : '';
-                if (label) value = label;
-              }
+              if (recommendedOnly && !value) value = recommendedLabelFor(item);
               answers[item.id] = value;
               if (value) anyPerQuestion = true;
             }
@@ -6678,6 +6727,8 @@ window.__ModuleLoader__.load({
 
             const renderJobItem = job => {
               const draft = jobDrafts[job.id] || {};
+              const showPreview = (job.status === 'review' || job.status === 'error')
+                && (typeof draft.refined !== 'string' || draft.refined === (job.refinedRequirement || job.requirement));
               const busy = jobActionBusy[job.id] === true;
               const attachmentItems = job.attachmentSummary?.items || [];
               return h('div', {
@@ -6713,7 +6764,7 @@ window.__ModuleLoader__.load({
                         `附件 ${a.name}：${a.status}${a.reason ? `（${a.reason}）` : ''}`)))
                   : null,
                 job.research && job.research.status === 'ok'
-                  ? renderResearchBlock(job.research, false)
+                  ? renderResearchBlock(job.research, showPreview)
                   : null,
                 job.status === 'needs_clarification'
                   ? h('div', { className: 'tc-job-questions' },
@@ -6735,7 +6786,7 @@ window.__ModuleLoader__.load({
                           className: 'tc-btn tc-btn-ghost',
                           disabled: busy,
                           onClick: () => { void runJobAction(job.id, { suffix: 'Skip', body: {} }); },
-                        }, '跳过剩余提问直接整合'),
+                        }, lang === 'en' ? 'Skip remaining questions' : '跳过剩余提问直接整合'),
                         h('button', {
                           type: 'button',
                           className: 'tc-btn tc-btn-primary',
@@ -6780,7 +6831,7 @@ window.__ModuleLoader__.load({
                                   rec.reason ? h('span', { className: 'tc-skill-reason' }, rec.reason) : null));
                             }))
                         : null,
-                      renderIntentCard(job.intent, job.assumptions),
+                      showPreview ? renderIntentCard(job.intent, job.assumptions, job.research) : null,
                       h('label', { className: 'tc-label', htmlFor: `tc-job-refined-${job.id}` }, text.clarifyReviewLabel),
                       h('textarea', {
                         id: `tc-job-refined-${job.id}`,
@@ -6839,12 +6890,25 @@ window.__ModuleLoader__.load({
               renderIdeaTemplates());
           }
 
-          /** 确认边界页的「我理解的是」卡片：展示目标、问题、交付物、明确不做与默认假设。 */
-          function renderIntentCard(intentValue, assumptionsValue) {
+          /** 仅在确认页提升功课中的验收参考，不把它们拼接进用户正文。 */
+          function renderIntentCard(intentValue, assumptionsValue, research) {
             const intent = normalizeClientIntent(intentValue);
-            const assumptions = normalizeClientAssumptions(assumptionsValue);
-            const hasAny = Boolean(intent.goal || intent.problem || intent.deliverable || intent.notDoing.length > 0 || assumptions.length > 0);
-            if (!hasAny) return null;
+            const dossier = research?.status === 'ok' ? research.dossier : null;
+            const seen = new Set();
+            const unique = value => {
+              const line = typeof value === 'string' ? value.trim() : '';
+              if (!line || seen.has(line)) return '';
+              seen.add(line);
+              return line;
+            };
+            const goal = unique(intent.goal);
+            const deliverable = unique(intent.deliverable || dossier?.deliverable);
+            const problem = unique(intent.problem);
+            const exclusions = intent.notDoing.map(unique).filter(Boolean);
+            const checks = Array.isArray(dossier?.acceptance) ? dossier.acceptance.map(unique).filter(Boolean) : [];
+            const howTo = unique(dossier?.howToRun);
+            const assumptions = normalizeClientAssumptions(assumptionsValue).map(unique).filter(Boolean);
+            if (seen.size === 0) return null;
             const row = (label, value) => (value
               ? h('div', { className: 'tc-intent-row' },
                   h('span', { className: 'tc-intent-label' }, label),
@@ -6857,31 +6921,49 @@ window.__ModuleLoader__.load({
               : null);
             return h('div', { className: 'tc-intent-card', 'data-intent-card': 'true' },
               h('div', { className: 'tc-intent-title' }, text.clarifyIntentTitle),
-              row(text.clarifyIntentGoal, intent.goal),
-              row(text.clarifyIntentProblem, intent.problem),
-              row(text.clarifyIntentDeliverable, intent.deliverable),
-              listRow(text.clarifyIntentNotDoing, intent.notDoing),
-              listRow(text.clarifyIntentAssumptions, assumptions));
+              row(text.clarifyIntentGoal, goal),
+              row(text.clarifyIntentProblem, problem),
+              row(intent.deliverable ? text.clarifyIntentDeliverable : text.clarifyExpected, deliverable),
+              listRow(text.clarifyIntentNotDoing, exclusions),
+              listRow(text.clarifyIntentAssumptions, assumptions),
+              listRow(text.clarifyChecks, checks),
+              row(text.clarifyHowTo, howTo));
           }
 
           /** 功课单可折叠块：来源与参考设计用真实外链，所有内容均来自服务端已校验字段。 */
-          function renderResearchBlock(research, open = false) {
+          function renderResearchBlock(research, reviewing = false) {
             if (!research || typeof research !== 'object') return null;
             const dossier = research.dossier && typeof research.dossier === 'object' ? research.dossier : {};
             const statusLabel = research.status === 'ok'
               ? text.researchStatusOk
               : research.status === 'error' ? text.researchStatusError : text.researchStatusSkipped;
-            const openByDefault = open === true || research.status === 'skipped' || research.status === 'error';
+            const previewed = reviewing && research.status === 'ok';
+            const openByDefault = research.status === 'skipped' || research.status === 'error';
             const list = (items, heading) => (Array.isArray(items) && items.length > 0
               ? h('div', { className: 'tc-research-section' },
                   h('span', { className: 'tc-label' }, heading),
                   h('ul', { className: 'tc-research-list' }, items.map((item, index) => h('li', { key: index }, String(item)))))
               : null);
-            const sources = Array.isArray(research.sources) ? research.sources : [];
+            const sources = (Array.isArray(research.sources) ? research.sources : [])
+              .filter(source => typeof source?.url === 'string' && /^https?:\/\//i.test(source.url));
             const references = Array.isArray(dossier.referenceDesigns) ? dossier.referenceDesigns : [];
             const linkFor = (url, label) => (/^https?:\/\//i.test(String(url || ''))
               ? h('a', { href: url, target: '_blank', rel: 'noreferrer noopener', className: 'tc-source-link' }, label || url)
               : null);
+            const sourceNumbers = new Map(sources.map((source, index) => [source.url, index + 1]));
+            const findings = (Array.isArray(research.crossCheck) ? research.crossCheck : [])
+              .filter(item => typeof item?.claim === 'string' && item.claim.trim())
+              .map((item, index) => {
+                const links = [...new Set([item.url, ...(Array.isArray(item.supportedBy) ? item.supportedBy : [])])]
+                  .filter(url => sourceNumbers.has(url));
+                let label = text.acceptanceVerdictNone;
+                if (links.length && item.consensus !== 'unverified') {
+                  if (item.consensus === 'conflicting') label = text.researchConflicting;
+                  else label = links.length > 1 && item.consensus === 'verified' ? text.researchMultiple : text.researchSingle;
+                }
+                return h('li', { key: index }, `${label} · ${item.claim} `,
+                  links.map(url => h('span', { key: url }, linkFor(url, `[${sourceNumbers.get(url)}]`))));
+              });
             // 「换个说法」四组字段：只在功课单真的有内容时渲染对应小节。
             const framings = (Array.isArray(dossier.framings) ? dossier.framings : [])
               .filter(item => item && String(item.term || '').trim());
@@ -6896,12 +6978,15 @@ window.__ModuleLoader__.load({
             return h('details', { className: 'tc-research', open: openByDefault ? true : undefined },
               h('summary', null, `${text.researchHeading} · ${statusLabel}`),
               research.reason ? h('p', { className: 'tc-inline-note' }, research.reason) : null,
-              dossier.deliverable
+              findings.length ? h('div', { className: 'tc-research-section' },
+                h('span', { className: 'tc-label' }, text.researchFindings),
+                h('ul', { className: 'tc-research-list' }, findings)) : null,
+              !previewed && dossier.deliverable
                 ? h('div', { className: 'tc-research-section' },
                     h('span', { className: 'tc-label' }, text.researchDeliverable),
                     h('p', { className: 'tc-research-text' }, dossier.deliverable))
                 : null,
-              dossier.howToRun
+              !previewed && dossier.howToRun
                 ? h('div', { className: 'tc-research-section' },
                     h('span', { className: 'tc-label' }, text.researchHowToRun),
                     h('p', { className: 'tc-research-text' }, dossier.howToRun))
@@ -6936,7 +7021,7 @@ window.__ModuleLoader__.load({
                     h('ul', { className: 'tc-research-list' }, blindSpots.map((item, index) => h('li', { key: index }, String(item).trim()))))
                 : null,
               list(dossier.howItIsDone, text.researchHow),
-              list(dossier.acceptance, text.researchAcceptance),
+              !previewed ? list(dossier.acceptance, text.researchAcceptance) : null,
               list(dossier.openQuestions, text.researchOpenQuestions),
               list(expertExtras, text.researchExpertExtras),
               references.length > 0
@@ -6950,7 +7035,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'tc-research-section' },
                     h('span', { className: 'tc-label' }, text.researchSources),
                     h('ul', { className: 'tc-research-list' }, sources.map((source, index) => h('li', { key: source.url || index },
-                      linkFor(source.url, source.title || source.url)))))
+                      linkFor(source.url, `[${index + 1}] ${source.title || source.url}`)))))
                 : null);
           }
 
@@ -7280,20 +7365,19 @@ window.__ModuleLoader__.load({
                   else if (detailAuto.status === 'uncertain') detailAutoCallout = { tone: 'warn', label: text.perceiveResultLabel, body: `${text.perceiveUncertain}${detailAuto.reason || ''}` };
                 }
                 const detailAutoDissent = detailCompleted && detailAuto && (detailAuto.status === 'incomplete' || detailAuto.status === 'uncertain');
-                const detailPendingSummary = detailPending ? (view.completionSummary || detailAuto?.summary || '') : '';
-                const detailPendingReason = detailPending && detailAuto?.status === 'complete' ? (detailAuto.reason || '') : '';
-                const detailPendingModel = detailPending && detailAuto?.status === 'complete' ? (detailAuto.model || '') : '';
-                const detailPendingLines = [];
-                if (detailPendingSummary) detailPendingLines.push(detailPendingSummary);
-                if (detailPendingReason) detailPendingLines.push(`${text.judgeReasonLabel}：${detailPendingReason}`);
-                if (detailPendingModel) detailPendingLines.push(`${text.judgeModelLabel}：${detailPendingModel}`);
-                if (detailPending) detailPendingLines.push(text.machineVerifiedPending);
-                const detailPendingBody = detailPendingLines.join('\n');
-                const detailShowLiveNote = !detailCompleted && !detailDeleted
+                const delivery = deliveryInfo(view, text, settings.autoJudgeEnabled);
+                const reviewLines = [];
+                const separator = lang === 'en' ? ': ' : '：';
+                if (delivery.checkSummary) reviewLines.push(`${delivery.checkLabel}${separator}${delivery.checkSummary}`);
+                if (delivery.passed && detailAuto.reason) reviewLines.push(`${text.judgeReasonLabel}${separator}${detailAuto.reason}`);
+                if (delivery.passed && detailAuto.model) reviewLines.push(`${text.judgeModelLabel}${separator}${detailAuto.model}`);
+                const showReview = delivery.passed || reviewLines.length > 0 || detailPending
+                  || (detailCompleted && !detailOverridden) || (delivery.summary && !detailAutoCallout && !delivery.hint);
+                const signHint = delivery.hint || (detailPending ? text.machineVerifiedPending
+                  : settings.autoJudgeEnabled ? text.dualSignHint : text.reviewDisabled);
+                const detailShowLiveNote = !detailCompleted && !detailDeleted && !delivery.hint
                   && view.observation?.phase === 'running'
                   && (!detailAuto || !['evaluating', 'waiting'].includes(detailAuto.status));
-                const detailSummaryLabel = view.completionSource === 'auto_judge' ? text.autoJudgeSummaryLabel : text.agentSummaryLabel;
-                const detailSummaryText = detailCompleted ? (view.completionSummary || detailAuto?.summary || '') : '';
                 const feedbackId = `tc-feedback-${card.id}`;
 
                 const checkboxRow = confirmOverride && !detailDeleted && !detailCompleted && !detailArchived
@@ -7363,7 +7447,7 @@ window.__ModuleLoader__.load({
                   : null;
 
                 const actions = detailDeleted ? null : h('div', { className: 'tc-card-actions' },
-                  (!detailArchived && !detailCompleted && detailSessions.length === 0)
+                  (!detailArchived && !detailCompleted && (detailSessions.length === 0 || view.requiresNewSession))
                     ? h('button', {
                         type: 'button', className: 'tc-btn tc-btn-primary', disabled: busy || splitBlocked,
                         'aria-busy': busy ? 'true' : undefined,
@@ -7490,7 +7574,7 @@ window.__ModuleLoader__.load({
                                 `${text.acceptanceAgentEvidence}${lang === 'en' ? ': ' : '：'}${String(entry.agentEvidence)}`)
                             : null,
                           entry.machineEvidence
-                            ? h('p', { className: 'tc-acceptance-evidence' }, String(entry.machineEvidence))
+                            ? h('p', { className: 'tc-acceptance-evidence' }, `${text.acceptanceReviewEvidence}${separator}${String(entry.machineEvidence)}`)
                             : null));
                     })))
                 : null;
@@ -7511,33 +7595,33 @@ window.__ModuleLoader__.load({
                     : h('p', { className: 'tc-detail-loading tc-detail-more', role: 'status' }, text.detailMoreLoading)];
 
               detailBody = h('div', { className: 'tc-card-detail' },
-                describeCardLaunch(view),
-                  !detailCompleted && !detailDeleted ? h('div', { className: 'tc-completion-rule' }, text.dualSignHint) : null,
                   checkboxRow,
-                  detailPending
+                  delivery.summary ? h('div', { className: 'tc-callout tc-callout-info' },
+                    h('span', { className: 'tc-callout-label' }, delivery.summaryLabel), delivery.summary) : null,
+                  showReview ? h('div', { className: `tc-callout tc-callout-${delivery.passed ? 'success' : 'info'}` },
+                    h('span', { className: 'tc-callout-label' }, delivery.passed ? text.machineVerifiedLabel : text.reviewUnavailable),
+                    reviewLines.join('\n')) : null,
+                  detailOverridden
                     ? h('div', { className: 'tc-callout tc-callout-pending' },
-                        h('span', { className: 'tc-callout-label' }, text.machineVerifiedLabel), detailPendingBody)
-                    : detailOverridden
-                      ? h('div', { className: 'tc-callout tc-callout-pending' },
-                          h('span', { className: 'tc-callout-label' }, text.overriddenLabel), text.overriddenHint)
-                      : null,
-                  h('div', { className: 'tc-section' },
-                    h('div', { className: 'tc-label' }, text.requirementHeading),
-                    h('p', { className: 'tc-requirement' }, view.requirement)),
+                        h('span', { className: 'tc-callout-label' }, text.overriddenLabel), text.overriddenHint)
+                    : detailCompleted && !detailDeleted ? h('div', { className: 'tc-completion-rule' }, text.signOffLabel) : null,
                   (!detailCompleted && !detailDeleted && view.lastFeedback)
                     ? h('div', { className: 'tc-callout tc-callout-warn' },
                         h('span', { className: 'tc-callout-label' }, text.lastFeedbackLabel), view.lastFeedback)
                     : null,
-                  detailSummaryText ? h('div', { className: 'tc-callout tc-callout-success' },
-                    h('span', { className: 'tc-callout-label' }, detailSummaryLabel), detailSummaryText) : null,
                   detailAutoCallout ? h('div', { className: `tc-callout tc-callout-${detailAutoCallout.tone}` },
                     h('span', { className: 'tc-callout-label' }, detailAutoCallout.label), detailAutoCallout.body) : null,
                   detailAutoDissent ? h('div', { className: 'tc-callout tc-callout-warn', role: 'status' },
                     h('span', { className: 'tc-callout-label' }, text.dissentLabel),
                     `${detailAuto.status === 'incomplete' ? text.perceiveIncomplete : text.perceiveUncertain}${detailAuto.reason || ''}\n${text.dissentFrozenNote}`) : null,
                   detailShowLiveNote ? h('div', { className: 'tc-live-note', role: 'status' }, text.perceiveRunning) : null,
+                  !detailCompleted && !detailDeleted ? h('div', { className: 'tc-completion-rule' }, signHint) : null,
                   howToBlock,
                   acceptanceBlock,
+                  h('div', { className: 'tc-section' },
+                    h('div', { className: 'tc-label' }, text.requirementHeading),
+                    h('p', { className: 'tc-requirement' }, view.requirement)),
+                  describeCardLaunch(view),
                   splitChildrenBlock,
                   splitBlockedMsg ? h('p', { className: 'tc-split-hint', role: 'status' }, splitBlockedMsg) : null,
                   h('div', { className: 'tc-sessions' },
@@ -7598,6 +7682,8 @@ window.__ModuleLoader__.load({
             },
               header,
               menu,
+              !forceDetail && !completed && !archived && !deleted && card.requiresNewSession
+                ? h('div', { className: 'tc-completion-rule' }, text.newSessionRequired) : null,
               confirmDelete ? h('div', { className: 'tc-card-actions tc-delete-confirm' },
                 h('span', { className: 'tc-delete-prompt', role: 'alert' }, text.deleteConfirmPrompt),
                 h('span', { className: 'tc-spacer' }),
@@ -7653,7 +7739,7 @@ window.__ModuleLoader__.load({
             value: form.requirement,
             onAccept: next => setForm(previous => ({ ...previous, requirement: next })),
             request: text => ({ field: 'requirement', text, title: form.title, language: lang, ...(browserContext(ctx).sessionId ? { sessionId: browserContext(ctx).sessionId } : {}) }),
-            enabled: settings.inputPredictionEnabled !== false && !inputsLocked && !creating,
+            enabled: settings.inputPredictionEnabled === true && !inputsLocked && !creating,
             debounce: 600,
             minChars: 4,
             immediateWhenEmpty: false,
@@ -7664,7 +7750,7 @@ window.__ModuleLoader__.load({
             value: feedbackText,
             onAccept: next => setFeedbackText(next),
             request: text => ({ field: 'feedback', cardId: feedbackCardId || '', text, language: lang, ...(browserContext(ctx).sessionId ? { sessionId: browserContext(ctx).sessionId } : {}) }),
-            enabled: settings.inputPredictionEnabled !== false && Boolean(feedbackCardId) && busyCardId == null,
+            enabled: settings.inputPredictionEnabled === true && Boolean(feedbackCardId) && busyCardId == null,
             debounce: 600,
             minChars: 1,
             immediateWhenEmpty: true,
@@ -8040,19 +8126,13 @@ window.__ModuleLoader__.load({
               const hasTyped = Object.values(clarifyAnswers).some(value => String(value || '').trim().length > 0)
                 || Object.values(clarifyOtherAnswers).some(value => String(value || '').trim().length > 0)
                 || clarifyAnswer.trim().length > 0;
-              const hasRecommended = items.some(item => Number.isInteger(item.recommended)
-                && item.recommended >= 0
-                && Array.isArray(item.options)
-                && item.recommended < item.options.length
-                && item.options[item.recommended]
-                && typeof item.options[item.recommended].label === 'string'
-                && item.options[item.recommended].label.trim().length > 0);
+              const hasRecommended = items.some(recommendedLabelFor);
               clarifyPanel = h('div', { className: 'tc-clarify', ref: clarifyRef },
                 h('div', { className: 'tc-clarify-head' },
                   h('span', { className: 'tc-clarify-title' }, text.clarifyHeading),
                   h('span', { className: 'tc-label' }, roundText(clarify.round, clarify.autoRounds))),
                 h('p', { className: 'tc-clarify-intro' }, text.clarifyIntro),
-                research ? renderResearchBlock(research, true) : null,
+                research ? renderResearchBlock(research) : null,
                 reframeBlock,
                 h('ol', { className: 'tc-questions' }, items.map((item, itemIndex) => {
                   const selectedRaw = clarifyAnswers[item.id];
@@ -8197,11 +8277,12 @@ window.__ModuleLoader__.load({
                 clarify.skipped
                   ? h('p', { className: 'tc-inline-note' }, `${text.clarifySkipped}${clarify.note ? `（${clarify.note.slice(0, 160)}）` : ''}`)
                   : null,
-                (clarify.summary && !clarify.skipped)
+                (clarify.summary && !clarify.skipped && !clarify.previousExclusions
+                  && ![clarify.refinedRequirement, clarify.intent.goal, clarify.intent.problem, clarify.intent.deliverable].includes(clarify.summary.trim()))
                   ? h('p', { className: 'tc-clarify-intro' }, clarify.summary)
                   : null,
                 reframeBlock,
-                renderIntentCard(clarify.intent, clarify.assumptions),
+                !clarify.previousExclusions ? renderIntentCard(clarify.intent, clarify.assumptions, research) : null,
                 renderSkillPicker(),
                 renderDirectivePicker(),
                 h('div', { className: 'tc-field' },
@@ -9665,7 +9746,7 @@ window.__ModuleLoader__.load({
                       (clarifyBusy && !research && !clarify)
                         ? h('div', { className: 'tc-badge tc-badge-research', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, text.researchingBadge)
                         : null,
-                      research && !(clarify && clarify.stage === 'questions') ? renderResearchBlock(research, false) : null,
+                      research && !(clarify && clarify.stage === 'questions') ? renderResearchBlock(research, clarify?.stage === 'review' && !clarify.previousExclusions) : null,
                       clarifyPanel,
                       h('details', {
                         className: 'tc-session-options',
@@ -9800,9 +9881,9 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             const bump = () => setLocaleTick(tick => tick + 1);
             const off = locale && typeof locale.subscribe === 'function' ? locale.subscribe(bump) : undefined;
-            sharedLanguageListeners.add(bump);
+            sharedUiListeners.add(bump);
             return () => {
-              sharedLanguageListeners.delete(bump);
+              sharedUiListeners.delete(bump);
               if (typeof off === 'function') off();
             };
           }, []);
@@ -9892,6 +9973,11 @@ window.__ModuleLoader__.load({
 
           const confirmCard = async card => {
             if (!card || busyId) return;
+            const progress = acceptanceProgress(card);
+            if (progress.checked < progress.total) {
+              openFullPanel(card.id);
+              return;
+            }
             setBusyId(card.id);
             setError('');
             try {
@@ -10005,14 +10091,6 @@ window.__ModuleLoader__.load({
           const needsAction = card => isWaiting(card) || isRework(card);
           const listedCards = onlyAction ? activeCards.filter(needsAction) : activeCards;
 
-          /** 完成方式：人工覆写 / Agent 验收 / 模型验收，都需你已确认。 */
-          const completionSourceText = card => {
-            if (card.overridden === true) return text.floatCompletedOverride;
-            return card.completionSource === 'agent_tool' ? text.floatCompletedAgent : text.floatCompletedAuto;
-          };
-
-          /** 判定来源标签：Agent 自报 或 自动判定。 */
-          const judgeSourceText = card => (card.completionSource === 'agent_tool' ? text.floatSourceAgent : text.floatSourceAuto);
 
           /** 渲染一行「标签 + 文本」块；文本为空时整块不输出。 */
           const floatBlock = (label, value, clamp) => {
@@ -10027,7 +10105,7 @@ window.__ModuleLoader__.load({
           const renderSelectedCard = card => {
             const status = floatStatusInfo(card, text);
             const sessions = Array.isArray(card.sessions) ? card.sessions : [];
-            const phase = floatPhaseLabel(card, text);
+            const phase = card.requiresNewSession ? '' : floatPhaseLabel(card, text);
             const auto = card.autoCheck && typeof card.autoCheck === 'object' ? card.autoCheck : null;
             const briefIssues = card.reworkBrief && typeof card.reworkBrief === 'object' ? Number(card.reworkBrief.issueCount) || 0 : 0;
             // 标题通常由需求截取而来，重复时不再渲染需求，避免同一句话出现两遍。
@@ -10046,12 +10124,20 @@ window.__ModuleLoader__.load({
             }, text.floatGoDetail);
 
             const body = [];
-            if (isWaiting(card)) {
-              body.push(floatBlock(text.floatSummaryLabel, card.completionSummary, 3));
+            const delivery = deliveryInfo(card, text, sharedAutoJudgeEnabled);
+            body.push(floatBlock(delivery.summaryLabel, delivery.summary, 3));
+            body.push(floatBlock(delivery.checkLabel, delivery.checkSummary, 3));
+            if (!delivery.hint && !card.completed && !isWaiting(card) && (delivery.summary || delivery.checkSummary)) {
+              body.push(h('p', { className: 'tc-float-note' }, text.reviewUnavailable));
+            }
+            if (delivery.hint) {
+              body.push(h('p', { className: 'tc-float-note' }, delivery.hint));
+              body.push(h('div', { className: 'tc-float-card-actions' }, detailButton));
+            } else if (isWaiting(card)) {
               body.push(floatBlock(text.floatReasonLabel, auto && auto.reason, 2));
               const sourceBits = [];
               if (auto && auto.model) sourceBits.push(fillTemplate(text.floatJudgeModel, { model: auto.model }));
-              sourceBits.push(judgeSourceText(card));
+              sourceBits.push(delivery.passed ? text.machineVerifiedLabel : text.reviewUnavailable);
               body.push(h('div', { className: 'tc-float-inline-meta' }, sourceBits.map((bit, index) => h('span', { key: index }, bit))));
               body.push(h('div', { className: 'tc-float-card-actions' },
                 h('button', {
@@ -10075,11 +10161,12 @@ window.__ModuleLoader__.load({
                   onClick: () => openFullPanel(card.id),
                 }, text.floatGoRework)));
             } else if (card.completed === true) {
-              body.push(floatBlock(text.floatSummaryLabel, card.completionSummary, 3));
               // 完成方式与完成时间合并成一行，避免两行堆叠。
               const finishedAt = typeof card.completedAt === 'number' && card.completedAt > 0 ? card.completedAt : card.updatedAt;
               const finishedText = formatTime(finishedAt, lang);
-              const doneBits = [`${text.floatCompletedBy}：${completionSourceText(card)}`];
+              const source = card.overridden || !card.machineVerified ? text.floatCompletedOverride
+                : delivery.passed ? text.floatCompletedAuto : text.floatCompletedAgent;
+              const doneBits = [`${text.floatCompletedBy}：${source}`];
               if (finishedText) doneBits.push(fillTemplate(text.floatCompletedAtShort, { time: finishedText }));
               body.push(h('div', { className: 'tc-float-inline-meta' }, h('span', null, doneBits.join(' · '))));
               body.push(h('div', { className: 'tc-float-card-actions' }, detailButton));
@@ -10405,11 +10492,7 @@ window.__ModuleLoader__.load({
               if (!response.ok) return;
               const data = await response.json();
               if (!stopped && data && data.ok && data.settings) {
-                if (data.settings.uiLanguage === 'zh' || data.settings.uiLanguage === 'en') {
-                  setSharedUiLanguage(data.settings.uiLanguage);
-                } else if (data.settings.uiLanguage === 'auto') {
-                  setSharedUiLanguage('');
-                }
+                setSharedUiSettings(normalizeSettings(data.settings));
                 syncEntryLocation(data.settings.entryLocation);
                 syncFloatCard(data.settings.floatCardEnabled !== false);
               }

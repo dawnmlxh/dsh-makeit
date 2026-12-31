@@ -80,7 +80,7 @@ test('autoRounds converges when model repeats earlier questions to avoid pointle
   assert.match(result.refinedRequirement, /网页/);
 });
 
-test('default max questions is 6 and prompt asks to align full boundary dimensions', async () => {
+test('default parser limit stays 6 and first-round output is capped at 3', async () => {
   const settings = readSettings(undefined);
   assert.equal(settings.clarifyMaxQuestions, 6);
   assert.equal(settings.clarifyAutoRounds, true);
@@ -94,7 +94,7 @@ test('default max questions is 6 and prompt asks to align full boundary dimensio
   assert.deepEqual(parseClarifyOutput(JSON.stringify({ clear: false, questions: ['1','2','3','4','5','6','7','8'] }), 8).questions.length, 8);
 
   const prompt = buildClarifyPrompt({ requirement: '做网页', round: 1, mustFinalize: false, maxQuestions: 6 });
-  assert.match(prompt.system, /本轮最多提 6 个问题（上限 6）/);
+  assert.match(prompt.system, /本轮最多提 3 个问题（上限 3）/);
   assert.match(prompt.system, /按影响从高到低排序/);
   assert.match(prompt.system, /明确不做的范围/);
 });
@@ -137,7 +137,7 @@ test('skill recommendations carry score, tag and reason, up to 15, from descript
 
 test('English UI language produces English clarify prompt, summary and skip reasons', async () => {
   const prompt = buildClarifyPrompt({ requirement: 'build a dashboard', round: 1, mustFinalize: false, language: 'en', maxQuestions: 6 });
-  assert.match(prompt.system, /Ask at most 6 questions this round \(hard cap 6\)/);
+  assert.match(prompt.system, /Ask at most 3 questions this round \(hard cap 3\)/);
   assert.match(prompt.system, /sort by impact high to low/);
   assert.match(prompt.system, /non-goals/);
 
@@ -240,5 +240,5 @@ test('extractJsonObject repairs unescaped quotes/newlines and clarifyRequirement
   });
   assert.equal(calls, 2);
   assert.equal(res.status, 'needs_clarification');
-  assert.equal(res.questions.length, 6);
+  assert.deepEqual(res.questions, ['平台？', '数据存哪？', '范围不做什么？']);
 });

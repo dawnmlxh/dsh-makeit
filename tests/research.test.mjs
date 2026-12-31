@@ -270,12 +270,12 @@ test('research dossier is persisted on the card and included in both prompts', a
   assert.match(initial, /前期功课摘要/);
   assert.match(initial, /浏览器里可打开的搜索页/);
   assert.match(initial, /npm run dev 后打开地址/);
-  assert.match(initial, /- 能搜索/);
+  assert.match(initial, /- \[a1\] 能搜索/);
   assert.match(initial, /- 做成单页应用/);
   const revised = buildRevisionPrompt(card, '页面打不开');
   assert.match(revised, /浏览器里可打开的搜索页/);
   assert.match(revised, /npm run dev 后打开地址/);
-  assert.match(revised, /- 能筛选/);
+  assert.match(revised, /- \[a2\] 能筛选/);
   assert.match(revised, /- 做成单页应用/);
 });
 
@@ -503,7 +503,7 @@ test('research dossier prompt defines cross-check consensus and research normali
   });
   assert.equal(result.status, 'ok');
   assert.deepEqual(result.crossCheck, [
-    { claim: '多源印证', url: 'https://example.com/a', supportedBy: ['https://example.com/b'], consensus: 'verified' },
+    { claim: '多源印证', url: 'https://example.com/a', supportedBy: [], consensus: 'single-source' },
     { claim: '非法枚举', url: 'https://example.com/a', supportedBy: [], consensus: 'single-source' },
     { claim: '无 URL 且非法枚举', url: '', supportedBy: [], consensus: 'unverified' },
     { claim: '冲突结论', url: 'https://example.com/a', supportedBy: [], consensus: 'conflicting' },

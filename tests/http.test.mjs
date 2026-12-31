@@ -24,6 +24,19 @@ async function setup(t, startSession) {
   return { ops, store, handler };
 }
 
+async function passReview(store, { card }) {
+  assert.equal(card.autoCheck.status, 'pending');
+  assert.equal(card.machineVerified, false);
+  const check = { sessionId: card.autoCheck.sessionId, seq: 1, evaluationId: 'review-1' };
+  await store.applyAutoCheck(card.id, { ...check, status: 'evaluating', expectedRevision: card.revision });
+  const reviewed = await store.applyAutoCheck(card.id, {
+    ...check, status: 'complete', reason: '判定依据', summary: '自动摘要', model: 'judge/model-a',
+    acceptance: card.acceptanceItems.map(item => ({ id: item.id, verdict: 'met', evidence: `复核通过：${item.text}` })),
+  });
+  assert.equal(reviewed.machineVerified, true);
+  assert.equal(reviewed.completed, false);
+}
+
 function request(handler, { method = 'GET', body, headers = {}, url } = {}) {
   const chunks = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8')];
   const req = Readable.from(chunks);
@@ -96,11 +109,12 @@ test('list projection hides heavy fields and detail returns full cards including
   });
   await store.setAcceptanceEvidence(created.id, 'a1', '已复核初版页面', 'sess-projection');
   await store.setAcceptanceEvidence(created.id, 'a2', '返工后刷新页面已保留数据', 'sess-projection');
-  await store.applyAutoCheck(created.id, { sessionId: 'sess-projection', seq: 1, status: 'evaluating' });
-  await store.applyAutoCheck(created.id, {
-    sessionId: 'sess-projection', seq: 1, status: 'complete', reason: '判定依据', summary: '自动摘要', model: 'judge/model-a',
-  });
-  await store.complete(created.id, { summary: '完成说明', sessionId: 'sess-projection' });
+  const submitted = await ops.complete({ id: created.id, summary: '完成说明', sessionId: 'sess-projection' });
+  const pending = (await request(handler)).json.cards[0];
+  assert.equal(pending.autoCheck.status, 'pending');
+  assert.equal(pending.autoCheck.summary, '完成说明');
+  assert.equal(pending.machineVerified, false);
+  await passReview(store, submitted);
 
   const listed = await request(handler);
   assert.equal(listed.status, 200);
@@ -116,7 +130,7 @@ test('list projection hides heavy fields and detail returns full cards including
   assert.equal(item.autoCheck.summary, '自动摘要');
   assert.equal(item.autoCheck.model, 'judge/model-a');
   assert.equal(typeof item.autoCheck.at, 'number');
-  assert.equal(item.completionSource, 'agent_tool');
+  assert.equal(item.completionSource, 'auto_judge');
   for (const key of ['lastPrompt', 'history']) assert.equal(Object.hasOwn(item, key), false, key);
   for (const key of ['queries', 'sources', 'dossier']) assert.equal(Object.hasOwn(item.research, key), false, key);
   for (const key of ['issues', 'acceptance', 'scope']) assert.equal(Object.hasOwn(item.reworkBrief, key), false, key);
@@ -155,6 +169,7 @@ test('list projection hides heavy fields and detail returns full cards including
     id: 'legacy-2',
     title: '旧卡 2',
     requirement: '旧需求 2',
+    completionSource: 'agent_tool',
     autoCheck: {
       status: 'complete', at: 42, sessionId: 'sess-1', seq: 3,
       reason: '理由', summary: '摘要', model: 'judge/m', extra: 'drop-me',
@@ -164,6 +179,7 @@ test('list projection hides heavy fields and detail returns full cards including
     status: 'complete', at: 42, sessionId: 'sess-1', seq: 3, reason: '理由', summary: '摘要', model: 'judge/m',
   });
   assert.equal(Object.hasOwn(projected.autoCheck, 'extra'), false);
+  assert.equal(projected.completionSource, 'agent_tool');
   // 完成时间透传到列表投影：有值是数字，没值是 null，浮层据此显示完成时间。
   assert.equal(projected.completedAt, null);
   const withSkills = listCard({ id: 'sk-1', title: '带技能', requirement: '需求', skills: ['a', 'b'], directiveMode: 'plan', directiveStatus: 'ok' });
@@ -436,7 +452,7 @@ test('POST create still succeeds with empty acceptance when derivation throws or
 
 test('POST create with start sends prompt via starter; revise unchecks and starts a session', async t => {
   const calls = [];
-  const { ops, handler } = await setup(t, async args => {
+  const { ops, store, handler } = await setup(t, async args => {
     calls.push(args);
     return { sessionId: `sess-${calls.length}` };
   });
@@ -452,7 +468,8 @@ test('POST create with start sends prompt via starter; revise unchecks and start
   assert.match(calls[0].prompt, /做一个界面/);
   const id = created.json.card.id;
 
-  await ops.complete({ id, summary: '已完成初版', sessionId: 'sess-1' });
+  await passReview(store, await ops.complete({ id, summary: '已完成初版', sessionId: 'sess-1' }));
+  assert.equal((await ops.approve({ id })).card.completed, true);
   const revised = await request(handler, {
     method: 'POST',
     body: { action: 'revise', id, feedback: '颜色太浅', workspaceId: 'ws-9' },
@@ -461,13 +478,15 @@ test('POST create with start sends prompt via starter; revise unchecks and start
   assert.equal(revised.json.ok, true);
   assert.equal(revised.json.sessionId, 'sess-2');
   assert.equal(revised.json.card.completed, false);
+  assert.equal(revised.json.card.machineVerified, false);
+  assert.equal(revised.json.card.humanApproved, false);
   assert.equal(revised.json.card.rejectedCount, 1);
   assert.deepEqual(revised.json.card.sessions, ['sess-1', 'sess-2']);
   assert.match(revised.json.prompt, /做一个界面/);
   assert.match(revised.json.prompt, /颜色太浅/);
   assert.equal(revised.json.card.lastPrompt, revised.json.prompt);
 
-  // UI 没有“勾选完成”的 HTTP 入口。
+  // 面板签收走 approve，不能通过 HTTP 代替执行者报验。
   const forbiddenTick = await request(handler, { method: 'POST', body: { action: 'complete', id, summary: '手工勾选' } });
   assert.equal(forbiddenTick.status, 400);
   assert.equal((await ops.list())[0].completed, false);
@@ -650,7 +669,7 @@ test('POST settings / saveSettings route through the injected settings service',
 });
 
 test('POST update, archive and delete manage card lifecycle through HTTP', async t => {
-  const { ops, handler } = await setup(t, async () => ({ sessionId: 'sess-http' }));
+  const { ops, store, handler } = await setup(t, async () => ({ sessionId: 'sess-http' }));
   const created = await request(handler, {
     method: 'POST',
     body: { action: 'create', title: '旧任务', requirement: '旧需求' },
@@ -672,6 +691,7 @@ test('POST update, archive and delete manage card lifecycle through HTTP', async
   assert.equal(updated.status, 200);
   assert.equal(updated.json.card.title, '新任务');
   assert.equal(updated.json.card.requirement, '新需求');
+  assert.equal(updated.json.card.requiresNewSession, true);
   assert.equal(updated.json.card.priority, 'high');
   assert.equal(updated.json.card.dueDate, '2026-12-31');
   assert.equal(updated.json.card.archived, false);
@@ -727,8 +747,15 @@ test('POST update, archive and delete manage card lifecycle through HTTP', async
   assert.equal(restored.json.card.archived, false);
   assert.equal(restored.json.card.archivedAt, null);
 
-  await ops.complete({ id, summary: 'HTTP 验收通过', sessionId: 'sess-http' });
-  await ops.approve({ id });
+  assert.equal((await request(handler)).json.cards[0].requiresNewSession, true);
+  const started = await request(handler, { method: 'POST', body: { action: 'start', id } });
+  assert.equal(started.status, 200, started.text);
+  assert.equal(started.json.sessionId, 'sess-http');
+  assert.equal(started.json.card.requiresNewSession, false);
+  await passReview(store, await ops.complete({ id, summary: '新需求已验证', sessionId: started.json.sessionId }));
+  const approved = await request(handler, { method: 'POST', body: { action: 'approve', id } });
+  assert.equal(approved.status, 200, approved.text);
+  assert.equal(approved.json.card.overridden, false);
   const blockedRequirement = await request(handler, {
     method: 'POST',
     body: { action: 'update', id, requirement: '完成后不能直接改需求' },
@@ -820,14 +847,13 @@ test('launchOptions action and launch fields flow through HTTP actions', async t
 });
 
 test('soft delete, restore and purge manage the recycle bin through HTTP', async t => {
-  const { ops } = await setup(t);
-  const handler = createTaskCardsHandler(ops);
+  const { ops, store, handler } = await setup(t);
   const created = await request(handler, {
     method: 'POST',
     body: { action: 'create', title: '回收站卡片', requirement: '删除后仍保留历史' },
   });
   const id = created.json.card.id;
-  await ops.complete({ id, summary: '完成过', sessionId: 'sess-trash' });
+  await passReview(store, await ops.complete({ id, summary: '完成过', sessionId: 'sess-trash' }));
 
   const deleted = await request(handler, {
     method: 'POST',

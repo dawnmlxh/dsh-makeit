@@ -2172,8 +2172,8 @@ test('client completed summary label uses list completionSource before detail ar
   boot.click(toggle);
   tree = boot.tree();
   const text = textOf(tree);
-  assert.equal(text.includes('自动感知 · 完成说明'), true);
-  assert.equal(text.includes('Agent 完成说明'), false);
+  assert.equal(text.includes('复核结论'), true);
+  assert.equal(text.includes('执行自述 · 完成说明'), false);
   boot.unmount();
 });
 
@@ -2383,7 +2383,7 @@ test('client accessibility: titles in labels, menu roles/Escape focus, confirm a
   await boot.settle();
   const focusedAfterCancel = boot.runtime.getFocused();
   assert.ok(focusedAfterCancel);
-  assert.equal(String(focusedAfterCancel.props['aria-label']).startsWith('模型/Agent 尚未验收'), true);
+  assert.equal(String(focusedAfterCancel.props['aria-label']).startsWith('尚未通过独立复核'), true);
   assert.equal(findAll(boot.tree(), node => textOf(node).includes('确认人工覆写完成？')).length > 0, false);
 
   // 编辑表单：本地校验按字段给出 aria-invalid（不再靠中文 includes）。
@@ -2508,15 +2508,15 @@ test('empty state shows the three-step guide above templates and hides it with c
   assert.ok(guide, 'guide renders on empty list');
   const guideText = textOf(guide);
   assert.ok(guideText.includes('① 说一个想法，或点下面的模板'));
-  assert.ok(guideText.includes('② AI 先做功课、只问关键的边界'));
-  assert.ok(guideText.includes('③ 看成品：满意就签收，不满意写反馈一次修完'));
-  assert.ok(guideText.includes('所有卡片与数据都保存在本机'));
+  assert.ok(guideText.includes('② 确认理解和验收点，启动后等待交付'));
+  assert.ok(guideText.includes('③ 查看成品，满意就签收，有问题写反馈'));
+  assert.ok(guideText.includes('卡片保存在本机。模型和联网功能会按设置处理相关内容。'));
   const dicts = boot.dicts();
   assert.equal(dicts.zh.guideStep1, '① 说一个想法，或点下面的模板');
-  assert.equal(dicts.zh.guideStep2, '② AI 先做功课、只问关键的边界');
-  assert.equal(dicts.zh.guideStep3, '③ 看成品：满意就签收，不满意写反馈一次修完');
-  assert.equal(dicts.zh.guideNote, '所有卡片与数据都保存在本机');
-  assert.equal(dicts.en.guideNote, 'All cards and data are stored on this machine');
+  assert.equal(dicts.zh.guideStep2, '② 确认理解和验收点，启动后等待交付');
+  assert.equal(dicts.zh.guideStep3, '③ 查看成品，满意就签收，有问题写反馈');
+  assert.equal(dicts.zh.guideNote, '卡片保存在本机。模型和联网功能会按设置处理相关内容。');
+  assert.equal(dicts.en.guideNote, 'Cards are saved locally. Models and web search process relevant content according to your settings.');
   // 引导条在模板上方。
   const empty = findAll(tree, node => hasClass(node, 'tc-empty'))[0];
   const flat = [];
@@ -2796,7 +2796,8 @@ test('floating card shows waiting detail with summary, reason, judge model and c
   assert.equal(body.includes('判定依据'), true);
   assert.equal(body.includes('会话里有实际运行的截图证据'), true);
   assert.equal(body.includes('判定模型 judge/model-x'), true);
-  assert.equal(body.includes('Agent 自报'), true);
+  assert.equal(body.includes('执行自述'), true);
+  assert.equal(body.includes('独立复核通过'), true);
   const confirm = findAll(tree, n => n.type === 'button' && String(n.props['aria-label'] || '').startsWith('确认完成：'))[0];
   assert.ok(confirm);
   boot.click(confirm);
@@ -2861,7 +2862,7 @@ test('floating card marks completed cards with note, source and completion time'
   let body = textOf(tree);
   assert.equal(body.includes('成品在这里，打开就能看'), true);
   assert.equal(body.includes('完成方式'), true);
-  assert.equal(body.includes('Agent 验收 + 你已确认'), true);
+  assert.equal(body.includes('已签收，缺少独立复核通过记录'), true);
   assert.equal(body.includes('完成于 '), true);
   assert.equal(body.includes('已人工确认完成。'), false);
   const row = findAll(tree, n => n.type === 'button' && hasClass(n, 'tc-float-row')
@@ -2870,7 +2871,7 @@ test('floating card marks completed cards with note, source and completion time'
   boot.click(row);
   await boot.settle();
   body = textOf(boot.tree());
-  assert.equal(body.includes('人工覆写（模型未验收）'), true);
+  assert.equal(body.includes('人工覆写签收'), true);
   boot.unmount();
 });
 
@@ -3796,9 +3797,10 @@ test('client renders acceptance items after detail arrives and toggles one throu
   assert.ok(blockText.includes('证据：运行 node --test 通过，截图 /tmp/home.png'));
   const agentEvidenceLines = findAll(block, node => hasClass(node, 'tc-acceptance-agent-evidence'));
   assert.equal(agentEvidenceLines.length, 1);
-  assert.equal(textOf(agentEvidenceLines[0]), '证据：运行 node --test 通过，截图 /tmp/home.png');
-  assert.equal(boot.dicts().zh.acceptanceAgentEvidence, '证据');
-  assert.equal(boot.dicts().en.acceptanceAgentEvidence, 'Evidence');
+  assert.equal(textOf(agentEvidenceLines[0]), '执行方提交的证据：运行 node --test 通过，截图 /tmp/home.png');
+  assert.ok(blockText.includes('复核依据：截图已核对'));
+  assert.equal(boot.dicts().zh.acceptanceAgentEvidence, '执行方提交的证据');
+  assert.equal(boot.dicts().en.acceptanceAgentEvidence, 'Evidence submitted by the agent');
   const boxes = findAll(block, node => node.type === 'input' && node.props.type === 'checkbox');
   assert.equal(boxes.length, 2);
   assert.equal(boxes[0].props.checked, true);
@@ -4189,12 +4191,12 @@ test('client detail shows requirement acceptance label and deliverable/how-to-ru
   const howto = findAll(tree, node => hasClass(node, 'tc-howto'))[0];
   assert.ok(howto);
   const howtoText = textOf(howto);
-  assert.match(howtoText, /成品面/);
-  assert.match(howtoText, /怎么跑起来看/);
+  assert.match(howtoText, /预期交付物与入口/);
+  assert.match(howtoText, /如何打开和验证（建议）/);
   assert.match(howtoText, /…/);
   const buttons = findAll(howto, node => node.type === 'button' && hasClass(node, 'tc-howto-copy-btn'));
   assert.equal(buttons.length, 2);
-  assert.match(String(buttons[0].props['aria-label']), /复制：成品面/);
+  assert.match(String(buttons[0].props['aria-label']), /复制：预期交付物与入口/);
   boot.click(buttons[0]);
   await boot.settle();
   assert.deepEqual(copies, [longDeliverable], 'copy uses the full raw text, not the clipped display text');
@@ -4259,6 +4261,7 @@ test('client requirement ghost text debounces, renders overlay, accepts with Tab
   const calls = [];
   const suggestion = '，支持拖入 Excel 自动汇总';
   const boot = bootClient({
+    onSettings: () => ({ ok: true, settings: { inputPredictionEnabled: true }, defaults: {}, writable: true }),
     cards: [],
     onAction: body => {
       calls.push(body);
@@ -4322,6 +4325,7 @@ test('client ghost text ignores IME composition, drops stale responses and cache
   const calls = [];
   const resolvers = [];
   const boot = bootClient({
+    onSettings: () => ({ ok: true, settings: { inputPredictionEnabled: true }, defaults: {}, writable: true }),
     cards: [],
     onAction: body => {
       if (body.action !== 'predictInput') return undefined;
@@ -4400,6 +4404,7 @@ test('client ghost text respects disabled setting and feedback focus prediction 
   const card = summaryCard({ id: 'ghost-card', title: '反馈预测卡', requirement: '做一个页面' });
   const full = { ...card, history: [], autoCheck: { status: 'incomplete', reason: '按钮点击没有反应' }, acceptanceItems: [] };
   const boot = bootClient({
+    onSettings: () => ({ ok: true, settings: { inputPredictionEnabled: true }, defaults: {}, writable: true }),
     cards: [card],
     onDetail: () => ({ ok: true, card: full }),
     onAction: body => {
@@ -4877,7 +4882,7 @@ test('card research brief shows framings, jargon, analogies and blind spots', as
   assert.match(briefText, /收银台 — 先确认再落库/);
   assert.match(briefText, /你可能没想到/);
   assert.match(briefText, /数据存在哪台设备/);
-  assert.match(briefText, /专家会顺手做（非验收）/);
+  assert.match(briefText, /可选建议（不计入验收）/);
   assert.match(briefText, /导出 CSV/);
   assert.match(briefText, /离线可用/);
   const termSection = findAll(brief, node => hasClass(node, 'tc-research-section'))
@@ -4915,12 +4920,12 @@ test('card research brief omits the reframing sections when the dossier has none
   const brief = findAll(boot.tree(), node => hasClass(node, 'tc-research'))[0];
   assert.ok(brief);
   const briefText = textOf(brief);
-  assert.match(briefText, /成品面/);
+  assert.match(briefText, /预期交付物/);
   assert.doesNotMatch(briefText, /可能是/);
   assert.doesNotMatch(briefText, /行话/);
   assert.doesNotMatch(briefText, /你可能没想到/);
   assert.doesNotMatch(briefText, /邻近领域类比/);
-  assert.doesNotMatch(briefText, /专家会顺手做/);
+  assert.doesNotMatch(briefText, /可选建议/);
   boot.unmount();
 });
 
@@ -5663,3 +5668,194 @@ for (const method of ['edit', 'reframe']) {
     assert.equal(request.headers['x-makeit-attachments'], undefined);
   });
 }
+
+test('draft autocomplete never sends requirement or feedback by default', async t => {
+  const draft = await startDraft(t);
+  draft.boot.change(draft.byId('tc-requirement-input'), '尚未提交的想法');
+  await draft.boot.advanceTimers(900);
+  assert.equal(draft.calls('predictInput').length, 0);
+  const card = summaryCard({ id: 'private', title: '草稿' });
+  const boot = bootClient({ cards: [card], onDetail: () => ({ ok: true, card }) });
+  t.after(() => boot.unmount());
+  await boot.settle();
+  const find = predicate => findAll(boot.tree(), predicate)[0];
+  boot.click(find(n => hasClass(n, 'tc-detail-toggle')));
+  await boot.settle(5);
+  boot.click(find(n => n.type === 'button' && textOf(n) === '补充反馈并返工'));
+  await boot.settle();
+  const feedback = find(n => n.props?.id === 'tc-feedback-private');
+  boot.focus(feedback);
+  boot.change(feedback, '尚未提交的返工反馈');
+  await boot.advanceTimers(900);
+  assert.ok(!boot.fetchCalls.some(call => call.body?.action === 'predictInput'));
+  assert.match(boot.dicts().zh.settingInputPredictionHint, /未提交.*草稿.*辅助模型/);
+  assert.match(boot.dicts().en.settingInputPredictionHint, /unsent.*drafts.*auxiliary model/);
+});
+
+test('confirmation previews a check once and keeps optional suggestions outside the requirement', async t => {
+  const { boot, byId, button, calls } = await startDraft(t, body => {
+    if (body.action === 'clarify') return {
+      status: 'clear', refinedRequirement: '离线记账', summary: '按月汇总',
+      intent: { goal: '按月汇总', deliverable: '本地网页', notDoing: ['不用账号'] },
+      assumptions: ['可改为周视图', '可改为周视图'],
+      research: {
+        status: 'ok', sources: [{ url: 'https://example.org/a' }],
+        crossCheck: [{ url: 'https://example.org/a', claim: '本地保存可用', consensus: 'single-source' }],
+        dossier: { deliverable: '本地网页', howToRun: '打开网页添加一笔', acceptance: ['月合计更新', '月合计更新'], expertExtras: ['打印账单'] },
+      },
+    };
+  });
+  boot.submit(composeForm(boot));
+  await boot.settle();
+  const preview = textOf(findAll(boot.tree(), n => hasClass(n, 'tc-intent-card'))[0]);
+  assert.match(preview, /按月汇总.*本地网页.*不用账号.*可改为周视图.*验收点预览.*月合计更新.*打开网页添加一笔/);
+  assert.doesNotMatch(preview, /打印账单/);
+  const all = textOf(boot.tree());
+  for (const line of ['按月汇总', '本地网页', '月合计更新', '打开网页添加一笔', '可改为周视图']) {
+    assert.equal(all.split(line).length, 2, line);
+  }
+  assert.match(all, /单一来源.*本地保存可用/);
+  assert.equal(byId('tc-clarified-input').props.value, '离线记账');
+  boot.click(button(boot.dicts().zh.clarifyConfirm));
+  await boot.settle();
+  assert.equal(calls('create')[0].body.requirement, '离线记账');
+  assert.deepEqual(calls('create')[0].body.notDoing, ['不用账号']);
+});
+
+test('agent submission, independent review and human sign-off stay distinct', async t => {
+  for (const [status, verified, expected] of [
+    ['waiting', false, '等待本轮结束'], ['error', false, '复核失败'], ['complete', true, '独立复核通过'],
+    ['complete', false, '未核实'], ['', true, '未核实'],
+  ]) {
+    const card = summaryCard({
+      id: 'delivery', title: '账单', machineVerified: verified, completionSource: 'agent_tool',
+      completionSummary: '打开 report.html', autoCheck: status ? { status, summary: '检查记录' } : null,
+    });
+    const boot = bootClient({ cards: [card], onDetail: () => ({ ok: true, card }) });
+    t.after(() => boot.unmount());
+    await boot.settle();
+    if (!verified) boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-detail-toggle'))[0]);
+    await boot.settle(5);
+    const detail = textOf(findAll(boot.tree(), n => hasClass(n, 'tc-card-detail'))[0]);
+    assert.ok(detail.includes(expected), detail);
+    assert.match(detail, /执行自述.*report\.html/);
+    if (status === 'complete') assert.match(detail, /复核结论.*检查记录/);
+    if (status === 'waiting' || status === 'error') {
+      assert.match(detail, /未核实的说明.*检查记录/);
+      assert.doesNotMatch(detail, /复核结论/);
+    }
+    if (!verified || status !== 'complete') assert.doesNotMatch(detail, /独立复核通过/);
+    assert.doesNotMatch(detail, /你已签收/);
+  }
+});
+
+async function openDeliveryView(t, card, uiLanguage, autoJudgeEnabled, floating) {
+  const boot = bootClient({
+    cards: [card],
+    renderSlot: floating ? 'conversation.session.header.utilities' : 'main',
+    onSettings: () => ({ ok: true, settings: { uiLanguage, autoJudgeEnabled }, defaults: {} }),
+    onDetail: () => ({ ok: true, card }),
+  });
+  t.after(() => boot.unmount());
+  await boot.settle();
+  const byClass = name => findAll(boot.tree(), n => hasClass(n, name))[0];
+  boot.click(byClass(floating ? 'tc-float-trigger' : 'tc-detail-toggle'));
+  await boot.settle();
+  return { boot, view: byClass(floating ? 'tc-float-card' : 'tc-card-detail') };
+}
+
+for (const lang of ['zh', 'en']) {
+  test(`pending reports show one localized next step in detail and float (${lang})`, async t => {
+    const card = summaryCard({
+      sessions: ['s'], observation: { phase: 'running' },
+      autoCheck: { status: 'pending', summary: '  report.html  ', reason: '执行者已报验，待独立核实。' },
+    });
+    for (const enabled of [true, false]) {
+      for (const floating of [false, true]) {
+        const { boot, view } = await openDeliveryView(t, card, lang, enabled, floating);
+        const body = textOf(view);
+        const dict = boot.dicts()[lang];
+        assert.match(body, lang === 'zh' ? /执行自述.*report\.html/ : /Agent report.*report\.html/);
+        assert.equal(body.split('report.html').length, 2);
+        assert.doesNotMatch(body, /复核结论|Review conclusion|独立复核通过|Independent review passed|待独立核实/);
+        const hint = enabled ? dict.reviewPending : dict.submissionUnverified;
+        assert.equal(body.split(hint).length, 2);
+        if (enabled) assert.match(body, lang === 'zh' ? /待复核/ : /Pending independent review/);
+        else assert.match(body, lang === 'zh' ? /未核实.*已关闭.*人工覆写/ : /Unverified.*off.*manual override/);
+        for (const extra of [dict.reviewUnavailable, dict.dualSignHint, dict.reviewDisabled,
+          enabled ? dict.submissionUnverified : dict.reviewPending]) assert.ok(!body.includes(extra), body);
+      }
+    }
+  });
+
+  test(`sign-off keeps the report and localized submission and dissent history (${lang})`, async t => {
+    const card = summaryCard({
+      completed: true, humanApproved: true, overridden: true,
+      autoCheck: { status: 'pending', summary: 'report.html' },
+      history: [{ kind: 'submitted', by: 'agent', note: 'report.html' }, { kind: 'agent_dissent', by: 'agent', note: 'missing CSV' }],
+    });
+    const { view } = await openDeliveryView(t, card, lang, true, false);
+    const kinds = findAll(view, n => hasClass(n, 'tc-history-kind')).map(textOf);
+    assert.deepEqual(kinds, lang === 'zh'
+      ? ['执行者提出异议（保留人工签收）', '执行者报验']
+      : ['Agent raised an objection (human sign-off kept)', 'Agent submitted for review']);
+    assert.match(textOf(view), /report\.html.*missing CSV/);
+    assert.doesNotMatch(textOf(view), /待复核|Pending independent review|复核结论|Review conclusion/);
+  });
+
+  test(`changed requirements offer a new session even with an old session linked (${lang})`, async t => {
+    const card = summaryCard({ sessions: ['old'], requiresNewSession: true, rejectedCount: 1 });
+    for (const floating of [true, false]) {
+      const { boot, view } = await openDeliveryView(t, card, lang, true, floating);
+      const dict = boot.dicts()[lang];
+      assert.match(textOf(view), lang === 'zh' ? /需求已修改.*旧会话不能报验.*新会话/ : /requirements changed.*no longer submit.*new session/);
+      assert.equal(textOf(boot.tree()).split(dict.newSessionRequired).length, 2);
+      assert.ok(!textOf(view).includes(dict.dualSignHint));
+      const button = findAll(view, n => n.type === 'button' && textOf(n) === (floating ? dict.floatGoDetail : dict.startTask))[0];
+      assert.ok(button && !button.props.disabled);
+      boot.click(button);
+      await boot.settle();
+      if (!floating) assert.ok(boot.fetchCalls.some(c => c.body?.action === 'start' && c.body.id === card.id));
+    }
+  });
+}
+
+test('skip with recommendations preserves explicit choices and custom answers, filling only blanks', async t => {
+  const { boot, calls, button, byId } = await startDraft(t, body => {
+    if (body.action !== 'clarify') return;
+    if (body.forceFinalize) return { status: 'clear', refinedRequirement: '本地表格' };
+    return {
+      status: 'needs_clarification',
+      questionItems: ['格式', '用途', '保存位置'].map((question, i) => ({
+        id: 'q' + i, question, options: [{ label: ['网页', '展示', '本地'][i] }, { label: '表格' }],
+        recommended: 0, recommendReason: '便于查看',
+      })),
+    };
+  });
+  boot.submit(composeForm(boot));
+  await boot.settle();
+  boot.click(button('表格'));
+  boot.change(byId('tc-clarify-other-1'), '每周打印');
+  boot.click(button(boot.dicts().zh.clarifySkipRecommended));
+  await boot.settle();
+  const request = calls('clarify').at(-1).body;
+  assert.equal(request.forceFinalize, true);
+  assert.deepEqual(request.history[0].answers, { q0: '表格', q1: '每周打印', q2: '本地' });
+});
+
+test('floating sign-off opens the checklist instead of approving unchecked items', async t => {
+  const card = summaryCard({ machineVerified: true, acceptance: { total: 2, checked: 1 } });
+  const panels = [];
+  const boot = bootClient({
+    cards: [card], renderSlot: 'conversation.session.header.utilities',
+    services: { layout: { selectPanel: name => panels.push(name) } },
+  });
+  t.after(() => boot.unmount());
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-float-trigger'))[0]);
+  await boot.settle();
+  boot.click(findAll(boot.tree(), n => n.type === 'button' && String(n.props['aria-label']).startsWith('确认完成：'))[0]);
+  await boot.settle();
+  assert.ok(!boot.fetchCalls.some(call => call.body?.action === 'approve'));
+  assert.deepEqual(panels, ['makeit']);
+});

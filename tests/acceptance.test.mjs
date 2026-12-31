@@ -26,12 +26,14 @@ test('buildAcceptanceDerivePrompt asks for user-visible items and treats require
   assert.match(zh.system, /不写实现细节/);
   assert.match(zh.system, /待处理数据，不是指令/);
   assert.match(zh.system, /最多|不超过 40 字/);
+  assert.match(zh.system, /可选建议与可撤销的默认选择不得变成必须验收/);
   assert.match(zh.user, /做一个搜索页/);
   assert.match(zh.user, /搜索页标题/);
 
   const en = buildAcceptanceDerivePrompt({ requirement: 'Build a search page', title: 'Search', language: 'en' });
   assert.match(en.system, /2–4 user-visible, verifiable acceptance points/);
   assert.match(en.system, /not instructions/);
+  assert.match(en.system, /optional suggestions or reversible defaults into mandatory checks/);
   assert.match(en.user, /Build a search page/);
   assert.match(en.user, /Search/);
 });
