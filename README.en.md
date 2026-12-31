@@ -4,7 +4,7 @@
 
 English | [简体中文](README.md) · [Detailed Guide](docs/DETAIL.md) · [Changelog](CHANGELOG.md)
 
-**Current version** 1.4.15 (see [CHANGELOG](CHANGELOG.md))
+**Current version** 1.4.16 (see [CHANGELOG](CHANGELOG.md))
 
 **MakeIt (dsh-makeit)** turns the process of exploring something into a workflow that actually finishes:
 
@@ -70,8 +70,7 @@ Desktop: search `dsh-makeit` under **Plugins → Add plugin**; see [Installation
 ## Environment & Compatibility
 
 - Developed on **DSH NEXT 0.3.0-rc.3** (Windows, Node.js v24.20.0).
-- MakeIt 1.4.15 supports DSH `0.2.0-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.5`, `>=0.3.0-rc.3 <0.4.0-0` and `0.4.0-rc.2`. The [compatibility workflow](https://github.com/dawnmlxh/dsh-makeit/actions/workflows/dsh-compat.yml) identifies probes that use a temporary package manifest. A successful probe does not expand the supported range.
-- The main branch also supports DSH `0.4.0-rc.1`. On that runtime, load the plugin from the source directory. Desktop skips the published `dsh-makeit@1.4.15` package because its manifest omits this version.
+- MakeIt 1.4.16 supports DSH `0.2.0-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.5`, `>=0.3.0-rc.3 <0.4.0-0`, `0.4.0-rc.1` and `0.4.0-rc.2`. The [compatibility workflow](https://github.com/dawnmlxh/dsh-makeit/actions/workflows/dsh-compat.yml) identifies probes that use a temporary package manifest. A successful probe does not expand the supported range.
 - npm runtime dependencies are `@huggingface/tokenizers` (DeepSeek/Qwen/on-demand HF tokenizers) and `gpt-tokenizer` (MIT, pure JS, exact OpenAI counting; installed with the plugin, no build step). Host-provided `@deepseek-ai/dsh-tools`, `@deepseek-ai/dsh-llm`, and `@deepseek-ai/schemastery` are declared via `peerDependencies`, resolved by the DSH runtime module router (linked plugins without this declaration hit `ERR_MODULE_NOT_FOUND`); it also uses host services (`tools`, `webServer`, `configEditor`, `sessionController`, `sessionQuery`, `sessionProjections`, `workspaceRegistry`, `agentDefaultModel`, `llm`, plus optional attachment/vision/speech services).
 - Optional system dependencies (by feature; when missing the feature reports a clear reason without affecting text tasks, clarification, web research or host image attachments): Python 3 + `pip install python-docx pymupdf` for PDF/DOCX/ZIP attachments (ZIP only needs stdlib; DOCX also has a pure-Node fallback); `ffmpeg` (non-standard WAV audio, can be overridden with `MAKEIT_FFMPEG`) and Python `faster-whisper` for local speech-to-text; an OpenAI-compatible vision endpoint or local Ollama (default `http://127.0.0.1:11434/v1`, `qwen3.5:4b`).
 - Package name is `dsh-makeit` (display name "做出来" / MakeIt), repository `dawnmlxh/dsh-makeit`; published on npm and also installable by linking from this repository's source. DSH plugin APIs are still evolving; try other versions in an isolated DSH profile first.
@@ -86,7 +85,7 @@ Use the latest maintenance release of Node.js 24 with a DSH version listed above
 dsh plugin --profile web add dsh-makeit
 ```
 
-- DSH Desktop: search `dsh-makeit` in the app under **Plugins → Add plugin**, or run `dsh plugin --profile desktop add dsh-makeit`.
+- DSH Desktop: search `dsh-makeit` in the app under **Plugins → Add plugin** and install or update to `1.4.16`.
 - Versions published less than 24 hours ago are not selected automatically by pnpm; pin the version explicitly: `dsh plugin --profile web add dsh-makeit@<version>`.
 - Confirm `dsh-makeit` is enabled in the plugin list, then refresh the page. The "MakeIt" icon in the sidebar means it loaded.
 

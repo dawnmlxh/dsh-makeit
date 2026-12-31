@@ -4,7 +4,7 @@
 
 简体中文 | [English](README.en.md) · [详细说明](docs/DETAIL.md) · [更新日志](CHANGELOG.md)
 
-**当前版本** 1.4.15
+**当前版本** 1.4.16
 
 > 想法 → 需求澄清 → 联网做功课 → 跨会话执行 → 模型/Agent 验收 → 人工签收 → 一次性返工
 
@@ -18,7 +18,7 @@
 dsh plugin --profile web add dsh-makeit
 ```
 
-DSH Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`，或使用 `--profile desktop`。源码安装与完整依赖说明见下文及 [docs/DETAIL.md](docs/DETAIL.md)。
+DSH Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`。源码安装与完整依赖说明见下文及 [docs/DETAIL.md](docs/DETAIL.md)。
 
 ## 功能概览
 
@@ -37,9 +37,7 @@ DSH Desktop 在 **Plugins → Add plugin** 搜索 `dsh-makeit`，或使用 `--pr
 
 ## 安装
 
-MakeIt 1.4.15 支持 DSH `0.2.0-rc.2`、`0.2.1-rc.5`、`0.2.2-rc.5`、`>=0.3.0-rc.3 <0.4.0-0` 和 `0.4.0-rc.2`。推荐使用 Node.js 24 的最新维护版。
-
-仓库主分支还支持 DSH `0.4.0-rc.1`。使用该版本的 Desktop 用户可从源码目录加载插件。npm 上的 `dsh-makeit@1.4.15` 缺少这项声明，Desktop 会跳过加载。
+MakeIt 1.4.16 支持 DSH `0.2.0-rc.2`、`0.2.1-rc.5`、`0.2.2-rc.5`、`>=0.3.0-rc.3 <0.4.0-0`、`0.4.0-rc.1` 和 `0.4.0-rc.2`。推荐使用 Node.js 24 的最新维护版。
 
 ### 从 npm 安装（推荐）
 
@@ -47,7 +45,7 @@ MakeIt 1.4.15 支持 DSH `0.2.0-rc.2`、`0.2.1-rc.5`、`0.2.2-rc.5`、`>=0.3.0-r
 dsh plugin --profile web add dsh-makeit
 ```
 
-- DSH Desktop：在应用内 **Plugins → Add plugin** 搜索 `dsh-makeit`，或运行 `dsh plugin --profile desktop add dsh-makeit`。
+- DSH Desktop：在应用内 **Plugins → Add plugin** 搜索 `dsh-makeit`，安装或更新到 `1.4.16`。
 - 发布不足 24 小时的版本 pnpm 不会自动选中，可写明确版本号：`dsh plugin --profile web add dsh-makeit@<版本>`。
 - 确认插件列表中 `dsh-makeit` 已启用，然后刷新页面；侧栏出现「做出来」图标即加载成功。
 
