@@ -55,6 +55,8 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check the compatibility planner
+        run: node --test .github/scripts/dsh-compat.test.mjs
       - id: plan
         env:
           DSH_COMPAT_PINS: ${{ vars.DSH_COMPAT_PINS }}
@@ -79,13 +81,14 @@ jobs:
     timeout-minutes: 16
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 10
       matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
     name: DSH ${{ matrix.version }} (${{ matrix.kind }})
     env:
       VERSION: ${{ matrix.version }}
       KIND: ${{ matrix.kind }}
       SCHEMA: ${{ matrix.schema }}
+      SCHEMA_PEER: ${{ matrix.schemaPeer }}
       MODE: ${{ needs.resolve.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
@@ -139,16 +142,21 @@ jobs:
           LIBRARIES: ${{ steps.install.outcome }}
           TESTS: ${{ steps.tests.outcome }}
           WEB: ${{ steps.smoke.outcome }}
+          CLI: ${{ steps.smoke.outputs.cli || 'not run' }}
         run: |
           {
             echo "### DSH $VERSION ($KIND)"
-            echo "| Libraries | Tests | Web smoke |"
-            echo "| --- | --- | --- |"
-            echo "| $LIBRARIES | $TESTS | $WEB |"
+            echo "| Libraries | Schemastery | Peer match | Tests | DSH CLI | Web smoke |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            if [ "$CLI" = failed ]; then WEB='host unavailable'; fi
+            echo "| $LIBRARIES | $SCHEMA | $SCHEMA_PEER | $TESTS | $CLI | $WEB |"
             if [ "$KIND" = probe ]; then
               echo "Candidate manifest only. Review the client and task lifecycle before expanding support."
             fi
           } | tee "$RUNNER_TEMP/result.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$KIND" = probe ] && [ "$LIBRARIES/$TESTS/$WEB" != success/success/success ]; then
+            echo "::warning::DSH $VERSION probe incomplete (libraries=$LIBRARIES tests=$TESTS web=$WEB). No support change."
+          fi
       - name: Retain successful scheduled evidence for this revision
         if: success() && env.MODE == 'scan'
         uses: actions/upload-artifact@v4

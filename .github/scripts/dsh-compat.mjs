@@ -39,11 +39,12 @@ export function plan(pkg, npm, { mode, probe, pins, passed = new Set() }) {
   for (const n of peers) {
     if (!declared.includes(pkg.devDependencies?.[n])) throw Error('Invalid development pin for ' + n);
   }
-  const pinned = new Set(list(pins));
+  const pinned = new Set(mode === 'pr' ? list(pins) : []);
   for (const v of pinned) if (!declared.includes(v)) throw Error('Pin outside support range: ' + v);
   const tags = npm[cli]['dist-tags'] || {};
   const requested = new Set();
   if (mode === 'manual') {
+    if (probe?.trim() && !list(probe).length) throw Error('Unknown DSH probe version or line');
     for (const input of list(probe)) {
       const matches = /^\d+\.\d+\.x$/.test(input)
         ? versions.filter(v => line(v) + '.x' === input)
@@ -90,8 +91,16 @@ export function plan(pkg, npm, { mode, probe, pins, passed = new Set() }) {
       continue;
     }
     const constraint = npm[peers[0]].versions[v].dependencies?.[schema];
-    if (!constraint || !semver.validRange(constraint)) throw Error('Invalid schemastery constraint for ' + v);
-    include.push({version: v, kind: required ? 'in-range' : 'probe', schema: constraint});
+    const resolved = constraint && semver.validRange(constraint)
+      ? semver.maxSatisfying(Object.keys(npm[schema].versions), constraint) : null;
+    if (!resolved) {
+      pending.push({version: v, missing: [schema + '@' + (constraint || 'unknown')]});
+      if (required) blocking.push(v + ' unresolved schemastery dependency');
+      continue;
+    }
+    const schemaPeer = semver.satisfies(resolved, pkg.peerDependencies[schema]);
+    if (required && !schemaPeer) blocking.push(v + ' schemastery ' + resolved + ' outside plugin peer range');
+    include.push({version: v, kind: required ? 'in-range' : 'probe', schema: resolved, schemaPeer});
   }
   if (include.length > 256) throw Error('Matrix exceeds 256 jobs. Split by version line.');
   return {range, declared, include, pending, blocking, skipped};
@@ -101,7 +110,8 @@ export function plan(pkg, npm, { mode, probe, pins, passed = new Set() }) {
 // save work. Missing or expired artifacts simply trigger a fresh test.
 export function successes(artifacts, branch, sha, prefix) {
   return new Set(artifacts.filter(a => !a.expired && a.workflow_run?.head_sha === sha &&
-    a.workflow_run.head_branch === branch && a.workflow_run.head_repository_id === a.workflow_run.repository_id &&
+    a.workflow_run.head_branch === branch && a.workflow_run.repository_id &&
+    a.workflow_run.head_repository_id === a.workflow_run.repository_id &&
     a.name.startsWith(prefix)).map(a => a.name.slice(prefix.length)).filter(exact));
 }
 
@@ -126,7 +136,7 @@ function output(name, value) {
 }
 
 async function resolve(pkg, mode) {
-  const data = await Promise.all(packages.map(metadata));
+  const data = await Promise.all([...packages, schema].map(metadata));
   const npm = Object.fromEntries(data.map(p => [p.name, p]));
   const result = plan(pkg, npm, {mode, probe: process.env.DSH_PROBE_VERSION,
     pins: process.env.DSH_COMPAT_PINS, passed: mode === 'scan' ? await history() : new Set()});
@@ -135,7 +145,8 @@ async function resolve(pkg, mode) {
     '### DSH · ' + mode + ' · MakeIt ' + pkg.version, '',
     'Declared `' + range + '` · ' + declared.join(', '), '',
     '| DSH | Check |', '| --- | --- |',
-    ...include.map(row => '| ' + row.version + ' | ' + row.kind + ' |'),
+    ...include.map(row => '| ' + row.version + ' | ' + row.kind +
+      (row.schemaPeer ? '' : ' · schemastery ' + row.schema + ' outside plugin peer range') + ' |'),
     ...skipped.map(v => '| ' + v + ' | passed on same revision |'),
     ...pending.map(p => '| ' + p.version + ' | pending ' + p.missing.join(', ') + ' |'),
     ...blocking.map(reason => '| blocked | ' + reason + ' |'), '',
@@ -144,6 +155,9 @@ async function resolve(pkg, mode) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
   else console.error(report);
   for (const p of pending) console.warn('::warning::Waiting for ' + p.version + ' ' + p.missing.join(', '));
+  for (const row of include) if (row.kind === 'probe' && !row.schemaPeer) {
+    console.warn('::warning::DSH ' + row.version + ' requires schemastery ' + row.schema + ' outside the plugin peer range');
+  }
   for (const reason of blocking) console.error('::error::' + reason);
   output('matrix', JSON.stringify({include}));
   output('has_work', include.length > 0);

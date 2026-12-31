@@ -12,6 +12,11 @@ npm install --prefix "$tmp/cli" --ignore-scripts --no-fund --no-audit --no-save 
 export HOME="$tmp/home" DSH_HOME="$tmp/home/dsh" PATH="$tmp/cli/node_modules/.bin:$PATH"
 export DSH_TELEMETRY_DISABLED=1 CI=true
 cd "$tmp/project"
-dsh --version
+if ! dsh --version; then
+  echo "cli=failed" >> "$GITHUB_OUTPUT"
+  echo "::error::DSH $version failed to start before installing MakeIt. Check the host dependencies."
+  exit 1
+fi
+echo "cli=passed" >> "$GITHUB_OUTPUT"
 dsh plugin --profile web add "$tmp"/dsh-makeit-*.tgz
 node "$runner" "$tmp/cli" "$version"
