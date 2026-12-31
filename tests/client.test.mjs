@@ -356,7 +356,7 @@ function bootClient(options = {}) {
   async function fetchImpl(url, init = {}) {
     const method = (init.method || 'GET').toUpperCase();
     const body = init.body ? JSON.parse(init.body) : undefined;
-    const call = { url, method, body };
+    const call = { url, method, body, headers: init.headers };
     fetchCalls.push(call);
     if (method === 'GET') return respond({ ok: true, cards: state.cards });
     const action = body?.action;
@@ -2124,6 +2124,31 @@ test('selecting goal mode auto-fills empty directive text with the confirmed fin
   const createCall = calls.filter(call => call.action === 'create')[0];
   assert.equal(createCall.directiveMode, 'goal');
   assert.equal(createCall.directiveText, '不要为任何角色生成图像，只输出文字设定');
+  boot.unmount();
+});
+
+test('the automatic goal follows edits on the confirmation page until explicitly customized', async () => {
+  const boot = bootClient({
+    cards: [],
+    onAction: async body => body.action === 'clarify'
+      ? { ok: true, status: 'clear', refinedRequirement: '导出 CSV', summary: '清晰' }
+      : { ok: true },
+  });
+  const input = id => findAll(boot.tree(), node => node.props?.id === id)[0];
+  await boot.settle();
+  boot.change(input('tc-requirement-input'), '导出报表');
+  boot.submit(composeForm(boot));
+  await waitForBoot(boot, () => Boolean(input('tc-clarified-input')));
+  boot.click(findAll(boot.tree(), node => node.type === 'button' && textOf(node) === '目标')[0]);
+  await boot.settle(3);
+  boot.change(input('tc-clarified-input'), '导出 PDF');
+  await boot.settle(3);
+  assert.equal(input('tc-directive-text').props.value, '导出 PDF');
+  boot.change(input('tc-directive-text'), '确保格式正确');
+  await boot.settle(3);
+  boot.change(input('tc-clarified-input'), '导出 Word');
+  await boot.settle(3);
+  assert.equal(input('tc-directive-text').props.value, '确保格式正确');
   boot.unmount();
 });
 
@@ -5511,3 +5536,130 @@ test('split flow plans with error/retry, edits/reorders/removes candidate steps,
   assert.match(textOf(mergedParent), /第 2 步 · 大卡 · 第 2 步：第三步 · 等第 1 步/);
   boot.unmount();
 });
+
+async function startDraft(t, onAction) {
+  const boot = bootClient({ cards: [], onAction });
+  t.after(() => boot.unmount());
+  await boot.settle();
+  const byId = id => findAll(boot.tree(), n => n.props?.id === id)[0];
+  const button = label => findAll(boot.tree(), n => n.type === 'button' && textOf(n) === label)[0];
+  const calls = action => boot.fetchCalls.filter(call => call.body?.action === action);
+  boot.change(byId('tc-requirement-input'), '需求 A');
+  return { boot, byId, button, calls, queue: () => byId('tc-submit-background-queue') };
+}
+
+test('draft keeps pending voice private and sends confirmed edits only once', async t => {
+  const { boot, byId, button, calls, queue } = await startDraft(t, body => body.action === 'transcribeAudio'
+    ? { ok: true, transcript: { ok: true, text: 'private draft', engine: 'mock' } }
+    : { ok: true });
+  boot.change(byId('tc-audio-file-input'), '', { files: [dragFile('a.wav', 'audio/wav', 'audio')] });
+  assert.equal(queue().props.disabled, true);
+  const draft = () => findAll(boot.tree(), n => n.props?.id?.startsWith('tc-transcript-'))[0];
+  await waitForBoot(boot, draft);
+  boot.change(draft(), 'edited voice');
+  boot.click(queue());
+  boot.submit(composeForm(boot));
+  await boot.settle();
+  assert.equal(calls('createWorkJob').length + calls('clarify').length, 0);
+  boot.click(button(boot.dicts().zh.sttConfirmTranscript));
+  assert.equal(queue().props.disabled, false);
+  boot.click(queue());
+  await boot.settle();
+  const payload = calls('createWorkJob')[0].body;
+  assert.equal(payload.requirement, '需求 A\nedited voice');
+  assert.deepEqual(payload.transcriptions, []);
+  assert.doesNotMatch(JSON.stringify(payload), /private draft/);
+});
+
+test('draft waits for every attachment batch before either submit path can clear it', async t => {
+  const pending = [];
+  const { boot, queue, calls, byId } = await startDraft(t, body => body.action === 'processAttachments'
+    ? new Promise(resolve => pending.push(() => resolve({
+        ok: true, attachmentResult: { items: fakeAttachmentItems(body.attachments), limitsApplied: DRAG_LIMITS },
+      })))
+    : { ok: true });
+  const beforeDrop = queue();
+  await dropOnCompose(boot, [dragFile('a.txt', 'text/plain', 'one')]);
+  await dropOnCompose(boot, [dragFile('b.txt', 'text/plain', 'two')]);
+  for (let i = 0; i < 2; i++) {
+    await waitForBoot(boot, () => !!pending[i]);
+    assert.equal(queue().props.disabled, true);
+    boot.click(beforeDrop);
+    boot.submit(composeForm(boot));
+    assert.equal(calls('createWorkJob').length + calls('clarify').length, 0);
+    pending[i]();
+  }
+  await waitForBoot(boot, () => !queue().props.disabled);
+  boot.click(queue());
+  await boot.settle();
+  assert.deepEqual(calls('createWorkJob')[0].body.attachmentResult.items.map(x => x.name), ['a.txt', 'b.txt']);
+  boot.change(byId('tc-requirement-input'), '需求 B');
+  assert.deepEqual(attachmentNames(boot), []);
+});
+
+test('review preview invalidates stale replies and sends the same sanitized attachments as create', async t => {
+  let resolveFirst;
+  const { boot, calls, button } = await startDraft(t, body => {
+    if (body.action === 'processAttachments') return { ok: true, attachmentResult: { items: fakeAttachmentItems(body.attachments) } };
+    if (body.action === 'clarify') return { status: 'clear', refinedRequirement: '最终需求' };
+    if (body.action === 'previewPrompt') {
+      if (!resolveFirst) return new Promise(resolve => { resolveFirst = resolve; });
+      return { ok: true, prompt_token_count: 12, prompt_preview: 'current preview' };
+    }
+    return { ok: true };
+  });
+  boot.submit(composeForm(boot));
+  await boot.settle();
+  await boot.advanceTimers(400);
+  assert.equal(calls('previewPrompt')[0].headers['x-makeit-attachments'], undefined);
+  await dropOnCompose(boot, [dragFile('a.txt', 'text/plain', 'one'), dragFile('b.txt', 'text/plain', 'two')]);
+  await waitForBoot(boot, () => attachmentItems(boot).length === 2);
+  await boot.advanceTimers(400);
+  resolveFirst({ ok: true, prompt_token_count: 99, prompt_preview: 'obsolete preview' });
+  await boot.settle();
+  assert.match(textOf(boot.tree()), /current preview/);
+  assert.doesNotMatch(textOf(boot.tree()), /obsolete preview/);
+  boot.click(findAll(boot.tree(), n => hasClass(n, 'tc-att-remove'))[0]);
+  assert.doesNotMatch(textOf(boot.tree()), /current preview/);
+  await boot.advanceTimers(400);
+  const preview = calls('previewPrompt').at(-1);
+  boot.click(button(boot.dicts().zh.clarifyConfirm));
+  await boot.settle();
+  const create = calls('create')[0];
+  assert.equal(preview.headers['x-makeit-attachments'], '1');
+  assert.equal(create.headers['x-makeit-attachments'], '1');
+  assert.deepEqual(preview.body.draft.attachments, create.body.attachments);
+  assert.deepEqual(create.body.attachments.items.map(x => x.name), ['b.txt']);
+  assert.doesNotMatch(JSON.stringify(create.body.attachments), /_rawData|_contentHash|_rawMediaType/);
+});
+
+for (const method of ['edit', 'reframe']) {
+  test('review ' + method + ' excludes stale constraints until individually reselected', async t => {
+    const { boot, byId, button, calls } = await startDraft(t, body => {
+      if (body.action === 'clarify') return { status: 'clear', refinedRequirement: '静态页面', intent: { notDoing: ['不做登录', '不接支付'] } };
+      if (body.action === 'reframe') return { ok: true, rewritten: '必须实现登录' };
+      return { ok: true };
+    });
+    boot.submit(composeForm(boot));
+    await boot.settle();
+    if (method === 'edit') boot.change(byId('tc-clarified-input'), '必须实现登录');
+    else {
+      boot.click(byId('tc-reframe-button'));
+      await boot.settle();
+      boot.click(button(boot.dicts().zh.reframeAdopt));
+    }
+    assert.match(textOf(boot.tree()), /原有排除项已取消/);
+    const label = findAll(boot.tree(), n => n.type === 'label' && textOf(n) === '不接支付')[0];
+    const choice = findAll(label, n => n.type === 'input')[0];
+    assert.equal(choice.props.checked, false);
+    boot.change(choice, true);
+    await boot.advanceTimers(400);
+    assert.deepEqual(calls('previewPrompt').at(-1).body.draft.notDoing, ['不接支付']);
+    boot.click(button(boot.dicts().zh.clarifyConfirm));
+    await boot.settle();
+    const request = calls('create')[0];
+    assert.equal(request.body.requirement, '必须实现登录');
+    assert.deepEqual(request.body.notDoing, ['不接支付']);
+    assert.equal(request.headers['x-makeit-attachments'], undefined);
+  });
+}

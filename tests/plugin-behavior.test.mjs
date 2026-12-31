@@ -266,6 +266,7 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
   const { handler } = await bootPlugin(t, {});
   const draft = {
     title: '预览卡',
+    attachments: { items: [], contextText: 'attachment-preview-sample' },
     requirement: '做一个可拖入 Excel 的报销表网页',
     research: { status: 'ok', dossier: { deliverable: '网页', acceptance: ['能汇总'] } },
     skills: ['skill-a'],
@@ -279,6 +280,7 @@ test('previewPrompt uses selected session model tokenizer and returns exact/appr
     const prompt = buildInitialPromptText({
       id: 'tc-preview-00000000-00000000',
       title: routeDraft.title,
+      attachments: routeDraft.attachments,
       requirement: routeDraft.requirement,
       research: routeDraft.research,
       skills: routeDraft.skills,
@@ -1022,12 +1024,14 @@ test('approve generates retroNote with the current model, persists it and return
   assert.equal(approved.status, 200, approved.text);
   assert.equal(approved.json.ok, true);
   assert.equal(approved.json.card.completed, true);
-  assert.equal(approved.json.card.retroNote.items.length, 1);
-  assert.deepEqual(approved.json.card.retroNote.items, [{ area: 'checks', text: '先写失败测试再实现' }]);
-  assert.equal(typeof approved.json.card.retroNote.at, 'number');
-
-  const reloaded = await store.get(card.id);
-  assert.deepEqual(reloaded.retroNote, approved.json.card.retroNote);
+  assert.equal(approved.json.card.retroNote, null);
+  let reloaded = await store.get(card.id);
+  for (let i = 0; i < 100 && !reloaded.retroNote; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    reloaded = await store.get(card.id);
+  }
+  assert.deepEqual(reloaded.retroNote.items, [{ area: 'checks', text: '先写失败测试再实现' }]);
+  assert.equal(typeof reloaded.retroNote.at, 'number');
   const state = await request(booted.handler, { action: 'evolutionState' });
   assert.equal(state.status, 200, state.text);
   assert.equal(state.json.ok, true);

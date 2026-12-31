@@ -2750,6 +2750,10 @@ window.__ModuleLoader__.load({
         if (body && (body.action === 'transcribeAudio' || body.action === 'createWorkJob' || body.action === 'processAttachments')) {
           init.headers['x-makeit-upload'] = '1';
         }
+        if ((body?.action === 'create' && body.attachments?.items?.length)
+          || (body?.action === 'previewPrompt' && body.draft?.attachments?.items?.length)) {
+          init.headers['x-makeit-attachments'] = '1';
+        }
         init.body = JSON.stringify(body ?? {});
       }
       const response = await fetch(query ? `${API_URL}?${query}` : API_URL, init);
@@ -3137,7 +3141,6 @@ window.__ModuleLoader__.load({
           const mediaRecorderRef = useRef(null);
           const audioChunksRef = useRef([]);
           const audioFileInputRef = useRef(null);
-          const cancelSttRef = useRef(false);
           // ===== 附件入口与本地处理状态 =====
           const [attachmentsDraft, setAttachmentsDraft] = useState([]); // 已解析项（含 base64 原始 data 供后台作业使用）
           const [attachmentBusy, setAttachmentBusy] = useState(false);
@@ -3558,10 +3561,10 @@ window.__ModuleLoader__.load({
 
           /** 把语音文件/录音数据交给宿主侧 STT；成功后进入可见可编辑的确认框，绝不直接覆盖需求。 */
           const submitAudioForTranscription = async ({ data, name, mediaType }) => {
-            if (sttBusy) return;
             setSttError('');
             setSttNotice('');
             if (!data) {
+              setSttBusy(false);
               setSttError(lang === 'en' ? 'Audio is empty; please record again or choose a valid audio file.' : '音频数据为空，请重新录音或选择有效的音频文件');
               return;
             }
@@ -3595,10 +3598,12 @@ window.__ModuleLoader__.load({
           };
 
           const toggleRecording = async () => {
+            if (inputsLocked || sttBusy) return;
             setSttError('');
             setSttNotice('');
             if (recording) {
               const recorder = mediaRecorderRef.current;
+              setSttBusy(true);
               if (recorder && recorder.state !== 'inactive') recorder.stop();
               setRecording(false);
               return;
@@ -3612,7 +3617,12 @@ window.__ModuleLoader__.load({
                   : '当前浏览器/内嵌窗口不支持麦克风录音（权限或 MediaRecorder 不可用），请改用右侧「选择音频文件转写」。');
                 return;
               }
+              setSttBusy(true);
               const stream = await mediaDevices.getUserMedia({ audio: true });
+              if (!aliveRef.current) {
+                stream.getTracks?.().forEach(track => track.stop());
+                return;
+              }
               const recorder = new RecorderClass(stream);
               audioChunksRef.current = [];
               recorder.ondataavailable = event => {
@@ -3620,21 +3630,29 @@ window.__ModuleLoader__.load({
               };
               recorder.onstop = () => {
                 try { stream.getTracks?.().forEach(track => track.stop()); } catch { /* 忽略 */ }
+                if (!aliveRef.current) return;
+                setRecording(false);
                 const chunks = audioChunksRef.current || [];
                 audioChunksRef.current = [];
                 if (!chunks.length) {
+                  setSttBusy(false);
                   setSttError('录音为空（未采集到音频数据），请检查麦克风后重试');
                   return;
                 }
                 const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
                 readFileAsBase64(blob)
                   .then(data => submitAudioForTranscription({ data, name: `recording-${Date.now()}.webm`, mediaType: blob.type }))
-                  .catch(error => setSttError(errorMessage(error)));
+                  .catch(error => {
+                    setSttBusy(false);
+                    setSttError(errorMessage(error));
+                  });
               };
               mediaRecorderRef.current = recorder;
               recorder.start();
+              setSttBusy(false);
               setRecording(true);
             } catch (error) {
+              setSttBusy(false);
               setRecording(false);
               setSttError(`无法启动麦克风录音：${errorMessage(error)}（可改用音频文件转写，或检查系统麦克风权限）`);
             }
@@ -3643,11 +3661,14 @@ window.__ModuleLoader__.load({
           const handleAudioFileChange = async event => {
             const file = event?.target?.files?.[0];
             if (event?.target) event.target.value = '';
-            if (!file) return;
+            if (!file || inputsLocked || sttBusy || recording) return;
+            setSttBusy(true);
             try {
               const data = await readFileAsBase64(file);
+              if (!aliveRef.current) return;
               await submitAudioForTranscription({ data, name: file.name, mediaType: file.type || 'application/octet-stream' });
             } catch (error) {
+              setSttBusy(false);
               setSttError(errorMessage(error));
             }
           };
@@ -3685,6 +3706,7 @@ window.__ModuleLoader__.load({
 
           /** 把点击选择或拖入的文件追加到串行处理队列；连续拖入不会互相覆盖或丢失。 */
           const enqueueAttachmentFiles = files => {
+            if (attachmentsLocked) return;
             const list = Array.from(files || []).filter(Boolean);
             if (list.length === 0) return;
             attachmentQueueRef.current = [...attachmentQueueRef.current, ...list];
@@ -3794,13 +3816,13 @@ window.__ModuleLoader__.load({
 
           /** 移除队列中的单个附件；后续发送只使用当前保留项。 */
           const removeAttachment = idx => {
-            if (inputsLocked) return;
+            if (attachmentsLocked) return;
             updateAttachmentsDraft(prev => prev.filter((_, i) => i !== idx));
           };
 
           /** 清空附件队列与提示；不清空已输入的文字。 */
           const clearAttachments = () => {
-            if (inputsLocked) return;
+            if (attachmentsLocked || attachmentPumpRef.current) return;
             updateAttachmentsDraft([]);
             setAttachmentNotices([]);
             setAttachmentError('');
@@ -3834,7 +3856,7 @@ window.__ModuleLoader__.load({
             dropDepthRef.current += 1;
             if (dropDepthRef.current === 1) {
               resetHostDragOverlay();
-              if (!inputsLocked && aliveRef.current) setDropActive(true);
+              if (!attachmentsLocked && aliveRef.current) setDropActive(true);
             }
           };
           const onComposeDragOver = event => {
@@ -3842,7 +3864,7 @@ window.__ModuleLoader__.load({
             if (typeof event.preventDefault === 'function') event.preventDefault();
             if (typeof event.stopPropagation === 'function') event.stopPropagation();
             try {
-              if (event.dataTransfer) event.dataTransfer.dropEffect = inputsLocked ? 'none' : 'copy';
+              if (event.dataTransfer) event.dataTransfer.dropEffect = attachmentsLocked ? 'none' : 'copy';
             } catch {
               // 只读 dataTransfer 时忽略
             }
@@ -3861,7 +3883,7 @@ window.__ModuleLoader__.load({
             dropDepthRef.current = 0;
             if (aliveRef.current) setDropActive(false);
             resetHostDragOverlay();
-            if (inputsLocked) return;
+            if (attachmentsLocked) return;
             const files = event.dataTransfer && event.dataTransfer.files ? Array.from(event.dataTransfer.files) : [];
             if (files.length > 0) enqueueAttachmentFiles(files);
           };
@@ -3906,6 +3928,7 @@ window.__ModuleLoader__.load({
           /** 把当前表单中的点子（含附件、已确认转写）投递到后台并发做功课队列，表单立即清空可继续输入下一点子。 */
           const submitToBackgroundQueue = async event => {
             if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            if (inputsLocked || mediaPending || attachmentPumpRef.current) return;
             requirementGhost.dismiss();
             const requirement = form.requirement.trim();
             if (!requirement) {
@@ -3918,9 +3941,6 @@ window.__ModuleLoader__.load({
             setFormErrorField('');
             setNotice('');
             try {
-              const confirmedTranscriptions = transcriptDrafts
-                .filter(item => item.status === 'confirmed' || item.text.trim())
-                .map(item => ({ name: item.name, text: item.text, confirmedText: item.text, status: 'confirmed', engine: item.engine }));
               // 直接提交已处理结果，后台作业不再重复解析；内容与当前附件队列、预览顺序一致
               const attachmentResult = buildAttachmentResult(attachmentsDraftRef.current, attachmentLimitsRef.current);
               const launchConfig = cleanLaunchForm(launchForm);
@@ -3932,7 +3952,8 @@ window.__ModuleLoader__.load({
                 ...(context.sessionId ? { sessionId: context.sessionId } : {}),
                 attachments: [],
                 attachmentResult,
-                transcriptions: confirmedTranscriptions,
+                // 用户确认时已把编辑后的转写追加到 requirement，不能再传一次或提交待确认草稿。
+                transcriptions: [],
                 language: lang,
                 ...(settings.clarifyAutoRounds === false ? { maxRounds: settings.clarifyMaxRounds || 3 } : {}),
                 launchOptions: {
@@ -4215,16 +4236,16 @@ window.__ModuleLoader__.load({
 
           useEffect(() => {
             const seq = ++promptPreviewSeqRef.current;
-            if (!clarify || clarify.stage !== 'review') {
-              setPromptPreview(null);
-              return undefined;
-            }
+            setPromptPreview(null);
+            if (!clarify || clarify.stage !== 'review' || !clarify.refinedRequirement.trim() || attachmentBusy) return undefined;
+            const attachmentResult = buildAttachmentResult(attachmentsDraft, attachmentLimitsRef.current);
             const previewResearch = clarify.research && typeof clarify.research === 'object'
               ? clarify.research
               : (research && typeof research === 'object' ? research : null);
             const draft = {
-              title: form.title,
-              requirement: clarify.refinedRequirement || form.requirement,
+              title: form.title.trim(),
+              requirement: clarify.refinedRequirement.trim(),
+              ...(attachmentResult ? { attachments: attachmentResult } : {}),
               notDoing: clarify.intent?.notDoing || [],
               ...(previewResearch ? { research: previewResearch } : {}),
               skills: Array.isArray(skillDraft) ? skillDraft : [],
@@ -4257,6 +4278,10 @@ window.__ModuleLoader__.load({
             clarify?.stage,
             clarify?.refinedRequirement,
             clarify?.intent,
+            clarify?.research,
+            research,
+            attachmentsDraft,
+            attachmentBusy,
             form.title,
             skillDraft,
             directiveDraft,
@@ -4746,7 +4771,7 @@ window.__ModuleLoader__.load({
           };
 
           const performCreate = async (requirementText, options = {}) => {
-            if (creating) return;
+            if (creating || mediaPending || attachmentPumpRef.current) return;
             const requirement = String(requirementText ?? '').trim();
             const title = form.title.trim();
             if (!requirement) {
@@ -5016,15 +5041,27 @@ window.__ModuleLoader__.load({
             }
           };
 
+          // 正文变更后，旧范围只能由用户逐条重新选入。预览与创建都只读当前 intent。
+          const editReviewRequirement = value => {
+            setClarify(previous => {
+              if (!previous || previous.stage !== 'review') return previous;
+              if (previous.refinedRequirement.trim() === value.trim()) return { ...previous, refinedRequirement: value };
+              return {
+                ...previous,
+                refinedRequirement: value,
+                previousExclusions: previous.previousExclusions ?? previous.intent.notDoing,
+                intent: { ...previous.intent, notDoing: [] },
+              };
+            });
+            if (clarifyError) setClarifyError('');
+          };
+
           const adoptReframe = rewritten => {
             const next = typeof rewritten === 'string' ? rewritten.trim() : '';
             if (!next) return;
             if (clarify && clarify.stage === 'review') {
-              setClarify(previous => (previous && previous.stage === 'review'
-                ? { ...previous, refinedRequirement: next }
-                : previous));
+              editReviewRequirement(next);
               setForm(previous => ({ ...previous, requirement: next }));
-              if (clarifyError) setClarifyError('');
               return;
             }
             setForm(previous => ({ ...previous, requirement: next }));
@@ -5036,7 +5073,7 @@ window.__ModuleLoader__.load({
 
           const submitCreate = async event => {
             if (event && typeof event.preventDefault === 'function') event.preventDefault();
-            if (creating || clarifyBusy || clarify) return;
+            if (inputsLocked || mediaPending || attachmentPumpRef.current) return;
             requirementGhost.dismiss();
             const requirement = form.requirement.trim();
             const title = form.title.trim();
@@ -6421,7 +6458,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   id: 'tc-voice-record-btn',
                   className: `tc-btn tc-btn-ghost${recording ? ' tc-option-selected' : ''}`,
-                  disabled: sttBusy || attachmentBusy,
+                  disabled: inputsLocked || sttBusy || (attachmentBusy && !recording),
                   'aria-pressed': recording ? 'true' : 'false',
                   onClick: () => { void toggleRecording(); },
                 }, recording ? text.sttRecordStop : `🎙 ${text.sttRecordStart}`),
@@ -6429,7 +6466,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   id: 'tc-voice-upload-btn',
                   className: 'tc-btn tc-btn-ghost',
-                  disabled: sttBusy || recording,
+                  disabled: inputsLocked || sttBusy || recording,
                   onClick: () => audioFileInputRef.current?.click?.(),
                 }, text.sttUploadLabel),
                 h('input', {
@@ -6448,7 +6485,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   id: 'tc-attachment-upload-btn',
                   className: 'tc-btn tc-btn-ghost',
-                  disabled: attachmentBusy || sttBusy,
+                  disabled: attachmentsLocked || attachmentBusy || sttBusy,
                   onClick: () => attachmentFileInputRef.current?.click?.(),
                 }, attachmentBusy ? text.attachmentProcessing : `📎 ${text.attachmentEntryLabel}`),
                 h('input', {
@@ -6464,7 +6501,7 @@ window.__ModuleLoader__.load({
                   ? h('button', {
                       type: 'button',
                       className: 'tc-btn tc-btn-ghost',
-                      disabled: inputsLocked,
+                      disabled: attachmentsLocked || attachmentBusy,
                       onClick: clearAttachments,
                     }, text.attachmentClearAll)
                   : null),
@@ -6544,7 +6581,7 @@ window.__ModuleLoader__.load({
                           className: 'tc-btn tc-btn-ghost tc-att-remove',
                           'aria-label': `${lang === 'en' ? 'Remove attachment' : '移除附件'} ${item.name}`,
                           title: lang === 'en' ? 'Remove' : '移除',
-                          disabled: inputsLocked,
+                          disabled: attachmentsLocked,
                           onClick: () => removeAttachment(idx),
                         }, '✕'));
                     }))
@@ -7610,6 +7647,8 @@ window.__ModuleLoader__.load({
           // 有任务卡片时默认收起新建表单，先让任务列表进入首屏；无卡片或用户主动展开时显示完整表单。
           const composeExpanded = composeOpen === null ? (!loading && cards.length === 0) : composeOpen;
           const inputsLocked = creating || clarifyBusy || clarifyActive;
+          const attachmentsLocked = creating || clarifyBusy || clarify?.stage === 'questions';
+          const mediaPending = attachmentBusy || recording || sttBusy || transcriptDrafts.length > 0;
           const requirementGhost = useGhostText({
             value: form.requirement,
             onAccept: next => setForm(previous => ({ ...previous, requirement: next })),
@@ -7889,13 +7928,7 @@ window.__ModuleLoader__.load({
                   className: `tc-option-btn${mode === item.value ? ' tc-option-selected' : ''}`,
                   'aria-pressed': mode === item.value ? 'true' : 'false',
                   disabled: creating || clarifyBusy,
-                  onClick: () => {
-                    if (item.value === 'goal' && !String(directiveTextDraft || '').trim()) {
-                      const fallback = defaultGoalText();
-                      if (fallback) setDirectiveTextDraft(fallback);
-                    }
-                    setDirectiveDraft(item.value);
-                  },
+                  onClick: () => setDirectiveDraft(item.value),
                 }, item.label))),
               h('span', { className: 'tc-setting-hint' }, current.hint),
               mode !== 'none'
@@ -7903,7 +7936,8 @@ window.__ModuleLoader__.load({
                     id: 'tc-directive-text',
                     className: 'tc-input',
                     type: 'text',
-                    value: directiveTextDraft,
+                    // 默认目标随最终需求变化，仅把用户实际编辑过的文字存入草稿。
+                    value: directiveTextDraft || (mode === 'goal' ? defaultGoalText() : ''),
                     placeholder: mode === 'goal' ? text.directiveGoalPlaceholder : text.directivePlanPlaceholder,
                     disabled: creating || clarifyBusy,
                     onChange: event => setDirectiveTextDraft(event.target.value),
@@ -8178,12 +8212,27 @@ window.__ModuleLoader__.load({
                     rows: 5,
                     value: clarify.refinedRequirement,
                     disabled: creating || clarifyBusy,
-                    onChange: event => {
-                      const value = event.target.value;
-                      setClarify(previous => (previous && previous.stage === 'review' ? { ...previous, refinedRequirement: value } : previous));
-                      if (clarifyError) setClarifyError('');
-                    },
+                    onChange: event => editReviewRequirement(event.target.value),
                   }),
+                  clarify.previousExclusions?.length > 0
+                    ? h('fieldset', { className: 'tc-field', disabled: creating || clarifyBusy },
+                        h('legend', { className: 'tc-label' }, lang === 'en'
+                          ? 'The requirement changed. Select any previous exclusions that still apply.'
+                          : '需求已修改，原有排除项已取消。请勾选仍然适用的条目。'),
+                        ...[...new Set(clarify.previousExclusions)].map(item => h('label', { className: 'tc-switch', key: item },
+                          h('input', {
+                            type: 'checkbox',
+                            checked: clarify.intent.notDoing.includes(item),
+                            onChange: event => {
+                              const checked = event.target.checked;
+                              setClarify(previous => {
+                                if (previous?.stage !== 'review') return previous;
+                                const rest = previous.intent.notDoing.filter(value => value !== item);
+                                return { ...previous, intent: { ...previous.intent, notDoing: checked ? [...rest, item] : rest } };
+                              });
+                            },
+                          }), item)))
+                    : null,
                   h('div', {
                     className: 'tc-muted tc-prompt-preview-meta',
                     'data-prompt-token-preview': 'true',
@@ -8208,7 +8257,7 @@ window.__ModuleLoader__.load({
                   h('button', {
                     type: 'button',
                     className: 'tc-btn tc-btn-primary',
-                    disabled: clarifyBusy || creating || !String(clarify.refinedRequirement || '').trim(),
+                    disabled: clarifyBusy || creating || mediaPending || !String(clarify.refinedRequirement || '').trim(),
                     'aria-busy': creating ? 'true' : undefined,
                     onClick: () => { void confirmClarify(); },
                   }, creating ? text.creating : text.clarifyConfirm)));
@@ -9608,7 +9657,7 @@ window.__ModuleLoader__.load({
                             type: 'button',
                             id: 'tc-submit-background-queue',
                             className: 'tc-btn tc-btn-ghost',
-                            disabled: creating || form.requirement.trim().length === 0,
+                            disabled: inputsLocked || mediaPending || form.requirement.trim().length === 0,
                             onClick: event => { void submitToBackgroundQueue(event); },
                           }, `🚀 ${lang === 'en' ? 'Background research & keep writing' : '后台做功课并继续新建'}`),
                           h('span', { className: 'tc-media-note' }, text.settingMaxConcurrentJobsHint)),
@@ -9657,7 +9706,7 @@ window.__ModuleLoader__.load({
                           : h('button', {
                               type: 'submit',
                               className: 'tc-btn tc-btn-primary',
-                              disabled: creating || clarifyBusy || form.requirement.trim().length === 0,
+                              disabled: inputsLocked || mediaPending || form.requirement.trim().length === 0,
                               'aria-busy': (creating || clarifyBusy) ? 'true' : undefined,
                             }, (creating || clarifyBusy) ? text.analyzing : text.create)))
                   : null,

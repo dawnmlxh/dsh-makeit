@@ -1,85 +1,191 @@
 name: dsh-compat
 
-# 自动确认插件与 DSH 宿主的兼容性：
-# - 每天 UTC 02:17 检查 engines.dsh 范围内的所有已发布版本；
-# - 同时用 npm latest 的 DSH 版本做探测（范围内已包含最新版时自动跳过），
-#   若新版本尚未兼容，本工作流会变红并在矩阵中明确指出版本；
-# - 也可以手动触发并指定 probe_version 验证任意已发布 DSH 版本。
 on:
+  pull_request:
   schedule:
-    - cron: '17 2 * * *'
+    - cron: '17 */6 * * *' # discover every RC and stable release
+    - cron: '17 2 * * *'   # alpha preview
+    - cron: '47 3 * * 0'   # full supported range
   workflow_dispatch:
     inputs:
       probe_version:
-        description: '额外探测的 DSH 版本（留空 = npm latest）'
-        required: false
+        description: 'Exact DSH versions or lines, comma-separated (e.g. 0.2.x,0.3.x,0.4.0-rc.2). Empty = supported + latest/next.'
         default: ''
         type: string
+  workflow_call:
+    inputs:
+      release_ref:
+        required: true
+        type: string
+    outputs:
+      tested_sha:
+        value: ${{ jobs.resolve.outputs.sha }}
 
 permissions:
   contents: read
 
+env:
+  SUBJECT: ${{ inputs.release_ref && 'subject' || '.' }}
+
 jobs:
   resolve:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      matrix: ${{ steps.versions.outputs.matrix }}
-      in_range: ${{ steps.versions.outputs.in_range }}
-      probe: ${{ steps.versions.outputs.probe }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_work: ${{ steps.plan.outputs.has_work }}
+      blocked: ${{ steps.plan.outputs.blocked }}
+      key: ${{ steps.plan.outputs.key }}
+      sha: ${{ steps.plan.outputs.sha }}
+      mode: ${{ steps.plan.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # A manual republish may target a tag older than this planner.
+      - uses: actions/checkout@v4
+        if: inputs.release_ref
+        with:
+          ref: ${{ inputs.release_ref }}
+          path: subject
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Resolve DSH versions from npm
-        id: versions
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check the compatibility planner
+        run: node --test .github/scripts/dsh-compat.test.mjs
+      - id: plan
         env:
+          DSH_COMPAT_PINS: ${{ vars.DSH_COMPAT_PINS }}
           DSH_PROBE_VERSION: ${{ inputs.probe_version }}
-        run: node .github/scripts/dsh-compat.mjs resolve >> "$GITHUB_OUTPUT"
-      - name: Write resolve summary
+          GH_TOKEN: ${{ github.event_name == 'schedule' && github.token || '' }}
+          MODE: >-
+            ${{ inputs.release_ref && 'release' ||
+                github.event_name == 'pull_request' && 'pr' ||
+                github.event_name == 'workflow_dispatch' && 'manual' ||
+                github.event.schedule == '17 2 * * *' && 'alpha' ||
+                github.event.schedule == '47 3 * * 0' && 'weekly' || 'scan' }}
         run: |
-          {
-            echo "### DSH 兼容范围"
-            echo "- engines.dsh: \`$(node -p "require('./package.json').engines.dsh")\`"
-            echo "- 范围内版本: \`${{ steps.versions.outputs.in_range }}\`"
-            echo "- 额外探测版本: \`${{ steps.versions.outputs.probe || '无' }}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          cd "$SUBJECT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          node "$GITHUB_WORKSPACE/.github/scripts/dsh-compat.mjs" resolve "$MODE"
 
   compat:
     needs: resolve
+    if: needs.resolve.outputs.has_work == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 16
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    name: DSH ${{ matrix.version }} (${{ matrix.kind }})
+    env:
+      VERSION: ${{ matrix.version }}
+      KIND: ${{ matrix.kind }}
+      SCHEMA: ${{ matrix.schema }}
+      SCHEMA_PEER: ${{ matrix.schemaPeer }}
+      MODE: ${{ needs.resolve.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.release_ref
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: subject
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install locked dependencies
-        run: npm ci --no-audit --no-fund
-      - name: Install Python fixture dependencies
-        run: python -m pip install python-docx pymupdf
-      - name: Install DSH ${{ matrix.version }} host packages
+      - run: python -m pip install python-docx pymupdf
+      - name: Install exact host libraries in a disposable checkout
+        id: install
         run: |
-          ARGS=""
-          if [ "${{ matrix.kind }}" = "probe" ]; then ARGS="--force"; fi
-          node .github/scripts/dsh-compat.mjs install "${{ matrix.version }}" $ARGS
-      - name: Run tests against DSH ${{ matrix.version }}
-        run: node --test
-      - name: Write job summary
+          npm ci --ignore-scripts --no-audit --no-fund
+          cd "$SUBJECT"
+          if [ "$SUBJECT" != "." ]; then
+            if [ -f package-lock.json ]; then
+              npm ci --ignore-scripts --no-audit --no-fund
+            else
+              npm install --ignore-scripts --no-audit --no-fund
+            fi
+          fi
+          helper="$GITHUB_WORKSPACE/.github/scripts/dsh-compat.mjs"
+          if [ "$KIND" = probe ]; then node "$helper" candidate "$VERSION"; fi
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund \
+            "@deepseek-ai/dsh-tools@$VERSION" "@deepseek-ai/dsh-llm@$VERSION" "@deepseek-ai/schemastery@$SCHEMA"
+          node "$helper" installed "$VERSION" "$SCHEMA"
+      - name: Unit and integration tests
+        id: tests
+        run: |
+          cd "$SUBJECT"
+          node --test
+      - name: Install tarball, boot Web, create and reload a task
+        id: smoke
+        if: always() && !cancelled() && steps.install.outcome == 'success' && env.MODE != 'pr'
+        run: |
+          cd "$SUBJECT"
+          bash "$GITHUB_WORKSPACE/.github/scripts/dsh-web.sh" "$VERSION"
+      - name: Record evidence
         if: always()
+        env:
+          LIBRARIES: ${{ steps.install.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          WEB: ${{ steps.smoke.outcome }}
+          CLI: ${{ steps.smoke.outputs.cli || 'not run' }}
         run: |
-          STATUS="${{ job.status }}"
           {
-            echo "### DSH \`${{ matrix.version }}\` (${{ matrix.kind }}) — $STATUS"
-            if [ "${{ matrix.kind }}" = "probe" ] && [ "$STATUS" = "success" ]; then
-              echo "npm latest 探测通过：可将该版本纳入 \`engines.dsh\` / \`peerDependencies\` / \`devDependencies\` 并同步 lockfile 后发布。"
+            echo "### DSH $VERSION ($KIND)"
+            echo "| Libraries | Schemastery | Peer match | Tests | DSH CLI | Web smoke |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            if [ "$CLI" = failed ]; then WEB='host unavailable'; fi
+            echo "| $LIBRARIES | $SCHEMA | $SCHEMA_PEER | $TESTS | $CLI | $WEB |"
+            if [ "$KIND" = probe ]; then
+              echo "Candidate manifest only. Review the client and task lifecycle before expanding support."
             fi
-            if [ "${{ matrix.kind }}" = "probe" ] && [ "$STATUS" != "success" ]; then
-              echo "npm latest 探测失败：该版本尚未兼容，先修复或暂不扩大声明范围。"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee "$RUNNER_TEMP/result.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$KIND" = probe ] && [ "$LIBRARIES/$TESTS/$WEB" != success/success/success ]; then
+            echo "::warning::DSH $VERSION probe incomplete (libraries=$LIBRARIES tests=$TESTS web=$WEB). No support change."
+          fi
+      - name: Retain successful scheduled evidence for this revision
+        if: success() && env.MODE == 'scan'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.resolve.outputs.key }}${{ matrix.version }}
+          path: ${{ runner.temp }}/result.md
+          retention-days: 7
+          overwrite: true
+
+  gate:
+    if: always()
+    needs: [resolve, compat]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check results (release calls only include supported versions)
+        env:
+          RESOLVED: ${{ needs.resolve.result }}
+          WORK: ${{ needs.resolve.outputs.has_work }}
+          BLOCKED: ${{ needs.resolve.outputs.blocked }}
+          RESULT: ${{ needs.compat.result }}
+          MODE: ${{ needs.resolve.outputs.mode }}
+        run: |
+          test "$RESOLVED" = success
+          test "$BLOCKED" = false
+          if [ "$WORK" = true ]; then
+            test "$RESULT" = success
+          else
+            case "$MODE" in
+              scan|alpha|manual) test "$RESULT" = skipped ;;
+              *) echo "::error::Empty required matrix"; exit 1 ;;
+            esac
+          fi

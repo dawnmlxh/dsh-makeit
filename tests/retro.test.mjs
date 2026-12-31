@@ -164,7 +164,8 @@ test('approve triggers retro generation with sessionId and writes retroNote', as
   const card = await store.create({ title: '待验收卡', requirement: '做一个页面', sessionId: 'sess-old' });
   const approved = await ops.approve({ id: card.id, sessionId: 'sess-current' });
   assert.equal(approved.card.completed, true);
-  assert.equal(approved.card.retroNote.items[0].text, '先跑测试再验收');
+  assert.equal(approved.card.retroNote, null);
+  assert.equal((await store.get(card.id)).retroNote.items[0].text, '先跑测试再验收');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].trigger, 'approve');
   assert.equal(calls[0].sessionId, 'sess-current');
@@ -193,11 +194,11 @@ test('revise and reject trigger retro generation with feedback and trigger names
   assert.equal(calls.at(-1).feedback, '按钮没反应');
   assert.equal(calls.at(-1).sessionId, 'sess-revise');
 
-  const rejected = await ops.reject({ id: card.id, feedback: '测试没跑', sessionId: 'sess-reject' });
+  const rejected = await ops.reject({ id: card.id, feedback: '测试没跑', sessionId: revised.sessionId });
   assert.equal(rejected.card.retroNote.items[0].text, '先查需求来源');
   assert.equal(calls.at(-1).trigger, 'reject');
   assert.equal(calls.at(-1).feedback, '测试没跑');
-  assert.equal(calls.at(-1).sessionId, 'sess-reject');
+  assert.equal(calls.at(-1).sessionId, revised.sessionId);
 });
 
 test('retro generation failures never block approve, revise or reject and leave retroNote unchanged', async t => {
